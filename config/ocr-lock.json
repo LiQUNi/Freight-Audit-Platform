@@ -52,6 +52,12 @@
     ],
     "revision": "923915d4ced2a7235221788285785a29c4a42d4a"
   },
+  "linux": {
+    "engineVersion": "tesseract 5.5.0",
+    "imageBase": "eclipse-temurin:21-jre",
+    "package": "tesseract-ocr",
+    "tessdata": "same frozen files as windows"
+  },
   "schema": 1,
   "quality": "setup smoke only; not holdout evaluation"
 }

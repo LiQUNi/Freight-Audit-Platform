@@ -9,7 +9,7 @@ import java.util.concurrent.*;
 import java.util.function.IntConsumer;
 import org.springframework.stereotype.Component;
 
-/** Launches a Windows Job Object; there is deliberately no unbounded in-process fallback. */
+/** Launches a bounded child process (Windows Job Object or Linux process group); there is deliberately no unbounded in-process fallback. */
 @Component
 public class DocumentParser {
     private final Semaphore slot=new Semaphore(1);
@@ -185,45 +185,79 @@ public class DocumentParser {
     }
     private SandboxRun execute(String inputName,PartWriter writer,Class<?> worker,int heapMegabytes,IntConsumer progress) throws IOException {
         if(!slot.tryAcquire())throw new IllegalStateException("文档解析正在占用本地处理槽，请稍后重试");
+        String os=System.getProperty("os.name").toLowerCase(Locale.ROOT);
+        boolean windows=os.startsWith("windows"),linux=os.startsWith("linux");
         Path directory=null;Process helper=null;boolean handedOff=false;
         try{
-            if(!System.getProperty("os.name").startsWith("Windows"))throw new IllegalStateException("当前文档隔离执行器需要Windows；尚未配置容器隔离解析，请保留原件并使用人工入口");
+            if(!windows&&!linux)throw new IllegalStateException("当前文档隔离执行器仅支持Windows与Linux；请保留原件并使用人工入口");
             Path project=Path.of("").toAbsolutePath().normalize();
-            Path sandbox=project.resolve("tools/document-sandbox.exe");
-            if(!Files.isRegularFile(sandbox)||!Files.isRegularFile(project.resolve("tools/document-sandbox.source.sha256"))||
-                !Files.readString(project.resolve("tools/document-sandbox.source.sha256")).strip().equalsIgnoreCase(hash(project.resolve("scripts/DocumentSandbox.cs"))))
-                throw new IllegalStateException("文档隔离组件未安装或源码已变化，请先运行Setup-OcrWindows.ps1");
-            verifyOcr(project);
+            Path sandbox=null,tesseract,tessdata;
+            if(windows){
+                sandbox=project.resolve("tools/document-sandbox.exe");
+                if(!Files.isRegularFile(sandbox)||!Files.isRegularFile(project.resolve("tools/document-sandbox.source.sha256"))||
+                    !Files.readString(project.resolve("tools/document-sandbox.source.sha256")).strip().equalsIgnoreCase(hash(project.resolve("scripts/DocumentSandbox.cs"))))
+                    throw new IllegalStateException("文档隔离组件未安装或源码已变化，请先运行Setup-OcrWindows.ps1");
+                tesseract=project.resolve("tools/ocr/tesseract.exe");tessdata=project.resolve("tools/tessdata");
+            }else{
+                tesseract=Path.of(System.getenv().getOrDefault("AUDIT_TESSERACT","/usr/bin/tesseract"));
+                tessdata=project.resolve("tools/tessdata");
+                if(!Files.isDirectory(tessdata))tessdata=Path.of(System.getenv().getOrDefault("AUDIT_TESSDATA","/usr/share/tesseract-ocr/5/tessdata"));
+            }
+            verifyOcr(project,windows,tesseract);
             Path work=project.resolve("work/document-processing");Files.createDirectories(work);
             directory=Files.createTempDirectory(work,"document-").toAbsolutePath();
             writer.write(directory);
-            var command=new ArrayList<String>(List.of(sandbox.toString(),directory.toString(),Path.of(System.getProperty("java.home"),"bin/java.exe").toString(),
-                "-Xms16m","-Xmx"+heapMegabytes+"m","-XX:MaxMetaspaceSize=96m","-XX:ReservedCodeCacheSize=32m","-Xss512k","-XX:ActiveProcessorCount=2","-XX:+UseSerialGC","-Djava.awt.headless=true","-Djava.io.tmpdir="+directory));
+            var javaHome=Path.of(System.getProperty("java.home"),"bin",windows?"java.exe":"java").toString();
+            var command=new ArrayList<String>();
+            if(windows){command.add(sandbox.toString());command.add(directory.toString());command.add(javaHome);}
+            else{
+                if(Files.isRegularFile(Path.of("/usr/bin/setsid")))command.add("/usr/bin/setsid");
+                if(Files.isRegularFile(Path.of("/usr/bin/prlimit")))
+                    command.addAll(List.of("/usr/bin/prlimit","--nproc=256","--fsize=536870912","--core=0","--"));
+                command.add(javaHome);
+            }
+            command.addAll(List.of("-Xms16m","-Xmx"+heapMegabytes+"m","-XX:MaxMetaspaceSize=96m","-XX:ReservedCodeCacheSize=32m","-Xss512k","-XX:ActiveProcessorCount=2","-XX:+UseSerialGC","-Djava.awt.headless=true","-Djava.io.tmpdir="+directory));
             String classpath=Arrays.stream(System.getProperty("java.class.path").split(java.util.regex.Pattern.quote(File.pathSeparator))).map(p->project.resolve(p).normalize().toString()).collect(java.util.stream.Collectors.joining(File.pathSeparator));
             if(classpath.endsWith(".jar")&&!classpath.contains(File.pathSeparator)){
                 command.addAll(List.of("-Dloader.main="+worker.getName(),"-cp",classpath,"org.springframework.boot.loader.launch.PropertiesLauncher"));
             }else command.addAll(List.of("-cp",classpath,worker.getName()));
-            command.addAll(List.of(inputName==null?directory.toString():directory.resolve(inputName).toString(),project.resolve("tools/ocr/tesseract.exe").toString(),project.resolve("tools/tessdata").toString()));
+            command.addAll(List.of(inputName==null?directory.toString():directory.resolve(inputName).toString(),tesseract.toString(),tessdata.toString()));
             var builder=new ProcessBuilder(command).directory(directory.toFile()).redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD);
-            // Native Windows loader needs SystemRoot. No model/database credentials,
-            // JVM option injection or proxy configuration is inherited by the worker.
-            var environment=builder.environment();var root=System.getenv("SystemRoot");environment.clear();
-            if(root!=null){environment.put("SystemRoot",root);environment.put("WINDIR",root);}
-            environment.put("TEMP",directory.toString());environment.put("TMP",directory.toString());
+            // No model/database credentials, JVM option injection or proxy configuration
+            // is inherited by the worker on either platform.
+            var environment=builder.environment();environment.clear();
+            if(windows){var root=System.getenv("SystemRoot");if(root!=null){environment.put("SystemRoot",root);environment.put("WINDIR",root);}}
+            environment.put("TEMP",directory.toString());environment.put("TMP",directory.toString());environment.put("TMPDIR",directory.toString());
             helper=builder.start();
-            boolean exited=false;long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(605);int lastProgress=0;
+            long pid=helper.pid();
+            if(!windows)Files.writeString(directory.resolve("worker.pid"),Long.toString(pid));
+            boolean exited=false;String killReason=null;long rssPeak=0,diskPeak=0;int samples=0;
+            long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(605);int lastProgress=0;
             while(true){
-                try{if(helper.waitFor(500,TimeUnit.MILLISECONDS)){exited=true;break;}}
+                try{if(helper.waitFor(250,TimeUnit.MILLISECONDS)){exited=true;break;}}
                 catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("解析已中断",e);}
                 if(progress!=null){
                     int done=readProgress(directory);
                     if(done>lastProgress){
                         lastProgress=done;
                         try{progress.accept(done);}
-                        catch(RuntimeException failure){helper.destroyForcibly();helper.waitFor(5,TimeUnit.SECONDS);throw new IOException("任务进度更新失败",failure);}
+                        catch(RuntimeException failure){killTree(helper);helper.waitFor(5,TimeUnit.SECONDS);throw new IOException("任务进度更新失败",failure);}
                     }
                 }
-                if(System.nanoTime()>deadline){helper.destroyForcibly();helper.waitFor(5,TimeUnit.SECONDS);break;}
+                if(!windows){
+                    // Linux has no Job Object equivalent available to an unprivileged
+                    // container user, so the launcher enforces the same limits here.
+                    rssPeak=Math.max(rssPeak,rss(helper));
+                    if(++samples%8==0)diskPeak=Math.max(diskPeak,disk(directory));
+                    if(rssPeak>520093696L){killReason="MEMORY_LIMIT";killTree(helper);break;}
+                    if(diskPeak>536870912L){killReason="DISK_LIMIT";killTree(helper);break;}
+                }
+                if(System.nanoTime()>deadline){killReason="TIME_LIMIT";killTree(helper);break;}
+            }
+            if(!windows){
+                diskPeak=Math.max(diskPeak,disk(directory));
+                Files.writeString(directory.resolve("sandbox.tsv"),"reason\texitCode\tpeakJobMemory\tpeakRssBytes\tpeakDiskBytes\tpid\n"+
+                    (killReason!=null?killReason:(exited?"EXITED":"LAUNCH_FAILED"))+"\t"+(exited?helper.exitValue():-1)+"\t"+rssPeak+"\t"+rssPeak+"\t"+diskPeak+"\t"+pid+"\n");
             }
             var metrics=metrics(directory);
             int exitCode=exited?helper.exitValue():-1;
@@ -234,12 +268,41 @@ public class DocumentParser {
         }catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("隔离进程退出等待已中断",e);}
         finally{
             if(helper!=null&&helper.isAlive()){
-                boolean interrupted=Thread.interrupted();helper.destroyForcibly();
+                boolean interrupted=Thread.interrupted();killTree(helper);
                 try{helper.waitFor(5,TimeUnit.SECONDS);}catch(InterruptedException e){interrupted=true;}
                 finally{if(interrupted)Thread.currentThread().interrupt();}
             }
             if(!handedOff){try{clean(directory);}finally{slot.release();}}
         }
+    }
+    /** Kills the launcher and every descendant so no orphan OCR/parser process survives cancellation. */
+    private static void killTree(Process process){
+        process.descendants().forEach(ProcessHandle::destroyForcibly);
+        process.destroyForcibly();
+    }
+    private static long rss(Process process){
+        long total=0;
+        var handles=new ArrayList<ProcessHandle>();handles.add(process.toHandle());
+        process.descendants().forEach(handles::add);
+        for(var handle:handles){
+            try{
+                var status=Files.readAllLines(Path.of("/proc",Long.toString(handle.pid()),"status"));
+                for(String line:status)if(line.startsWith("VmRSS:")){total+=Long.parseLong(line.replaceAll("[^0-9]",""))*1024L;break;}
+            }catch(IOException|RuntimeException ignored){}
+        }
+        return total;
+    }
+    private static long disk(Path directory){
+        long total=0;
+        try(var paths=Files.walk(directory)){
+            var iterator=paths.iterator();
+            while(iterator.hasNext()){
+                Path path=iterator.next();
+                try{if(Files.isRegularFile(path))total+=Files.size(path);}catch(IOException ignored){}
+                if(total>536870912L)return total;
+            }
+        }catch(IOException ignored){}
+        return total;
     }
     private static int readProgress(Path directory){
         Path file=directory.resolve("progress.json");
@@ -252,13 +315,36 @@ public class DocumentParser {
         try(var stream=Files.newInputStream(path)){return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(stream.readAllBytes()));}
         catch(java.security.NoSuchAlgorithmException e){throw new IllegalStateException(e);}
     }
-    private static void verifyOcr(Path project) throws IOException {
+    private static volatile String verifiedVersion;
+    private static void verifyOcr(Path project,boolean windows,Path executable) throws IOException {
+        if(!Files.isRegularFile(executable))throw new IllegalStateException(windows?"OCR依赖未安装，请先运行Setup-OcrWindows.ps1":"OCR引擎缺失，请重建容器镜像");
         var lock=com.example.freightaudit.Json.parse(Files.readString(project.resolve("config/ocr-lock.json")));
         for(var entry:lock.path("files")){
-            Path file=project.resolve(s(entry,"path")).normalize();
+            String path=s(entry,"path");
+            // Linux containers reuse the same frozen tessdata; only tessdata is compared.
+            if(!windows&&!path.startsWith("tools/tessdata/"))continue;
+            Path file=project.resolve(path).normalize();
             if(!file.startsWith(project.resolve("tools"))||!Files.isRegularFile(file)||!hash(file).equalsIgnoreCase(s(entry,"sha256")))
-                throw new IllegalStateException("OCR依赖未安装或摘要不符，请先运行Setup-OcrWindows.ps1");
+                throw new IllegalStateException(windows?"OCR依赖未安装或摘要不符，请先运行Setup-OcrWindows.ps1":"OCR语言模型缺失或摘要不符，请重建容器镜像");
         }
+        if(!windows){
+            String expected=lock.path("linux").path("engineVersion").asText("");
+            if(expected.isBlank())throw new IllegalStateException("OCR清单缺少Linux引擎版本");
+            if(verifiedVersion==null)verifiedVersion=ocrVersion(executable);
+            if(!verifiedVersion.startsWith(expected))
+                throw new IllegalStateException("OCR引擎版本不符：需要"+expected+"，实际"+verifiedVersion);
+        }
+    }
+    private static String ocrVersion(Path executable) throws IOException {
+        var process=new ProcessBuilder(executable.toString(),"--version").redirectErrorStream(true).start();
+        try{
+            String first;
+            try(var reader=new BufferedReader(new InputStreamReader(process.getInputStream(),java.nio.charset.StandardCharsets.UTF_8))){first=reader.readLine();}
+            if(!process.waitFor(15,TimeUnit.SECONDS))throw new IllegalStateException("OCR引擎版本读取超时");
+            if(first==null||!first.startsWith("tesseract "))throw new IllegalStateException("OCR引擎无法启动");
+            return first.strip();
+        }catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("OCR引擎版本读取已中断",e);}
+        finally{process.destroyForcibly();}
     }
     private static Map<String,String> metrics(Path directory) throws IOException {
         var metrics=new LinkedHashMap<String,String>();Path file=directory.resolve("sandbox.tsv");

@@ -1,4 +1,4 @@
-name: java-freight-audit
+name: ${COMPOSE_PROJECT_NAME:-java-freight-audit}
 services:
   postgres:
     image: postgres:16-alpine
@@ -42,7 +42,7 @@ services:
     image: java-freight-audit:r4
     build: .
     ports:
-      - 127.0.0.1:8087:8086
+      - "127.0.0.1:${APP_PORT:-8087}:8086"
     environment:
       DATABASE_URL: jdbc:postgresql://postgres:5432/freight_audit_java
       SERVER_ADDRESS: 0.0.0.0

@@ -1,6 +1,6 @@
 # Java 运费核验与争议复核
 
-2026-12-15：D01“完整合同审核发布”已完成，下一批为D02“新关系输入与确定性复算”。最近一次完整验证为61项0失败0错误（5项按开关跳过），个人/企业浏览器通过。以下部署说明不代表全部R4功能已完成。
+2026-12-16：D01～D11已完成，下一批为D12“最终矩阵与交付”。最近一次完整验证与部署证据见 `reports/r4/R4-06-05/20261216-033154/`（本机JVM、源码镜像、JAR镜像、回退构建、空库迁移V24、运行账号分离、备份恢复与重启）与 `reports/r4/R4-06-05/20261216-033619/`（V6/V8旧副本升级到V24，账号/原件/财务摘要不变）。以下部署说明对应本轮R4构建；最终验收矩阵尚未全部执行。
 
 模型默认使用 DeepSeek 的 deepseek-v4-flash。配置 DEEPSEEK_API_KEY、DEEPSEEK_BASE_URL 和 DEEPSEEK_MODEL。密钥通过环境变量提供。
 
@@ -8,7 +8,7 @@
 
 所有样例为合成数据，发现差额不等于实际退款。
 
-R4 正在按既定的开发及验收约定实施。已修复偏远费漏报、跨账单应计费重复增加、运单关联和脱敏绕过；新增数据库租户约束、受限运行账号和统一原件引用。DOCX/图片合同、新财务状态、流式批处理及最终容量验收仍在开发；扫描PDF已可通过现有2MiB兼容入口逐页OCR并人工复核，安装OCR依赖不代表其余格式已交付。
+R4 正在按既定的开发及验收约定实施。D01～D11已形成合同审核发布、新收费关系复算、调整补证、案件核销、PDF/DOCX/图片统一上传、账单候选、XLSX费率附件、分块批次恢复、业务告警以及部署/恢复的完整链路。D12的最终权限、留出、性能与交付矩阵仍在执行；未完成的验收项不以本文件或已通过批次代替。
 
 ## 现在打开
 
@@ -46,14 +46,18 @@ flowchart LR
 
 ```powershell
 cd freight-billing-audit
-# 仅首次且没有 .env 时执行；已有配置不会覆盖
+# 生成或补齐 .env 中缺失的口令（已有值不会被覆盖）
 powershell -ExecutionPolicy Bypass -File scripts/Setup-Compose.ps1
 docker compose up -d --build
 ```
 
+默认只绑定 `127.0.0.1:8087`。端口冲突时在 `.env` 增加 `APP_PORT=8099`（或执行 `$env:APP_PORT=8099`），`docker compose up -d` 后访问对应端口。`COMPOSE_PROJECT_NAME` 可让验证实例使用独立项目和数据库卷，不影响已有数据。
+
 开启追踪和指标：将 `.env` 的 `OTEL_ENABLED` 改为 `true`，执行 `docker compose --profile observability up -d --build`。模型密钥可以留空；规则、统计、人工编函和审核可用，AI 提取/生成给出配置提示。
 
-R4的Compose先执行一次性`migrate`服务，以迁移账号升级、初始化账号并授权`freight_runtime`，退出后再启动应用。应用只接收`RUNTIME_DB_PASSWORD`，不持有迁移口令。首次`Setup-Compose.ps1`会生成两个独立数据库口令；已有`.env`需在完成备份与隔离升级验证后准备独立`RUNTIME_DB_PASSWORD`。当前R4的Compose路径尚待最终实启验收。
+R4的Compose先执行一次性`migrate`服务，以迁移账号升级、初始化账号并授权`freight_runtime`，退出后再启动应用。应用只接收`RUNTIME_DB_PASSWORD`，不持有迁移口令。`Setup-Compose.ps1`会为已有`.env`补齐缺少的`RUNTIME_DB_PASSWORD`并保留原值；修改`.env`不会修改数据库里已初始化的账号口令。
+
+容器镜像内置 tesseract-ocr，并使用与Windows相同的 `tools/tessdata` 冻结语言模型（SHA登记在`config/ocr-lock.json`）。PDF、DOCX、图片与费率XLSX在容器内使用受限进程组执行，超时、内存与磁盘上限和本地一致；没有外部OCR服务依赖。
 
 本机已有Maven环境时也可执行 `powershell -ExecutionPolicy Bypass -File scripts/Build-LocalDocker.ps1`：先测试打包，再用 `Dockerfile.jar` 构建运行镜像。注意完整测试依赖本地 `fixtures/` 样例数据（本仓库未包含）。
 
@@ -75,7 +79,7 @@ powershell -ExecutionPolicy Bypass -File Start-Local.ps1
 
 `Start-Local.ps1` 在后台启动 JVM，日志在 `work/app.log`，进程号在 `work/app.pid`。重新构建前使用 `Stop-Local.ps1` 停止本项目 JVM，数据库保留。
 
-IDEA 打开当前目录的 `pom.xml`，Project SDK 选21，等待Maven导入。执行一次性初始化后，停止后台JVM，执行`scripts/Prepare-Idea.ps1`，在主类`com.example.freightaudit.FreightAuditApplication`的新运行配置中加载`work/idea.env`；不支持环境文件时填入其中环境变量。Working directory设为项目目录，使用`r4-runtime`配置名，避免继承旧`local`配置中的迁移账号和口令。应用会拒绝以表所有者、SUPERUSER或BYPASSRLS身份运行。IDEA图形按钮路径尚未在图形界面中验证。
+IDEA 打开当前目录的 `pom.xml`，Project SDK 选21，等待Maven导入。执行一次性初始化后，停止后台JVM，执行`scripts/Prepare-Idea.ps1`，在主类`com.example.freightaudit.FreightAuditApplication`的新运行配置中加载`work/idea.env`；不支持环境文件时填入其中环境变量。Working directory设为项目目录，使用`r4-runtime`配置名，避免继承旧`local`配置中的迁移账号和口令。应用会拒绝以表所有者、SUPERUSER或BYPASSRLS身份运行。D11已用同一构建验证JVM启动、登录与运行账号分离；IDEA图形界面按钮本身在无桌面环境中仍未点击验证，按外部阻塞记录。
 
 ## 测试、评测与观测
 
@@ -103,6 +107,6 @@ powershell -ExecutionPolicy Bypass -File scripts/Verify-Deploy.ps1
 
 当前已验证个人空间、多企业成员协作、授权隔离、已有补收/冲销和分次到账流程；仍是单应用实例的个人工程项目。兼容JSON/CSV/XLSX导入和对账仍全量载入内存，原入口上限2MB；扫描PDF已可通过兼容入口OCR并人工复核，DOCX、图片和XLSX合同附件尚未接入合同主流程。新收费关系表和迁移映射已经建立，后续阶段将切换新业务服务；不能把建表视为新财务流程或流式容量已经完成。无真实承运商提交、自动退款或真实收益证据。
 
-R4本地OCR依赖可执行`scripts/Setup-OcrWindows.ps1`安装并核对SHA。版本和语言模型固定在`config/ocr-lock.json`，不在上传时下载。现有PDF入口已实现逐页文本提取、扫描页OCR和字段证据复核；OCR质量留出评测、20MiB统一入口及其他格式仍待验。
+R4本地OCR依赖可执行`scripts/Setup-OcrWindows.ps1`安装并核对SHA。版本和语言模型固定在`config/ocr-lock.json`，不在上传时下载。容器使用镜像内tesseract与同一份冻结tessdata，`config/ocr-lock.json`同时登记Linux引擎版本；同一扫描合同在本地与容器的OCR关键金额一致，文本差异仅来自引擎分词。现有PDF入口已实现逐页文本提取、扫描页OCR和字段证据复核；OCR质量留出评测仍待D12执行。
 
 仓库内未确认到上游 LICENSE 文件，尚未对本地实现和参考数据做公开再分发授权结论。
