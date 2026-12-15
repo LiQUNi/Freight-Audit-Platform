@@ -52,7 +52,11 @@ public class ParcelRelationRepository {
              (select count(*) from charge_assessment a where a.space=i.space and a.run_id=r.id) as assessments
             from parcel_input_revision i
             join dataset d on d.space=i.space and d.id=i.dataset_id
-            left join audit_run r on r.space=i.space and r.input_revision_id=i.id
+            left join lateral (
+             select r.id,r.status,r.completed_count from audit_run r
+             where r.space=i.space and r.input_revision_id=i.id
+             order by r.created_at desc,r.id desc limit 1
+            ) r on true
             where i.space=? order by i.created_at desc
             """,tenant.tenant());
     }
@@ -63,7 +67,11 @@ public class ParcelRelationRepository {
              r.completed_count,r.created_at as run_created_at
             from parcel_input_revision i
             join dataset d on d.space=i.space and d.id=i.dataset_id
-            left join audit_run r on r.space=i.space and r.input_revision_id=i.id
+            left join lateral (
+             select r.id,r.status,r.rule_version,r.completed_count,r.created_at
+             from audit_run r where r.space=i.space and r.input_revision_id=i.id
+             order by r.created_at desc,r.id desc limit 1
+            ) r on true
             where i.space=? and i.id=?
             """,tenant.tenant(),input);
     }
@@ -85,12 +93,22 @@ public class ParcelRelationRepository {
              (select count(*) from charge_assessment where space=? and run_id=? and eligibility='ELIGIBLE') as eligible_count,
              (select coalesce(sum(amount),0) from expected_charge where space=? and run_id=?) as expected_total,
              (select coalesce(sum(difference),0) from charge_assessment where space=? and run_id=? and eligibility='ELIGIBLE') as eligible_total,
-             (select coalesce(sum(original_amount),0) from input_charge c join charge_revision r
-               on r.space=c.space and r.id=c.charge_revision_id
-              where c.space=? and c.input_revision_id=? and r.line_kind='ORIGINAL' and r.currency='CNY') as billed_total,
-             (select coalesce(sum(difference),0) from charge_assessment where space=? and run_id=? and difference>0) as over_total
+             (select coalesce(sum(c.original_amount),0) from charge_assessment a
+               join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
+               join parcel_shipment_revision v on v.space=c.space and v.shipment_id=c.shipment_id and v.input_revision_id=?
+              where a.space=? and a.run_id=? and c.line_kind='ORIGINAL') as billed_total,
+             (select coalesce(sum(a.net_billed),0) from charge_assessment a
+               join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
+               join parcel_shipment_revision v on v.space=c.space and v.shipment_id=c.shipment_id and v.input_revision_id=?
+              where a.space=? and a.run_id=? and c.line_kind='ORIGINAL') as net_billed_total,
+             (select coalesce(sum(difference),0) from charge_assessment where space=? and run_id=? and difference>0) as over_total,
+             (select count(*) from charge_adjustment where space=? and state='CONFIRMED' and shipment_id in
+               (select shipment_id from parcel_shipment_revision where space=? and input_revision_id=?)) as confirmed_adjustments
             """,tenant.tenant(),input,tenant.tenant(),input,tenant.tenant(),run,tenant.tenant(),run,tenant.tenant(),run,
-            tenant.tenant(),run,tenant.tenant(),run,tenant.tenant(),run,tenant.tenant(),input,tenant.tenant(),run);
+            tenant.tenant(),run,tenant.tenant(),run,tenant.tenant(),run,input,tenant.tenant(),run,input,tenant.tenant(),run,
+            tenant.tenant(),run,tenant.tenant(),tenant.tenant(),input);
+        BigDecimal billed=(BigDecimal)row.get("billed_total"),net=(BigDecimal)row.get("net_billed_total");
+        row.put("adjustment_total",net.subtract(billed));
         row.put("run",run);
         return row;
     }
@@ -113,19 +131,44 @@ public class ParcelRelationRepository {
             order by shipment_revision_id,fee_code
             """.formatted(marks(revisions.size())),args(tenant,run,revisions));
     }
-    public List<Map<String,Object>> chargesFor(TenantContext tenant,UUID input,List<UUID> shipments){
+    /**
+     * Charges compared for this input: every line linked to the input plus the latest
+     * original revision of each fee already on file for the same shipments. The second
+     * part makes a cross-month supplement or duplicate visible without changing the
+     * earlier input's own historical revision.
+     */
+    public List<Map<String,Object>> obligationCharges(TenantContext tenant,UUID input,List<UUID> shipments){
         if(shipments.isEmpty())return List.of();
         var args=new ArrayList<Object>();
         args.add(tenant.tenant());args.add(input);args.addAll(shipments);
+        args.add(tenant.tenant());args.addAll(shipments);
         return jdbc.queryForList("""
-            select c.shipment_id,c.id as charge_revision_id,c.fee_code,c.line_kind,c.original_amount,c.currency,
-             l.external_line_id,l.identity_status,st.statement_number,st.period_from,st.period_through
-            from input_charge ic join charge_revision c on c.space=ic.space and c.id=ic.charge_revision_id
-            join charge_line l on l.space=c.space and l.id=c.charge_line_id
-            join carrier_statement st on st.space=l.space and st.id=l.statement_id
-            where ic.space=? and ic.input_revision_id=? and c.shipment_id in (%s)
-            order by st.statement_number,l.external_line_id,c.revision
-            """.formatted(marks(shipments.size())),args.toArray());
+            with input_lines as (
+             select c.charge_line_id,c.id as charge_revision_id,c.shipment_id,c.fee_code,c.line_kind,
+              c.original_amount,c.currency,c.original_tracking,c.revision,
+              l.external_line_id,st.statement_number,st.carrier,c.created_at as charge_created_at
+             from input_charge ic
+             join charge_revision c on c.space=ic.space and c.id=ic.charge_revision_id
+             join charge_line l on l.space=c.space and l.id=c.charge_line_id
+             join carrier_statement st on st.space=l.space and st.id=l.statement_id
+             where ic.space=? and ic.input_revision_id=? and c.shipment_id in (%s)
+            ), history as (
+             select distinct on (c.charge_line_id)
+              c.charge_line_id,c.id as charge_revision_id,c.shipment_id,c.fee_code,c.line_kind,
+              c.original_amount,c.currency,c.original_tracking,c.revision,
+              l.external_line_id,st.statement_number,st.carrier,c.created_at as charge_created_at
+             from charge_revision c
+             join charge_line l on l.space=c.space and l.id=c.charge_line_id
+             join carrier_statement st on st.space=l.space and st.id=l.statement_id
+             where c.space=? and c.shipment_id in (%s) and c.line_kind='ORIGINAL'
+             order by c.charge_line_id,c.revision desc
+            )
+            select * from input_lines
+            union all
+            select h.* from history h
+            where not exists(select 1 from input_lines i where i.charge_line_id=h.charge_line_id)
+            order by statement_number,external_line_id
+            """.formatted(marks(shipments.size()),marks(shipments.size())),args.toArray());
     }
     public List<Map<String,Object>> assessmentsFor(TenantContext tenant,UUID run,List<UUID> revisions,List<UUID> charges){
         var clauses=new ArrayList<String>();var args=new ArrayList<Object>();
@@ -177,6 +220,201 @@ public class ParcelRelationRepository {
             order by st.statement_number,l.external_line_id
             """,tenant.tenant(),input);
     }
+    /* ---------- D03 adjustments, duplicates and recalculation ---------- */
+
+    /**
+     * Confirmed and still-pending adjustments that touch the given shipments. A pending
+     * adjustment may not have a shipment yet, so its referenced original line is resolved
+     * through the statement number and external line number.
+     */
+    public List<Map<String,Object>> adjustmentsForShipments(TenantContext tenant,List<UUID> shipments){
+        if(shipments.isEmpty())return List.of();
+        var args=new ArrayList<Object>();
+        args.add(tenant.tenant());args.addAll(shipments);args.addAll(shipments);
+        return jdbc.queryForList("""
+            select a.id,a.state,a.kind,a.shipment_id,a.currency,a.reference_statement,a.reference_line,
+             a.reason,a.target_revision_id,a.source_revision_id,a.resolved_by,a.resolved_at,
+             s.charge_line_id as source_line_id,s.shipment_id as source_shipment,s.original_amount as source_amount,
+             s.fee_code as source_fee,s.original_tracking,sl.external_line_id as source_line,
+             sst.statement_number as source_statement,
+             t.charge_line_id as target_line_id,t.original_amount as target_amount,t.fee_code as target_fee,
+             tl.external_line_id as target_line,tst.statement_number as target_statement,
+             p.id as proposed_revision_id,p.charge_line_id as proposed_line_id,p.original_amount as proposed_amount,
+             p.fee_code as proposed_fee,pl.external_line_id as proposed_line,pst.statement_number as proposed_statement
+            from charge_adjustment a
+            join charge_revision s on s.space=a.space and s.id=a.source_revision_id
+            join charge_line sl on sl.space=s.space and sl.id=s.charge_line_id
+            join carrier_statement sst on sst.space=sl.space and sst.id=sl.statement_id
+            left join charge_revision t on t.space=a.space and t.id=a.target_revision_id
+            left join charge_line tl on tl.space=t.space and tl.id=t.charge_line_id
+            left join carrier_statement tst on tst.space=tl.space and tst.id=tl.statement_id
+            left join lateral (
+             select rc.id,rc.charge_line_id,rc.original_amount,rc.fee_code,rc.shipment_id
+             from charge_line rl
+             join carrier_statement rst on rst.space=rl.space and rst.id=rl.statement_id
+             join charge_revision rc on rc.space=rl.space and rc.charge_line_id=rl.id and rc.line_kind='ORIGINAL'
+             where rl.space=a.space and rst.carrier=sst.carrier
+              and rl.external_line_id=a.reference_line
+              and rst.statement_number=coalesce(a.reference_statement,sst.statement_number)
+              and rc.shipment_id is not null
+             order by rc.revision desc limit 1
+            ) p on true
+            left join charge_line pl on pl.space=a.space and pl.id=p.charge_line_id
+            left join carrier_statement pst on pst.space=pl.space and pst.id=pl.statement_id
+            where a.space=? and a.state in ('PENDING','CONFIRMED','REJECTED')
+             and (a.shipment_id in (%s) or p.shipment_id in (%s))
+            order by sst.statement_number,sl.external_line_id
+            """.formatted(marks(shipments.size()),marks(shipments.size())),args.toArray());
+    }
+
+    public List<Map<String,Object>> duplicateReviews(TenantContext tenant,List<UUID> lines){
+        if(lines.isEmpty())return List.of();
+        var args=new ArrayList<Object>();args.add(tenant.tenant());args.addAll(lines);
+        return jdbc.queryForList("""
+            select charge_line_id,canonical_line_id,state,reason,reviewed_by,created_at
+            from charge_duplicate_review where space=? and charge_line_id in (%s)
+            """.formatted(marks(lines.size())),args.toArray());
+    }
+
+    public Map<String,Object> adjustment(TenantContext tenant,UUID id){
+        return jdbc.queryForMap("""
+            select a.id,a.state,a.kind,a.currency,a.shipment_id,a.reference_statement,a.reference_line,a.reason,
+             a.source_revision_id,a.target_revision_id,a.resolved_by,a.resolved_at,
+             s.charge_line_id as source_line_id,s.shipment_id as source_shipment,s.original_amount as source_amount,
+             s.fee_code as source_fee,s.original_tracking,s.line_kind as source_kind,
+             sl.external_line_id as source_line,sst.statement_number as source_statement,sst.carrier
+            from charge_adjustment a
+            join charge_revision s on s.space=a.space and s.id=a.source_revision_id
+            join charge_line sl on sl.space=s.space and sl.id=s.charge_line_id
+            join carrier_statement sst on sst.space=sl.space and sst.id=sl.statement_id
+            where a.space=? and a.id=?
+            """,tenant.tenant(),id);
+    }
+
+    public Map<String,Object> resolveOriginal(TenantContext tenant,String carrier,String statement,String line){
+        var rows=jdbc.queryForList("""
+            select rc.id,rc.charge_line_id,rc.revision,rc.shipment_id,rc.currency,rc.fee_code,rc.original_amount
+            from carrier_statement rst
+            join charge_line rl on rl.space=rst.space and rl.statement_id=rst.id
+            join charge_revision rc on rc.space=rl.space and rc.charge_line_id=rl.id and rc.line_kind='ORIGINAL'
+            where rst.space=? and rst.carrier=? and rst.statement_number=? and rl.external_line_id=?
+            order by rc.revision desc limit 1
+            """,tenant.tenant(),carrier,statement,line);
+        return rows.isEmpty()?null:rows.getFirst();
+    }
+
+    public Map<String,Object> revision(TenantContext tenant,UUID revision){
+        var rows=jdbc.queryForList("""
+            select id,charge_line_id,revision,shipment_id,original_tracking,fee_code,line_kind,currency,
+             original_amount,reported_grams,source_document_id,source_anchor,origin,confirmed
+            from charge_revision where space=? and id=?
+            """,tenant.tenant(),revision);
+        return rows.isEmpty()?null:rows.getFirst();
+    }
+
+    public Map<String,Object> revisionRow(TenantContext tenant,UUID line){
+        var rows=jdbc.queryForList("""
+            select id,charge_line_id,revision,shipment_id,original_tracking,fee_code,line_kind,currency,
+             original_amount,reported_grams,source_document_id,source_anchor,origin,confirmed
+            from charge_revision where space=? and charge_line_id=? order by revision desc limit 1
+            """,tenant.tenant(),line);
+        return rows.isEmpty()?null:rows.getFirst();
+    }
+
+    public Map<String,Object> lockAdjustment(TenantContext tenant,UUID id){
+        return jdbc.queryForMap("select id,state,target_revision_id,source_revision_id,shipment_id,currency,kind "
+            +"from charge_adjustment where space=? and id=? for update",tenant.tenant(),id);
+    }
+
+    public void lockChargeLine(TenantContext tenant,UUID line){
+        jdbc.queryForList("select id from charge_line where space=? and id=? for update",tenant.tenant(),line);
+    }
+
+    public BigDecimal confirmedNet(TenantContext tenant,UUID targetLine){
+        return jdbc.queryForObject("""
+            select coalesce(sum(s.original_amount),0) from charge_adjustment a
+            join charge_revision s on s.space=a.space and s.id=a.source_revision_id
+            where a.space=? and a.state='CONFIRMED' and a.target_revision_id in
+             (select id from charge_revision where space=? and charge_line_id=?)
+            """,BigDecimal.class,tenant.tenant(),tenant.tenant(),targetLine);
+    }
+
+    public int confirmAdjustment(TenantContext tenant,UUID id,UUID targetRevision,UUID shipment,String reason,String actor){
+        return jdbc.update("""
+            update charge_adjustment set target_revision_id=?,shipment_id=?,state='CONFIRMED',
+             reason=case when ?='' then reason else reason||E'\\n处理：'||? end,
+             resolved_by=?,resolved_at=now(),version=version+1
+            where space=? and id=? and state='PENDING'
+            """,targetRevision,shipment,reason,reason,actor,tenant.tenant(),id);
+    }
+
+    public int rejectAdjustment(TenantContext tenant,UUID id,String reason,String actor){
+        return jdbc.update("""
+            update charge_adjustment set state='REJECTED',
+             reason=reason||E'\\n处理：'||?,resolved_by=?,resolved_at=now(),version=version+1
+            where space=? and id=? and state='PENDING'
+            """,reason,actor,tenant.tenant(),id);
+    }
+
+    /**
+     * Appends a revision when a bill is corrected or when the shipment becomes known.
+     * The earlier revision stays immutable; pending adjustments follow the new revision.
+     */
+    public UUID reviseRevision(TenantContext tenant,UUID oldRevision,UUID shipment,BigDecimal amount){
+        var old=jdbc.queryForMap("select * from charge_revision where space=? and id=?",tenant.tenant(),oldRevision);
+        UUID id=UUID.randomUUID();
+        jdbc.update("""
+            insert into charge_revision(id,space,charge_line_id,revision,shipment_id,original_tracking,fee_code,
+             line_kind,currency,original_amount,reported_grams,source_document_id,source_anchor,origin,confirmed)
+            values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,id,tenant.tenant(),old.get("charge_line_id"),((Number)old.get("revision")).intValue()+1,shipment,
+            old.get("original_tracking"),old.get("fee_code"),old.get("line_kind"),old.get("currency"),amount,
+            old.get("reported_grams"),old.get("source_document_id"),old.get("source_anchor"),old.get("origin"),
+            old.get("confirmed"));
+        jdbc.update("update charge_adjustment set source_revision_id=? where space=? and source_revision_id=? and state='PENDING'",
+            id,tenant.tenant(),oldRevision);
+        return id;
+    }
+
+    public List<UUID> inputsForShipment(TenantContext tenant,List<UUID> shipments){
+        if(shipments.isEmpty())return List.of();
+        var args=new ArrayList<Object>();args.add(tenant.tenant());args.addAll(shipments);
+        return jdbc.queryForList("""
+            select distinct input_revision_id from parcel_shipment_revision
+            where space=? and shipment_id in (%s)
+            """.formatted(marks(shipments.size())),UUID.class,args.toArray());
+    }
+
+    public List<Map<String,Object>> duplicateCandidates(TenantContext tenant,UUID shipment,String fee){
+        return jdbc.queryForList("""
+            select * from (
+             select distinct on (c.charge_line_id)
+              c.charge_line_id,c.id as charge_revision_id,c.original_amount,c.currency,c.revision,
+              l.external_line_id,st.statement_number,c.created_at as charge_created_at
+             from charge_revision c
+             join charge_line l on l.space=c.space and l.id=c.charge_line_id
+             join carrier_statement st on st.space=l.space and st.id=l.statement_id
+             where c.space=? and c.shipment_id=? and c.line_kind='ORIGINAL' and upper(c.fee_code)=?
+             order by c.charge_line_id,c.revision desc
+            ) t order by charge_created_at,statement_number,external_line_id,charge_line_id
+            """,tenant.tenant(),shipment,fee.toUpperCase(Locale.ROOT));
+    }
+
+    public Map<String,Object> duplicateReview(TenantContext tenant,UUID line){
+        var rows=jdbc.queryForList("""
+            select charge_line_id,canonical_line_id,state,reason,reviewed_by,created_at
+            from charge_duplicate_review where space=? and charge_line_id=?
+            """,tenant.tenant(),line);
+        return rows.isEmpty()?null:rows.getFirst();
+    }
+
+    public int insertDuplicateReview(TenantContext tenant,UUID line,UUID canonical,String state,String reason,String actor){
+        return jdbc.update("""
+            insert into charge_duplicate_review(id,space,charge_line_id,canonical_line_id,state,reason,reviewed_by)
+            values(?,?,?,?,?,?,?) on conflict(space,charge_line_id) do nothing
+            """,UUID.randomUUID(),tenant.tenant(),line,canonical,state,reason,actor);
+    }
+
     /* ---------- import writes ---------- */
 
     public UUID existingDataset(TenantContext tenant,String sha){
@@ -295,11 +533,14 @@ public class ParcelRelationRepository {
         jdbc.update("insert into input_charge(space,input_revision_id,charge_revision_id) values(?,?,?) on conflict do nothing",
             tenant.tenant(),input,charge);
     }
-    public void pendingAdjustment(TenantContext tenant,UUID source,UUID shipment,String kind,String currency,String reason){
+    public void pendingAdjustment(TenantContext tenant,UUID source,UUID shipment,String kind,String currency,
+            String referenceStatement,String referenceLine,String reason){
         jdbc.update("""
-            insert into charge_adjustment(id,space,source_revision_id,target_revision_id,kind,target_kind,shipment_id,currency,state,reason)
-            values(?,?,?,null,?,'ORIGINAL',?,?,'PENDING',?)
-            """,UUID.randomUUID(),tenant.tenant(),source,kind,shipment,currency,reason);
+            insert into charge_adjustment(id,space,source_revision_id,target_revision_id,kind,target_kind,shipment_id,
+             currency,state,reason,reference_statement,reference_line)
+            values(?,?,?,null,?,'ORIGINAL',?,?,'PENDING',?,?,?)
+            on conflict(space,source_revision_id) do nothing
+            """,UUID.randomUUID(),tenant.tenant(),source,kind,shipment,currency,reason,referenceStatement,referenceLine);
     }
     public void expected(TenantContext tenant,UUID id,UUID run,UUID revision,UUID tariff,String fee,BigDecimal amount,Object formula){
         jdbc.update("""

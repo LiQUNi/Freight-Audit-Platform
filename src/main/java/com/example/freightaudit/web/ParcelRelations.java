@@ -38,4 +38,30 @@ public class ParcelRelations {
             @RequestParam(defaultValue="25") int limit){
         return service.detail(id,offset,limit);
     }
+
+    @PostMapping("/api/relations/adjustments/{id}/confirm")
+    @PreAuthorize("hasAnyRole('OWNER','ADMIN','LOGISTICS')")
+    Map<String,Object> confirmAdjustment(@PathVariable UUID id,@RequestParam(required=false) UUID target,
+            @RequestParam(defaultValue="") String reason){
+        return service.confirmAdjustment(id,target,reason);
+    }
+
+    @PostMapping("/api/relations/adjustments/{id}/reject")
+    @PreAuthorize("hasAnyRole('OWNER','ADMIN','LOGISTICS')")
+    Map<String,Object> rejectAdjustment(@PathVariable UUID id,@RequestParam String reason){
+        return service.rejectAdjustment(id,reason);
+    }
+
+    @PostMapping("/api/relations/duplicates/{revision}/review")
+    @PreAuthorize("hasAnyRole('OWNER','ADMIN','LOGISTICS','REVIEWER')")
+    Map<String,Object> reviewDuplicate(@PathVariable UUID revision,@RequestParam String decision,
+            @RequestParam(required=false) UUID canonical,@RequestParam String reason){
+        return service.reviewDuplicate(revision,decision,canonical,reason);
+    }
+
+    @PostMapping("/api/relations/{id}/recalculate")
+    @PreAuthorize("hasAnyRole('OWNER','ADMIN','LOGISTICS')")
+    Map<String,Object> recalculate(@PathVariable UUID id){
+        return service.recalculate(id);
+    }
 }

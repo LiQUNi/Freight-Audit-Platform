@@ -28,6 +28,11 @@ async function api(url,options={}){
  if(!res.ok)throw Error(body.detail||'无法读取记录，请检查权限或刷新后重试');
  return body;
 }
+async function send(url,fields){
+ const body=new URLSearchParams();
+ for(const [key,value] of Object.entries(fields||{}))if(value!=null)body.set(key,value);
+ return api(url,{method:'POST',headers:{'X-CSRF-TOKEN':csrf,'Content-Type':'application/x-www-form-urlencoded'},body});
+}
 function warn(e){$('#message').hidden=false;$('#message').textContent=e.message;window.scrollTo(0,0)}
 const nav=[['工作概览',['/','工作台']],['基础数据',['/carriers','承运商'],['/tariffs','合同发布'],['/rates','合同费率'],['/warehouse','仓库运单']],['账单中心',['/upload','导入与提取'],['/bills','账单明细']],['核验中心',['/tasks','对账任务'],['/results','核验结果'],['/relations','新关系复算']],['争议中心',['/claims','争议复核'],['/history','处理历史'],['/recovery','回执与核销']],['报表',['/analysis','数据分析']]];
 const icons=['M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z','M2 6h12v11H2zM14 10h4l4 4v3h-8M5 17v3h3v-3m8 0v3h3v-3','M5 3h14v18H5zM8 8h8M8 12h8M8 16h5','M2 9l10-6 10 6v12H2zM7 21V11h10v10M7 16h10','M12 16V3m-5 5 5-5 5 5M4 14v7h16v-7','M5 3h14v18H5zM8 8h8M8 12h8M8 16h5','M3 6h4m4 0h10M3 12h4m4 0h10M3 18h4m4 0h10','M5 3h14v18H5zM8 12l3 3 6-7','M3 3h18v14H9l-6 4zM12 6v5m0 2v1','M12 3a9 9 0 1 0 .01 0M12 7v6l4 2','M3 21V3m0 18h18M8 17V9m5 8V4m5 13v-6','M3 12h18M12 3v18'];
@@ -85,22 +90,60 @@ function assessmentLine(a){
 function relationBilling(row){
  const parts=[];
  for(const c of row.charges||[]){
+  const a=(c.assessments||[])[0];
   const lines=(c.assessments||[]).map(assessmentLine).join('<br>');
-  parts.push(esc(c.fee_code)+'（'+esc(c.line_kind==='ORIGINAL'?'原始':'调整')+'）'+money(c.original_amount)+' 元'+(lines?'<br>'+lines:''));
+  parts.push(esc(c.fee_code)+'（'+esc(c.line_kind==='ORIGINAL'?'原始':'调整')+'）'+money(c.original_amount)+' 元'+
+   (a&&a.net_billed!=null?' · 净计费 '+money(a.net_billed)+' 元':'')+(lines?'<br>'+lines:''));
  }
  for(const a of row.missingBase||[])parts.push('缺基础费<br>'+assessmentLine(a));
  return parts.join('<br><br>')||'无收费行';
 }
-async function relationDetail(id){
+function adjustmentPanel(list){
+ if(!list||!list.length)return '';
+ const rows=list.map(a=>{
+  const proposed=a.proposed_statement
+   ?esc(a.proposed_statement)+' / '+esc(a.proposed_line)+'（'+money(a.proposed_amount)+' 元）'
+   :esc(String(a.reference_statement||a.source_statement))+' / '+esc(String(a.reference_line||''))+'（原票未到）';
+  let action;
+  if(a.state==='PENDING'){
+   action='<form class="actions adjust-form" data-id="'+esc(a.id)+'" data-target="'+esc(a.proposed_revision_id||'')+'">'+
+    '<input name="reason" maxlength="500" placeholder="处理说明" aria-label="处理说明">'+
+    (a.proposed_revision_id?'<button name="decision" value="confirm">确认关联</button>':'')+
+    '<button class="quiet" name="decision" value="reject">排除</button></form>';
+  }else action=esc(a.state==='CONFIRMED'?'已关联生效':'已排除');
+  return [esc(a.source_statement)+' / '+esc(a.source_line),esc((a.kind==='SUPPLEMENT'?'补收':'冲销')+' '+money(a.source_amount)+' 元'),
+   esc(a.original_tracking||''),proposed,action];
+ });
+ return box('补收 / 冲销待关联',table('来源账单/行号|类型与金额|运单原文|建议原行|处理',rows,'1000px'));
+}
+function duplicatePanel(list){
+ if(!list||!list.length)return '';
+ const rows=list.map(d=>{
+  const c=d.charge||{},canon=d.canonical||{},review=d.review,assessment=d.assessment;
+  let action;
+  if(review)action=esc(review.state==='CONFIRMED'?'已确认重复':'已排除重复');
+  else action='<form class="actions duplicate-form" data-revision="'+esc(c.charge_revision_id)+'" data-canonical="'+esc(canon.charge_line_id)+'">'+
+   '<input name="reason" maxlength="500" required placeholder="复核理由" aria-label="复核理由">'+
+   '<button name="decision" value="CONFIRMED">确认重复</button>'+
+   '<button class="quiet" name="decision" value="REJECTED">排除重复</button></form>';
+  return [esc(c.statement_number)+' / '+esc(c.external_line_id),esc(c.fee_code),money(c.original_amount)+' 元',
+   esc(canon.statement_number)+' / '+esc(canon.external_line_id)+'（'+money(canon.original_amount)+' 元）',
+   assessment?assessmentLine(assessment):'待复算',action];
+ });
+ return box('疑似重复收费',table('账单/行号|费目|本行金额|已存在原行|结论|处理',rows,'1100px'));
+}
+async function relationDetail(id,canWrite){
  const offset=Math.max(0,Number(params.get('offset'))||0),limit=20;
  const data=await api('/api/relations/'+enc(id)+'?offset='+offset+'&limit='+limit);
  const t=data.totals||{};
  const metrics=[['运单',t.shipments||0],['合同应收合计',money(t.expected_total)+' 元'],['账单原始合计',money(t.billed_total)+' 元'],
-  ['多收合计',money(t.over_total)+' 元'],['可申诉',(t.eligible_count||0)+' 条 / '+money(t.eligible_total)+' 元'],
+  ['调整后净计费',money(t.net_billed_total)+' 元'],['多收合计',money(t.over_total)+' 元'],
+  ['可申诉',(t.eligible_count||0)+' 条 / '+money(t.eligible_total)+' 元'],
   ['待补证 / 不可计价',(t.needs_evidence||0)+' / '+(t.unrateable||0)]];
  const kpi='<div class="metrics">'+metrics.map(([label,v])=>'<article>'+esc(label)+'<strong>'+esc(v)+'</strong></article>').join('')+'</div>';
  const versionText=(data.contracts||[]).length?(data.contracts||[]).map(c=>'合同版本 '+esc(String(c.id).slice(0,8))+' · '+esc(String(c.start_date)+' ~ '+String(c.end_date))).join('；'):'<span class="status warn">没有可用的已发布合同版本</span>';
  const versions='<p>'+versionText+'</p>';
+ const recalc=canWrite?'<form class="actions recalc-form"><button>重新复算</button></form>':'';
  const rows=(data.rows||[]).map(row=>[
   esc(row.tracking)+(row.originalTracking&&row.originalTracking!==row.tracking?'<br><small>原文 '+esc(row.originalTracking)+'</small>':''),
   esc(String(row.shipDate))+(row.status==='LABEL_CANCELLED_BEFORE_HANDOVER'?'<br><small>交运前取消</small>':''),
@@ -115,15 +158,45 @@ async function relationDetail(id){
   (offset+limit<Number(data.total||0)?link('?input='+enc(id)+'&offset='+(offset+limit),'下一页','btn quiet'):'')+'</div>';
  const unmatched=(data.unmatched||[]).length?box('未匹配运单的收费行',table('账单号|行号|费目|金额|结论',
   (data.unmatched||[]).map(c=>[esc(c.statement_number),esc(c.external_line_id),esc(c.fee_code),money(c.original_amount)+' 元',(c.assessments||[]).map(assessmentLine).join('<br>')]))):'';
- $('#relation-detail').innerHTML=box('本次复算 · '+esc(data.input.name||''),kpi+versions+
-  table('运单号|交运日|合同版本|计费重|合同应收|账单原始与结论|计算说明',rows,'1100px')+pager)+unmatched;
+ $('#relation-detail').innerHTML=box('本次复算 · '+esc(data.input.name||''),kpi+versions+recalc+
+  table('运单号|交运日|合同版本|计费重|合同应收|账单原始与结论|计算说明',rows,'1100px')+pager)+
+  adjustmentPanel(data.adjustments)+duplicatePanel(data.duplicates)+unmatched;
+ if(!canWrite)return;
+ $('#relation-detail .recalc-form').onsubmit=async e=>{
+  e.preventDefault();const button=e.currentTarget.querySelector('button');button.disabled=true;
+  try{await send('/api/relations/'+enc(id)+'/recalculate',{});location.reload();}
+  catch(err){warn(err);button.disabled=false;}
+ };
+ document.querySelectorAll('#relation-detail .adjust-form').forEach(form=>{
+  form.onsubmit=async e=>{
+   e.preventDefault();
+   const decision=e.submitter?e.submitter.value:'confirm',data=new FormData(form);
+   try{
+    const fields={reason:data.get('reason')||''};
+    if(decision==='confirm')fields.target=form.dataset.target||null;
+    await send('/api/relations/adjustments/'+enc(form.dataset.id)+'/'+(decision==='reject'?'reject':'confirm'),fields);
+    location.reload();
+   }catch(err){warn(err)}
+  };
+ });
+ document.querySelectorAll('#relation-detail .duplicate-form').forEach(form=>{
+  form.onsubmit=async e=>{
+   e.preventDefault();
+   const decision=e.submitter?e.submitter.value:'CONFIRMED',data=new FormData(form);
+   try{
+    await send('/api/relations/duplicates/'+enc(form.dataset.revision)+'/review',
+     {decision:decision,canonical:form.dataset.canonical,reason:data.get('reason')||''});
+    location.reload();
+   }catch(err){warn(err)}
+  };
+ });
 }
 async function relations(w){
  const contracts=await api('/api/relations/contracts');
  const list=await api('/api/relations');
  const id=params.get('input');
  const form=w.manage?box('按已发布合同复算（新关系）',
-  (contracts.length?'<p>导入仓库运单和承运商账单。系统按交运日期选择已发布合同版本，逐票生成应收义务、账单比较与证据问题；补收/冲销关联在调整批次处理。</p>'+
+  (contracts.length?'<p>导入仓库运单和承运商账单。系统按交运日期选择已发布合同版本，逐票生成应收义务、账单比较与证据问题；补收/冲销填写原行号（跨月用“原账单号/原行号”），确认后重新计算净计费与可争议金额。</p>'+
    '<div class="actions">'+link('/templates/warehouse','运单模板','btn quiet')+link('/templates/bills','账单模板','btn quiet')+'</div>'+
    '<form id="relation-form"><div class="filters">'+input('name','版本名称')+
    '<label>已发布合同<select name="contractKey" required>'+contracts.map(c=>'<option value="'+esc(c.carrier+'|'+c.contract)+'">'+esc(c.carrier+' / '+c.contract)+'（'+c.versions+' 个已发布版本，'+esc(String(c.from_date))+' ~ '+esc(String(c.through_date))+'）</option>').join('')+'</select></label>'+
@@ -156,7 +229,7 @@ async function relations(w){
    button.disabled=false;
   };
  }
- if(id)await relationDetail(id);
+ if(id)await relationDetail(id,w.manage);
 }
 function records(w){
  const data=w.data;
