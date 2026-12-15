@@ -3,7 +3,7 @@ const $=s=>document.querySelector(s), root=$('#root'), route=location.pathname, 
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const enc=encodeURIComponent, money=x=>x==null?'待核实':Number(x).toFixed(2);
 const when=x=>new Date(x).toLocaleString('zh-CN',{hour12:false});
-const labels={COMPLETED:'已完成',FAILED:'失败',RUNNING:'处理中',STARTING:'启动中',DISPUTE_SENT:'已登记提交',PENDING_REVIEW:'待复核',VALIDATED:'校验通过',QUARANTINED:'已隔离',EXTRACTING:'提取中',OWNER:'空间所有者',VIEWER:'只读',ADMIN:'管理员',REVIEWER:'审核员'};
+const labels={COMPLETED:'已完成',FAILED:'失败',RUNNING:'处理中',STARTING:'启动中',DISPUTE_SENT:'已登记提交',PENDING_REVIEW:'待复核',RETURNED:'已退回',DRAFT:'草稿',APPROVED:'已批准',REGISTERED:'已登记',IN_PROGRESS:'处理中',CLOSED:'已结案',CANCELLED:'已取消',VALIDATED:'校验通过',QUARANTINED:'已隔离',EXTRACTING:'提取中',OWNER:'空间所有者',VIEWER:'只读',ADMIN:'管理员',REVIEWER:'审核员'};
 const status=x=>'<span class="status '+(['失败','待复核','发现异常','已隔离','待核实'].includes(labels[x]||x)?'warn':'')+'">'+esc(labels[x]||x)+'</span>';
 const link=(url,label,style='')=>'<a class="'+style+'" href="'+esc(url)+'">'+esc(label)+'</a>';
 const input=(name,label,type='text',value='')=>'<label>'+label+'<input name="'+name+'" type="'+type+'" value="'+esc(value)+'" required></label>';
@@ -34,7 +34,7 @@ async function send(url,fields){
  return api(url,{method:'POST',headers:{'X-CSRF-TOKEN':csrf,'Content-Type':'application/x-www-form-urlencoded'},body});
 }
 function warn(e){$('#message').hidden=false;$('#message').textContent=e.message;window.scrollTo(0,0)}
-const nav=[['工作概览',['/','工作台']],['基础数据',['/carriers','承运商'],['/tariffs','合同发布'],['/rates','合同费率'],['/warehouse','仓库运单']],['账单中心',['/upload','导入与提取'],['/bills','账单明细']],['核验中心',['/tasks','对账任务'],['/results','核验结果'],['/relations','新关系复算']],['争议中心',['/claims','争议复核'],['/history','处理历史'],['/recovery','回执与核销']],['报表',['/analysis','数据分析']]];
+const nav=[['工作概览',['/','工作台']],['基础数据',['/carriers','承运商'],['/tariffs','合同发布'],['/rates','合同费率'],['/warehouse','仓库运单']],['账单中心',['/upload','导入与提取'],['/bills','账单明细']],['核验中心',['/tasks','对账任务'],['/results','核验结果'],['/relations','新关系复算']],['争议中心',['/cases','案件与核销'],['/claims','争议复核'],['/history','处理历史'],['/recovery','回执与核销']],['报表',['/analysis','数据分析']]];
 const icons=['M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z','M2 6h12v11H2zM14 10h4l4 4v3h-8M5 17v3h3v-3m8 0v3h3v-3','M5 3h14v18H5zM8 8h8M8 12h8M8 16h5','M2 9l10-6 10 6v12H2zM7 21V11h10v10M7 16h10','M12 16V3m-5 5 5-5 5 5M4 14v7h16v-7','M5 3h14v18H5zM8 8h8M8 12h8M8 16h5','M3 6h4m4 0h10M3 12h4m4 0h10M3 18h4m4 0h10','M5 3h14v18H5zM8 12l3 3 6-7','M3 3h18v14H9l-6 4zM12 6v5m0 2v1','M12 3a9 9 0 1 0 .01 0M12 7v6l4 2','M3 21V3m0 18h18M8 17V9m5 8V4m5 13v-6','M3 12h18M12 3v18'];
 function shell(w){
  nav.push(['协作',['/organizations','企业与成员']]);
@@ -132,9 +132,23 @@ function duplicatePanel(list){
  });
  return box('疑似重复收费',table('账单/行号|费目|本行金额|已存在原行|结论|处理',rows,'1100px'));
 }
+function casePanel(list,canWrite){
+ if(!list||!list.length)return '';
+ const rows=list.map(x=>{
+  const available=Number(x.available||0);
+  const action=canWrite&&available>0?'<form class="actions case-form" data-assessment="'+esc(x.id)+'">'+
+   '<input name="amount" type="number" step="0.01" min="0.01" max="'+esc(available.toFixed(2))+'" value="'+esc(available.toFixed(2))+'" aria-label="建案金额">'+
+   '<input name="title" maxlength="200" value="'+esc(String((x.tracking_normalized||x.original_tracking)||'')+' '+x.fee_code+' 差额')+'" aria-label="案件名称">'+
+   '<button>建案</button></form>':(available>0?'可建案 '+money(available)+' 元':'已被案件占用');
+  return [esc(x.tracking_normalized||x.original_tracking),esc(x.fee_code),esc(x.statement_number)+' / '+esc(x.external_line_id),
+   money(x.original_amount)+' 元',money(x.difference)+' 元',money(x.available)+' 元',action];
+ });
+ return box('可建案的已确认差额',table('运单|费目|账单/行|原始金额|确认差额|剩余可建案|操作',rows,'1150px'));
+}
 async function relationDetail(id,canWrite){
  const offset=Math.max(0,Number(params.get('offset'))||0),limit=20;
  const data=await api('/api/relations/'+enc(id)+'?offset='+offset+'&limit='+limit);
+ const eligible=await api('/api/cases/eligible?input='+enc(id));
  const t=data.totals||{};
  const metrics=[['运单',t.shipments||0],['合同应收合计',money(t.expected_total)+' 元'],['账单原始合计',money(t.billed_total)+' 元'],
   ['调整后净计费',money(t.net_billed_total)+' 元'],['多收合计',money(t.over_total)+' 元'],
@@ -160,8 +174,18 @@ async function relationDetail(id,canWrite){
   (data.unmatched||[]).map(c=>[esc(c.statement_number),esc(c.external_line_id),esc(c.fee_code),money(c.original_amount)+' 元',(c.assessments||[]).map(assessmentLine).join('<br>')]))):'';
  $('#relation-detail').innerHTML=box('本次复算 · '+esc(data.input.name||''),kpi+versions+recalc+
   table('运单号|交运日|合同版本|计费重|合同应收|账单原始与结论|计算说明',rows,'1100px')+pager)+
-  adjustmentPanel(data.adjustments)+duplicatePanel(data.duplicates)+unmatched;
+  adjustmentPanel(data.adjustments)+duplicatePanel(data.duplicates)+unmatched+casePanel(eligible,canWrite);
  if(!canWrite)return;
+ document.querySelectorAll('#relation-detail .case-form').forEach(form=>{
+  form.onsubmit=async e=>{
+   e.preventDefault();const data=new FormData(form),button=form.querySelector('button');button.disabled=true;
+   try{
+    const r=await send('/api/cases',{assessment:form.dataset.assessment,amount:data.get('amount'),
+     title:data.get('title')||'',reason:'复算差额经人工确认，按规则建案'});
+    location.href='/cases?case='+enc(r.id);return;
+   }catch(err){warn(err)}finally{button.disabled=false}
+  };
+ });
  $('#relation-detail .recalc-form').onsubmit=async e=>{
   e.preventDefault();const button=e.currentTarget.querySelector('button');button.disabled=true;
   try{await send('/api/relations/'+enc(id)+'/recalculate',{});location.reload();}
@@ -230,6 +254,83 @@ async function relations(w){
   };
  }
  if(id)await relationDetail(id,w.manage);
+}
+function caseStatus(c){return status(c.statusLabel||c.status)}
+function caseAction(id,op,version,fields,label,quiet){
+ return '<form class="filters case-action" data-id="'+esc(id)+'" data-op="'+esc(op)+'"'+(version!=null?' data-version="'+esc(version)+'"':'')+'>'+
+  (version!=null?hidden('version',version):'')+fields+'<button class="'+(quiet?'quiet':'')+'">'+label+'</button></form>';
+}
+async function casesPage(w){
+ const list=await api('/api/cases');
+ const id=params.get('case');
+ const rows=list.map(c=>[
+  esc(c.title||'—')+'<br><small>'+esc(String(c.tracking||''))+'</small>',
+  esc(c.case_source==='RELATION'?'新关系':'旧案件'),esc(String(c.currency||'')),
+  money(c.claim)+' 元',c.accepted==null?'待回执':money(c.accepted)+' / '+money(c.rejected),
+  money(c.paid)+' 元',money(c.remaining)+' 元',caseStatus(c),link('/cases?case='+c.id,'查看处理')]);
+ const intro=box('案件与核销','<p>案件只能从'+link('/relations','新关系复算')+'中已确认的可申诉差额建立。登记表示系统内提交，不等于承运商已送达；认可/驳回、每笔到账和冲正分别记录，净到账达到认可金额且无未决事项后才可结案。</p>'+
+  '<p>企业空间须由经办建案送审、另一人复核，财务登记到账；个人空间可由所有者独立完成。</p>');
+ root.innerHTML=intro+box('案件列表',table('案件|来源|币种|申诉|认可 / 驳回|净到账|待核销|状态|操作',rows,'1150px'))+'<div id="case-detail"></div>';
+ if(id)await caseDetail(id);
+ else if(list.length)root.querySelector('#case-detail').innerHTML=link('/cases?case='+list[0].id,'打开最近案件','btn');
+}
+async function caseDetail(id){
+ const d=await api('/api/cases/'+enc(id)),a=d.actions||{};
+ const metrics=[['申诉金额',money(d.claim)+' '+esc(d.currency)],['认可 / 驳回',d.accepted==null?'待回执':money(d.accepted)+' / '+money(d.rejected)],
+  ['净到账',money(d.paid)],['待核销',money(d.remaining)],['状态',caseStatus(d)],['版本',esc(d.version)]];
+ const kpi='<div class="metrics">'+metrics.map(([label,v])=>'<article>'+esc(label)+'<strong>'+v+'</strong></article>').join('')+'</div>';
+ const meta=[['案件名称',d.title],['来源',d.case_source==='RELATION'?'新关系差额':'旧案件'],
+  ['运单',d.tracking],['创建人',d.created_by],['送审人 / 时间',(d.submitted_by||'—')+' / '+(d.submitted_at?when(d.submitted_at):'—')],
+  ['批准人 / 时间',(d.approved_by||'—')+' / '+(d.approved_at?when(d.approved_at):'—')],
+  ['登记凭据',d.registered_reference],['结案时间 / 原因',(d.closed_at?when(d.closed_at):'—')+' / '+(d.close_reason||'—')],
+  ['重开时间 / 原因',(d.reopened_at?when(d.reopened_at):'—')+' / '+(d.reopen_reason||'—')]];
+ const metaTable=table('项目|内容',meta.map(([k,v])=>[esc(k),esc(v??'—')]));
+ const allocations=table('运单|费目|账单/行|义务|分配金额|状态',(d.allocations||[]).map(x=>[
+  esc(x.tracking_normalized||'—'),esc(x.fee_code||'—'),esc(String(x.statement_number||'')+' / '+String(x.external_line_id||'')),
+  esc(x.obligation_key==='DUPLICATE'?'重复收费':String(x.obligation_key||'')),money(x.amount)+' 元',esc(x.state==='RELEASED'?'已释放':x.state==='REGISTERED'?'登记占用':'草稿预留')]),'1050px');
+ const entries=(d.entries||[]).length?table('流水|金额|登记人|凭证说明|操作',(d.entries||[]).map(e=>[
+  esc(e.reference),money(e.amount)+' 元',esc(e.actor),esc(e.note),
+  e.reversed?'已冲正':e.amount>0&&a.reverse?'<details><summary>冲正</summary>'+
+   caseAction(id,'reversals',null,hidden('entry',e.id)+
+    '<label>冲正金额<input name="amount" type="number" step="0.01" min="0.01" max="'+esc(Number(e.amount).toFixed(2))+'" value="'+esc(Number(e.amount).toFixed(2))+'" required></label>'+
+    '<label>冲正流水号<input name="reference" maxlength="100" required></label>'+
+    '<label>冲正原因<input name="note" maxlength="400" required></label>','确认冲正'):'—'])):'<p>尚无到账流水。</p>';
+ let actions='';
+ if(a.edit)actions+=caseAction(id,'update',d.version,
+  '<label>申诉金额<input name="amount" type="number" step="0.01" min="0.01" value="'+esc(Number(d.claim).toFixed(2))+'" required></label>'+
+  '<label>案件名称<input name="title" maxlength="200" value="'+esc(d.title||'')+'" required></label>'+
+  '<label>更正说明<input name="reason" maxlength="400"></label>','保存草稿',true);
+ if(a.submit)actions+=caseAction(id,'submit',d.version,'','送审');
+ if(a.return)actions+=caseAction(id,'return',d.version,'<label>退回原因<input name="reason" maxlength="400" required></label>','退回修改',true);
+ if(a.approve)actions+=caseAction(id,'approve',d.version,'','批准');
+ if(a.reopenApproval)actions+=caseAction(id,'reopen',d.version,'<label>撤回批准原因<input name="reason" maxlength="400" required></label>','撤回批准',true);
+ if(a.register)actions+=caseAction(id,'register',d.version,'<label>登记凭据<input name="reference" maxlength="160" required></label>','登记提交',true);
+ if(a.cancel)actions+=caseAction(id,'cancel',d.version,'<label>取消原因<input name="reason" maxlength="400" required></label>','取消案件',true);
+ if(a.decision)actions+=caseAction(id,'decision',null,
+  '<label>回执编号<input name="reference" maxlength="100" required></label>'+
+  '<label>认可金额（'+esc(d.currency)+'）<input name="accepted" type="number" step="0.01" min="0" max="'+esc(Number(d.claim).toFixed(2))+'" value="'+esc(Number(d.claim).toFixed(2))+'" required></label>'+
+  '<label>回执说明<input name="note" maxlength="400" required></label>','登记最终回执');
+ if(a.payment)actions+=caseAction(id,'payments',null,
+  '<label>到账流水号<input name="reference" maxlength="100" required></label>'+
+  '<label>到账金额（'+esc(d.currency)+'）<input name="amount" type="number" step="0.01" min="0.01" max="'+esc(Number(d.remaining).toFixed(2))+'" required></label>'+
+  '<label>凭证说明<input name="note" maxlength="400" required></label>','登记到账');
+ if(a.close)actions+=caseAction(id,'close',d.version,'<label>结案说明（全部驳回时必填）<input name="reason" maxlength="400"></label>','确认结案',true);
+ root.querySelector('#case-detail').innerHTML=box('案件处理 · '+esc(d.title||''),kpi+metaTable)+
+  box('金额分配',allocations+'<p>已确认差额只能被案件占用一次；结案不释放已登记额度，取消才释放未登记预留。</p>')+
+  box('到账与冲正',entries)+
+  (actions?'<section><h2>可执行操作</h2><div class="case-actions">'+actions+'</div></section>':'<p class="notice">当前身份没有可执行操作，或案件已结束。</p>');
+ root.querySelectorAll('#case-detail .case-action').forEach(form=>{
+  form.onsubmit=async e=>{
+   e.preventDefault();const data=new FormData(form),button=form.querySelector('button');button.disabled=true;
+   const fields={};data.forEach((v,k)=>fields[k]=v);
+   try{
+    const r=await api('/api/cases/'+enc(form.dataset.id)+'/'+form.dataset.op,
+     {method:'POST',headers:{'X-CSRF-TOKEN':csrf,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(fields)});
+    if(r.duplicate){$('#message').hidden=false;$('#message').textContent='已登记过相同凭证，金额未重复计算';return}
+    location.href='/cases?case='+enc(id);return;
+   }catch(err){warn(err)}finally{button.disabled=false}
+  };
+ });
 }
 function records(w){
  const data=w.data;
@@ -316,6 +417,7 @@ async function init(){
  $('#actions select').onchange=e=>location.href='?dataset='+e.target.value}
  root.innerHTML=box('数据版本明细',(w.manage?link('/upload','导入新版本','btn quiet'):'')+records(w));return}
  if(route==='/relations')return relations(w);
+ if(route==='/cases')return casesPage(w);
  if(route==='/recovery')return recovery(w);
  if(route==='/tariffs')return tariffs(w);
  if(route==='/organizations')return organizations(w);
