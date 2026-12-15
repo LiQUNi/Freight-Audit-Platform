@@ -410,6 +410,85 @@ class ApplicationFlowTest {
             .with(owner).with(csrf())).andExpect(status().isBadRequest());
         assertEquals(0,store.jdbc().queryForObject("select count(*) from dataset where space=?",Integer.class,space));
     }
+    @Test void relationImportRatesPublishedContractAndKeepsTenantBoundary() throws Exception {
+        String name="rel_"+UUID.randomUUID().toString().substring(0,8),space="user:"+name;
+        store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,space);
+        var terms=new com.example.freightaudit.contract.ContractTerms("TEST","C-R1",
+            com.example.freightaudit.contract.ContractTerms.ROUTE,com.example.freightaudit.contract.ContractTerms.SERVICE,
+            com.example.freightaudit.contract.ContractTerms.CURRENCY,java.time.LocalDate.of(2026,1,1),
+            java.time.LocalDate.of(2026,12,31),5000,com.example.freightaudit.contract.ContractTerms.DIMENSION_UNIT,
+            com.example.freightaudit.contract.ContractTerms.WEIGHT_UNIT,500,100,5600,400,true,"偏远地区以承运商公布清单为准",
+            1200,800,com.example.freightaudit.contract.ContractTerms.PEAK_WEIGHT_SUBTOTAL,
+            com.example.freightaudit.contract.ContractTerms.PEAK_BUNDLED,
+            com.example.freightaudit.contract.ContractTerms.ROUNDING,null);
+        store.jdbc().update("""
+            insert into tariff_version(id,space,carrier,contract,start_date,end_date,divisor,terms,author,status,published_at,published_by)
+            values(?,?,?,?,date '2026-01-01',date '2026-12-31',5000,?::jsonb,?,'PUBLISHED',now(),?)
+            """,UUID.randomUUID(),space,"TEST","C-R1",Json.write(terms.toJson()),name,name);
+        var owner=user(name).roles("OWNER");
+        java.util.function.BiFunction<String,String,org.springframework.mock.web.MockMultipartFile> file=(field,text)->
+            new org.springframework.mock.web.MockMultipartFile(field,field+".csv","text/csv",text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String warehouse=ParcelRelationImportService.WAREHOUSE_HEADER
+            +"\nCN001,2026-10-15,500,10,10,10,是,否\nCN002,2026-10-16,500,10,10,10,否,否\n";
+        String bills=ParcelRelationImportService.BILLS_HEADER+"\nOCT1,L1,CN001,BASE,500,6960\nOCT1,L2,CN002,REMOTE,500,1500\n";
+        var preview=Json.parse(mvc.perform(multipart("/api/relations/preview").file(file.apply("warehouse",warehouse))
+            .file(file.apply("bills",bills)).param("carrier","TEST").param("contract","C-R1").with(owner).with(csrf()))
+            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertEquals(2,preview.path("shipments").asInt());
+        assertEquals(2,preview.path("charges").asInt());
+        assertEquals(1,preview.path("statements").asInt());
+        assertEquals(0,preview.path("unknownTracking").asInt());
+        String hash=preview.path("hash").asText();
+        var imported=Json.parse(mvc.perform(multipart("/api/relations/import").file(file.apply("warehouse",warehouse))
+            .file(file.apply("bills",bills)).param("name","关系复算").param("carrier","TEST").param("contract","C-R1")
+            .param("confirmation",hash).with(owner).with(csrf())).andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString());
+        UUID input=UUID.fromString(imported.path("id").asText());
+        mvc.perform(multipart("/api/relations/import").file(file.apply("warehouse",warehouse)).file(file.apply("bills",bills))
+            .param("name","已变更").param("carrier","TEST").param("contract","C-R1").param("confirmation","not-the-hash")
+            .with(owner).with(csrf())).andExpect(status().isBadRequest());
+        assertEquals(1,store.jdbc().queryForObject("select count(*) from parcel_input_revision where space=?",Integer.class,space));
+        var detail=Json.parse(mvc.perform(get("/api/relations/"+input).with(owner)).andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString());
+        assertEquals(0,new java.math.BigDecimal("132.96").compareTo(Json.n(detail.path("totals"),"expected_total")));
+        assertEquals(0,new java.math.BigDecimal("84.60").compareTo(Json.n(detail.path("totals"),"billed_total")));
+        assertEquals(0,new java.math.BigDecimal("24.12").compareTo(Json.n(detail.path("totals"),"over_total")));
+        assertEquals(0,new java.math.BigDecimal("24.12").compareTo(Json.n(detail.path("totals"),"eligible_total")));
+        assertEquals(2,detail.at("/totals/eligible_count").asInt());
+        var rows=detail.path("rows");
+        var cn001=java.util.stream.StreamSupport.stream(rows.spliterator(),false)
+            .filter(row->Json.s(row,"tracking").equals("CN001")).findFirst().orElseThrow();
+        var cn002=java.util.stream.StreamSupport.stream(rows.spliterator(),false)
+            .filter(row->Json.s(row,"tracking").equals("CN002")).findFirst().orElseThrow();
+        assertFalse(Json.s(cn001.path("contract"),"id").isBlank());
+        assertEquals(0,new java.math.BigDecimal("500").compareTo(Json.n(cn001,"chargeableGrams")));
+        assertEquals(2,cn001.path("expected").size());
+        var base=cn001.path("charges").get(0).path("assessments").get(0);
+        assertEquals("OVERBILLED",Json.s(base,"conclusion"));
+        assertEquals(0,new java.math.BigDecimal("9.12").compareTo(Json.n(base,"difference")));
+        assertEquals("ELIGIBLE",Json.s(base,"eligibility"));
+        var remote=cn002.path("charges").get(0).path("assessments").get(0);
+        assertEquals("UNAUTHORIZED_SURCHARGE",Json.s(remote.path("findings").get(0),"code"));
+        assertEquals(0,new java.math.BigDecimal("15.00").compareTo(Json.n(remote,"difference")));
+        var missing=cn002.path("missingBase").get(0);
+        assertEquals("MISSING_BASE_CHARGE",Json.s(missing.path("findings").get(0),"code"));
+        var again=Json.parse(mvc.perform(multipart("/api/relations/import").file(file.apply("warehouse",warehouse))
+            .file(file.apply("bills",bills)).param("name","关系复算").param("carrier","TEST").param("contract","C-R1")
+            .param("confirmation",hash).with(owner).with(csrf())).andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString());
+        assertTrue(again.path("duplicate").asBoolean());
+        assertEquals(input,UUID.fromString(again.path("id").asText()));
+        String other="oth_"+UUID.randomUUID().toString().substring(0,8);
+        store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",other,"user:"+other);
+        mvc.perform(get("/api/relations/"+input).with(user(other).roles("OWNER"))).andExpect(status().isNotFound());
+        mvc.perform(get("/api/relations").with(user(other).roles("OWNER"))).andExpect(status().isOk())
+            .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("关系复算"))));
+        mvc.perform(multipart("/api/relations/preview").file(file.apply("warehouse",warehouse)).file(file.apply("bills",bills))
+            .param("carrier","TEST").param("contract","C-R1").with(user("viewer").roles("VIEWER")).with(csrf()))
+            .andExpect(status().isForbidden());
+        mvc.perform(multipart("/api/relations/preview").file(file.apply("warehouse",warehouse)).file(file.apply("bills",bills))
+            .param("carrier","NONE").param("contract","NO-CONTRACT").with(owner).with(csrf())).andExpect(status().isBadRequest());
+    }
     @Test void missingModelFieldRetainsCandidateAndRequiresVerifiedManualCorrection() throws Exception {
         String raw="UPS Invoice INV-MISSING Date: 2026-02-10\nTracking Number: MODEL123\nWeight: 2 lbs\nBase: $20.00\nFuel: $3.00\nTotal: $23.00";
         String missing="{\"invoice_number\":\"INV-MISSING\",\"carrier_name\":\"\",\"invoice_date\":\"2026-02-10\",\"items\":[{\"tracking_id\":\"MODEL123\",\"billed_weight\":2,\"base_charge\":20,\"fuel_surcharge\":3,\"tax\":0,\"grand_total\":23}]}";

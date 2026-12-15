@@ -86,7 +86,7 @@ public class AuditStore {
         return parse(jdbc.queryForObject("select body::text from dataset where id=? and space=?",String.class,id,space()));
     }
     public List<Map<String,Object>> datasets() {
-        return jdbc.queryForList("select id,name,kind,sha256,created_at,scheduled from dataset where space=? order by created_at desc",space());
+        return jdbc.queryForList("select id,name,kind,sha256,created_at,scheduled from dataset where space=? and kind in ('UPS','PARCEL') order by created_at desc",space());
     }
     public void saveResult(UUID run,AuditResult result) {
         Observation.createNotStarted("audit.persist_result",observations).highCardinalityKeyValue("run.id",run.toString()).observe(()-> {
@@ -112,7 +112,7 @@ public class AuditStore {
     public JsonNode result(UUID run,String tracking) {
         return parse(jdbc.queryForObject("select body::text from shipment_result where run_id=? and tracking_id=?",String.class,run,tracking));
     }
-    public List<Map<String,Object>> runs() { return jdbc.queryForList("select r.id,r.dataset_id,r.status,r.completed_count,r.created_at,r.error,d.name,d.kind from audit_run r join dataset d on d.id=r.dataset_id where d.space=? order by r.created_at desc",space()); }
+    public List<Map<String,Object>> runs() { return jdbc.queryForList("select r.id,r.dataset_id,r.status,r.completed_count,r.created_at,r.error,d.name,d.kind from audit_run r join dataset d on d.id=r.dataset_id where d.space=? and d.kind in ('UPS','PARCEL') order by r.created_at desc",space()); }
     public void recoveryEvent(String action,String run,Object detail) {
         jdbc.update("""
             insert into audit_event(actor,action,resource_id,detail,space)

@@ -29,7 +29,7 @@ async function api(url,options={}){
  return body;
 }
 function warn(e){$('#message').hidden=false;$('#message').textContent=e.message;window.scrollTo(0,0)}
-const nav=[['工作概览',['/','工作台']],['基础数据',['/carriers','承运商'],['/tariffs','合同发布'],['/rates','合同费率'],['/warehouse','仓库运单']],['账单中心',['/upload','导入与提取'],['/bills','账单明细']],['核验中心',['/tasks','对账任务'],['/results','核验结果']],['争议中心',['/claims','争议复核'],['/history','处理历史'],['/recovery','回执与核销']],['报表',['/analysis','数据分析']]];
+const nav=[['工作概览',['/','工作台']],['基础数据',['/carriers','承运商'],['/tariffs','合同发布'],['/rates','合同费率'],['/warehouse','仓库运单']],['账单中心',['/upload','导入与提取'],['/bills','账单明细']],['核验中心',['/tasks','对账任务'],['/results','核验结果'],['/relations','新关系复算']],['争议中心',['/claims','争议复核'],['/history','处理历史'],['/recovery','回执与核销']],['报表',['/analysis','数据分析']]];
 const icons=['M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z','M2 6h12v11H2zM14 10h4l4 4v3h-8M5 17v3h3v-3m8 0v3h3v-3','M5 3h14v18H5zM8 8h8M8 12h8M8 16h5','M2 9l10-6 10 6v12H2zM7 21V11h10v10M7 16h10','M12 16V3m-5 5 5-5 5 5M4 14v7h16v-7','M5 3h14v18H5zM8 8h8M8 12h8M8 16h5','M3 6h4m4 0h10M3 12h4m4 0h10M3 18h4m4 0h10','M5 3h14v18H5zM8 12l3 3 6-7','M3 3h18v14H9l-6 4zM12 6v5m0 2v1','M12 3a9 9 0 1 0 .01 0M12 7v6l4 2','M3 21V3m0 18h18M8 17V9m5 8V4m5 13v-6','M3 12h18M12 3v18'];
 function shell(w){
  nav.push(['协作',['/organizations','企业与成员']]);
@@ -73,6 +73,91 @@ function tasks(w){
  if(running)setTimeout(()=>location.reload(),1700)
 }
 
+const conclusionLabels={MATCHED:'一致',OVERBILLED:'多收',UNDERBILLED:'少收',SUSPECTED_DUPLICATE:'疑似重复',UNMATCHED:'待确认'};
+function assessmentLine(a){
+ const flags=[conclusionLabels[a.conclusion]||a.conclusion];
+ if(a.difference!=null)flags.push('差额 '+money(a.difference)+' 元');
+ if(a.quality==='NEEDS_EVIDENCE')flags.push('待补证');
+ if(a.calculation_state==='UNRATEABLE')flags.push('不可计价');
+ const codes=(a.findings||[]).map(f=>esc(f.code)).join(' · ');
+ return '<span class="status '+(a.conclusion==='MATCHED'?'':'warn')+'">'+esc(flags.join(' / '))+'</span>'+(codes?'<br><small>'+codes+'</small>':'');
+}
+function relationBilling(row){
+ const parts=[];
+ for(const c of row.charges||[]){
+  const lines=(c.assessments||[]).map(assessmentLine).join('<br>');
+  parts.push(esc(c.fee_code)+'（'+esc(c.line_kind==='ORIGINAL'?'原始':'调整')+'）'+money(c.original_amount)+' 元'+(lines?'<br>'+lines:''));
+ }
+ for(const a of row.missingBase||[])parts.push('缺基础费<br>'+assessmentLine(a));
+ return parts.join('<br><br>')||'无收费行';
+}
+async function relationDetail(id){
+ const offset=Math.max(0,Number(params.get('offset'))||0),limit=20;
+ const data=await api('/api/relations/'+enc(id)+'?offset='+offset+'&limit='+limit);
+ const t=data.totals||{};
+ const metrics=[['运单',t.shipments||0],['合同应收合计',money(t.expected_total)+' 元'],['账单原始合计',money(t.billed_total)+' 元'],
+  ['多收合计',money(t.over_total)+' 元'],['可申诉',(t.eligible_count||0)+' 条 / '+money(t.eligible_total)+' 元'],
+  ['待补证 / 不可计价',(t.needs_evidence||0)+' / '+(t.unrateable||0)]];
+ const kpi='<div class="metrics">'+metrics.map(([label,v])=>'<article>'+esc(label)+'<strong>'+esc(v)+'</strong></article>').join('')+'</div>';
+ const versionText=(data.contracts||[]).length?(data.contracts||[]).map(c=>'合同版本 '+esc(String(c.id).slice(0,8))+' · '+esc(String(c.start_date)+' ~ '+String(c.end_date))).join('；'):'<span class="status warn">没有可用的已发布合同版本</span>';
+ const versions='<p>'+versionText+'</p>';
+ const rows=(data.rows||[]).map(row=>[
+  esc(row.tracking)+(row.originalTracking&&row.originalTracking!==row.tracking?'<br><small>原文 '+esc(row.originalTracking)+'</small>':''),
+  esc(String(row.shipDate))+(row.status==='LABEL_CANCELLED_BEFORE_HANDOVER'?'<br><small>交运前取消</small>':''),
+  row.contract?esc(String(row.contract.from)+' ~ '+String(row.contract.through)):'<span class="status warn">无合同版本</span>',
+  row.chargeableGrams!=null?esc(Number(row.chargeableGrams).toFixed(0))+' 克':'—',
+  (row.expected||[]).map(e=>esc(e.fee_code)+' '+money(e.amount)+' 元').join('<br>')||'—',
+  relationBilling(row),
+  row.formula?esc(row.formula):'—'
+ ]);
+ const pager='<div class="actions pager">共 '+Number(data.total||0)+' 票　第 '+(Math.floor(offset/limit)+1)+' 页 '+
+  (offset>0?link('?input='+enc(id)+'&offset='+Math.max(0,offset-limit),'上一页','btn quiet'):'')+
+  (offset+limit<Number(data.total||0)?link('?input='+enc(id)+'&offset='+(offset+limit),'下一页','btn quiet'):'')+'</div>';
+ const unmatched=(data.unmatched||[]).length?box('未匹配运单的收费行',table('账单号|行号|费目|金额|结论',
+  (data.unmatched||[]).map(c=>[esc(c.statement_number),esc(c.external_line_id),esc(c.fee_code),money(c.original_amount)+' 元',(c.assessments||[]).map(assessmentLine).join('<br>')]))):'';
+ $('#relation-detail').innerHTML=box('本次复算 · '+esc(data.input.name||''),kpi+versions+
+  table('运单号|交运日|合同版本|计费重|合同应收|账单原始与结论|计算说明',rows,'1100px')+pager)+unmatched;
+}
+async function relations(w){
+ const contracts=await api('/api/relations/contracts');
+ const list=await api('/api/relations');
+ const id=params.get('input');
+ const form=w.manage?box('按已发布合同复算（新关系）',
+  (contracts.length?'<p>导入仓库运单和承运商账单。系统按交运日期选择已发布合同版本，逐票生成应收义务、账单比较与证据问题；补收/冲销关联在调整批次处理。</p>'+
+   '<div class="actions">'+link('/templates/warehouse','运单模板','btn quiet')+link('/templates/bills','账单模板','btn quiet')+'</div>'+
+   '<form id="relation-form"><div class="filters">'+input('name','版本名称')+
+   '<label>已发布合同<select name="contractKey" required>'+contracts.map(c=>'<option value="'+esc(c.carrier+'|'+c.contract)+'">'+esc(c.carrier+' / '+c.contract)+'（'+c.versions+' 个已发布版本，'+esc(String(c.from_date))+' ~ '+esc(String(c.through_date))+'）</option>').join('')+'</select></label>'+
+   input('warehouse','运单表（CSV/XLSX）','file')+input('bills','账单表（CSV/XLSX）','file')+'</div>'+
+   '<p id="relation-preview" role="status"></p><div class="actions"><button id="relation-submit">预览并校验</button></div></form>'
+   :'<p class="notice">还没有已发布合同。请先到 '+link('/tariffs','合同发布')+' 完成送审、复核和发布，再按合同复算。</p>')):'';
+ const history=box('复算记录',table('版本|承运商 / 合同|运单|收费|状态|操作',list.map(x=>[
+  esc(x.name),esc(x.carrier)+' / '+esc(x.contract_number),esc(String(x.shipments))+' 票',esc(String(x.charges))+' 条',
+  status(x.run_status||x.status),link('/relations?input='+x.id,'查看复算')])));
+ root.innerHTML=form+history+'<div id="relation-detail"></div>';
+ if($('#relation-form')){
+  const element=$('#relation-form');let hash='';
+  element.oninput=()=>{hash='';$('#relation-preview').textContent='';$('#relation-submit').textContent='预览并校验'};
+  element.onsubmit=async e=>{
+   e.preventDefault();
+   const data=new FormData(element);
+   const key=String(data.get('contractKey')||''),at=key.lastIndexOf('|');
+   if(at<0)return warn(Error('请选择已发布合同'));
+   data.set('carrier',key.slice(0,at));data.set('contract',key.slice(at+1));data.set('confirmation',hash);
+   const button=$('#relation-submit');button.disabled=true;
+   try{
+    const r=await api(hash?'/api/relations/import':'/api/relations/preview',{method:'POST',headers:{'X-CSRF-TOKEN':csrf},body:data});
+    if(r.id){location.href='/relations?input='+r.id;return}
+    hash=r.hash;
+    $('#relation-preview').innerHTML='<strong>预览：</strong>'+r.shipments+' 票运单，'+r.charges+' 条收费（'+r.statements+' 张账单，'+r.adjustments+' 条待关联调整），'+r.unknownTracking+' 条未知运单，'+r.uncoveredShipments+' 票日期无合同版本。'+
+     ((r.contracts||[]).length?'<br>合同版本：'+r.contracts.map(c=>esc(String(c.from)+' ~ '+String(c.through))+'（'+esc(c.peakBillingMode==='BUNDLED_IN_BASE'?'旺季并入 BASE':'旺季单列')+'）').join('；'):'')+
+     ((r.issues||[]).length?'<br>提示：'+r.issues.map(esc).join('；'):'');
+    button.textContent='确认导入并复算';
+   }catch(err){warn(err)}
+   button.disabled=false;
+  };
+ }
+ if(id)await relationDetail(id);
+}
 function records(w){
  const data=w.data;
  if(!data)return '<p>请先导入数据。</p>';
@@ -157,6 +242,7 @@ async function init(){
  $('#actions').innerHTML=select('dataset',w.datasets.map(d=>[d.id,d.name+' · '+when(d.created_at)]),id);
  $('#actions select').onchange=e=>location.href='?dataset='+e.target.value}
  root.innerHTML=box('数据版本明细',(w.manage?link('/upload','导入新版本','btn quiet'):'')+records(w));return}
+ if(route==='/relations')return relations(w);
  if(route==='/recovery')return recovery(w);
  if(route==='/tariffs')return tariffs(w);
  if(route==='/organizations')return organizations(w);

@@ -21,7 +21,7 @@ public class WorkspaceRepository {
         if(!Set.of(allowed).contains(role(tenant)))throw new AccessDeniedException("当前工作空间角色无此权限");
     }
     private List<Map<String,Object>> datasets(TenantContext tenant){
-        return jdbc.queryForList("select id,name,kind,sha256,created_at,scheduled from dataset where space=? order by created_at desc",tenant.tenant());
+        return jdbc.queryForList("select id,name,kind,sha256,created_at,scheduled from dataset where space=? and kind in ('UPS','PARCEL') order by created_at desc",tenant.tenant());
     }
     public List<Map<String,Object>> home(TenantContext tenant,UUID run,boolean allowUnpublished){
         return transactions.readSnapshot(tenant,()->{
@@ -45,7 +45,7 @@ public class WorkspaceRepository {
             out.put("cashier",Set.of("CASHIER","OWNER","ADMIN").contains(role));
             out.put("approve",!Set.of("LOGISTICS","VIEWER").contains(role));out.put("write",!role.equals("VIEWER"));
             out.put("datasets",datasets(tenant));
-            out.put("runs",jdbc.queryForList("select r.id,r.dataset_id,r.status,r.completed_count,r.created_at,r.error,d.name,d.kind from audit_run r join dataset d on d.space=r.space and d.id=r.dataset_id where r.space=? order by r.created_at desc",space));
+            out.put("runs",jdbc.queryForList("select r.id,r.dataset_id,r.status,r.completed_count,r.created_at,r.error,d.name,d.kind from audit_run r join dataset d on d.space=r.space and d.id=r.dataset_id where r.space=? and d.kind in ('UPS','PARCEL') order by r.created_at desc",space));
             out.put("cases",jdbc.queryForList("select id,run_id,tracking_id,status,updated_at,version,draft is not null as drafted from dispute_case where space=? order by updated_at desc",space));
             out.put("carriers",jdbc.queryForList("select code,name from carrier where space=? order by code",space));
             if(dataset!=null)out.put("data",MAPPER.convertValue(parse(jdbc.queryForObject("select body::text from dataset where space=? and id=?",String.class,space,dataset)),Map.class));
