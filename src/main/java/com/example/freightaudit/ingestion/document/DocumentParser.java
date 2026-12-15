@@ -6,6 +6,7 @@ import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.IntConsumer;
 import org.springframework.stereotype.Component;
 
 /** Launches a Windows Job Object; there is deliberately no unbounded in-process fallback. */
@@ -13,6 +14,7 @@ import org.springframework.stereotype.Component;
 public class DocumentParser {
     private final Semaphore slot=new Semaphore(1);
     public record ParsedPage(int number,int width,int height,String method,String text,String anchors,Path image){}
+    public record ParsedBlock(int number,String kind,String label,String text,String anchors,Path image,int width,int height){}
     public static final class Parsed implements AutoCloseable {
         public final String status,reason;public final List<ParsedPage> pages;public final Map<String,String> metrics;
         private final Path directory;private final Semaphore slot;private boolean closed;
@@ -20,7 +22,77 @@ public class DocumentParser {
         public String text(){return String.join("\n",pages.stream().map(ParsedPage::text).toList());}
         @Override public synchronized void close(){if(closed)return;closed=true;try{clean(directory);}finally{slot.release();}}
     }
-    public Parsed parse(byte[] bytes) throws IOException {
+    public static final class ParsedDocx implements AutoCloseable {
+        public final String status,reason;public final List<ParsedBlock> blocks;public final Map<String,String> metrics;
+        private final Path directory;private final Semaphore slot;private boolean closed;
+        ParsedDocx(String status,String reason,List<ParsedBlock> blocks,Map<String,String> metrics,Path directory,Semaphore slot){this.status=status;this.reason=reason;this.blocks=blocks;this.metrics=metrics;this.directory=directory;this.slot=slot;}
+        public String text(){return String.join("\n",blocks.stream().map(ParsedBlock::text).toList());}
+        @Override public synchronized void close(){if(closed)return;closed=true;try{clean(directory);}finally{slot.release();}}
+    }
+    public Parsed parse(byte[] bytes) throws IOException{return parse(bytes,null);}
+    public Parsed parse(byte[] bytes,IntConsumer progress) throws IOException {
+        var run=execute("input.pdf",bytes,PdfDocumentWorker.class,192,progress);
+        try{
+            if(!run.exited||run.result==null){run.handOff();return new Parsed("FAILED",run.exited?"WORKER_FAILED":"TIME_LIMIT",List.of(),run.metrics,run.directory,slot);}
+            var json=run.result;
+            if(!s(json,"status").equals("READY")||run.exitCode!=0){run.handOff();return new Parsed("FAILED",safeReason(s(json,"reason")),List.of(),run.metrics,run.directory,slot);}
+            if(json.path("inheritedSecrets").asInt(-1)!=0)throw new IOException("文档处理进程环境验证失败");
+            var pages=new ArrayList<ParsedPage>();int characters=0;
+            if(!json.path("pages").isArray()||json.path("pages").isEmpty()||json.path("pages").size()>30)throw new IOException("文档处理结果页数无效");
+            for(var page:json.path("pages")){
+                int number=page.path("number").asInt(),width=page.path("width").asInt(),height=page.path("height").asInt();
+                String expected=String.format(Locale.ROOT,"page-%03d.png",pages.size()+1),text=s(page,"text");
+                if(number!=pages.size()+1||width<1||height<1||(long)width*height>12_000_000||!expected.equals(s(page,"image")))throw new IOException("文档处理页标识无效");
+                Path image=run.directory.resolve(expected);
+                if(!Files.isRegularFile(image)||Files.size(image)>48L*1024*1024)throw new IOException("页图无效或超限");
+                characters+=text.length();if(characters>2_000_000)throw new IOException("文字总量超限");
+                pages.add(new ParsedPage(number,width,height,s(page,"method"),text,write(page.path("anchors")),image));
+            }
+            run.metrics.put("inheritedSecrets","0");run.metrics.put("javaMaxHeapBytes","201326592");
+            run.handOff();return new Parsed("READY","",List.copyOf(pages),run.metrics,run.directory,slot);
+        }finally{run.close();}
+    }
+    public ParsedDocx parseDocx(byte[] bytes,IntConsumer progress) throws IOException {
+        var run=execute("input.docx",bytes,DocxDocumentWorker.class,256,progress);
+        try{
+            if(!run.exited||run.result==null){run.handOff();return new ParsedDocx("FAILED",run.exited?"WORKER_FAILED":"TIME_LIMIT",List.of(),run.metrics,run.directory,slot);}
+            var json=run.result;
+            if(!s(json,"status").equals("READY")||run.exitCode!=0){run.handOff();return new ParsedDocx("FAILED",safeReason(s(json,"reason")),List.of(),run.metrics,run.directory,slot);}
+            if(json.path("inheritedSecrets").asInt(-1)!=0)throw new IOException("文档处理进程环境验证失败");
+            var blocks=new ArrayList<ParsedBlock>();int characters=0;
+            if(!json.path("blocks").isArray()||json.path("blocks").isEmpty()||json.path("blocks").size()>500)throw new IOException("DOCX处理结果结构无效");
+            for(var block:json.path("blocks")){
+                int number=block.path("number").asInt(),width=block.path("width").asInt(0),height=block.path("height").asInt(0);
+                String kind=s(block,"kind"),text=s(block,"text"),label=s(block,"label"),imageName=s(block,"image");
+                if(number!=blocks.size()+1||!Set.of("PARAGRAPH","TABLE_CELL","IMAGE").contains(kind))throw new IOException("DOCX块标识无效");
+                if(label.isBlank()||label.length()>120||text.length()>20_000)throw new IOException("DOCX块内容超限");
+                characters+=text.length();if(characters>2_000_000)throw new IOException("文字总量超限");
+                Path image=null;
+                if(!imageName.isBlank()){
+                    String expected=String.format(Locale.ROOT,"block-%03d.png",number);
+                    if(!expected.equals(imageName)||width<1||height<1||(long)width*height>12_000_000)throw new IOException("DOCX嵌图标识无效");
+                    image=run.directory.resolve(expected);
+                    if(!Files.isRegularFile(image)||Files.size(image)>48L*1024*1024)throw new IOException("DOCX嵌图无效或超限");
+                }else if(kind.equals("IMAGE")||width!=0||height!=0)throw new IOException("DOCX嵌图缺失");
+                blocks.add(new ParsedBlock(number,kind,label,text,write(block.path("anchors")),image,width,height));
+            }
+            run.metrics.put("inheritedSecrets","0");run.metrics.put("javaMaxHeapBytes","268435456");
+            run.handOff();return new ParsedDocx("READY","",List.copyOf(blocks),run.metrics,run.directory,slot);
+        }finally{run.close();}
+    }
+    private static String safeReason(String reason){return reason.matches("[A-Z_]{1,50}")?reason:"WORKER_FAILED";}
+
+    private final class SandboxRun implements AutoCloseable {
+        final Path directory;final boolean exited;final int exitCode;final com.fasterxml.jackson.databind.JsonNode result;final Map<String,String> metrics;
+        private boolean handedOff,released;
+        SandboxRun(Path directory,boolean exited,int exitCode,com.fasterxml.jackson.databind.JsonNode result,Map<String,String> metrics){this.directory=directory;this.exited=exited;this.exitCode=exitCode;this.result=result;this.metrics=metrics;}
+        void handOff(){handedOff=true;}
+        @Override public void close(){
+            if(handedOff)return;
+            try{clean(directory);}finally{if(!released){released=true;slot.release();}}
+        }
+    }
+    private SandboxRun execute(String name,byte[] bytes,Class<?> worker,int heapMegabytes,IntConsumer progress) throws IOException {
         if(!slot.tryAcquire())throw new IllegalStateException("文档解析正在占用本地处理槽，请稍后重试");
         Path directory=null;Process helper=null;boolean handedOff=false;
         try{
@@ -32,15 +104,15 @@ public class DocumentParser {
                 throw new IllegalStateException("文档隔离组件未安装或源码已变化，请先运行Setup-OcrWindows.ps1");
             verifyOcr(project);
             Path work=project.resolve("work/document-processing");Files.createDirectories(work);
-            directory=Files.createTempDirectory(work,"pdf-").toAbsolutePath();
-            Files.write(directory.resolve("input.pdf"),bytes,StandardOpenOption.CREATE_NEW);
+            directory=Files.createTempDirectory(work,name.replace('.','-')+"-").toAbsolutePath();
+            Files.write(directory.resolve(name),bytes,StandardOpenOption.CREATE_NEW);
             var command=new ArrayList<String>(List.of(sandbox.toString(),directory.toString(),Path.of(System.getProperty("java.home"),"bin/java.exe").toString(),
-                "-Xms16m","-Xmx192m","-XX:MaxMetaspaceSize=96m","-XX:ReservedCodeCacheSize=32m","-Xss512k","-XX:ActiveProcessorCount=2","-XX:+UseSerialGC","-Djava.awt.headless=true","-Djava.io.tmpdir="+directory));
+                "-Xms16m","-Xmx"+heapMegabytes+"m","-XX:MaxMetaspaceSize=96m","-XX:ReservedCodeCacheSize=32m","-Xss512k","-XX:ActiveProcessorCount=2","-XX:+UseSerialGC","-Djava.awt.headless=true","-Djava.io.tmpdir="+directory));
             String classpath=Arrays.stream(System.getProperty("java.class.path").split(java.util.regex.Pattern.quote(File.pathSeparator))).map(p->project.resolve(p).normalize().toString()).collect(java.util.stream.Collectors.joining(File.pathSeparator));
             if(classpath.endsWith(".jar")&&!classpath.contains(File.pathSeparator)){
-                command.addAll(List.of("-Dloader.main="+PdfDocumentWorker.class.getName(),"-cp",classpath,"org.springframework.boot.loader.launch.PropertiesLauncher"));
-            }else command.addAll(List.of("-cp",classpath,PdfDocumentWorker.class.getName()));
-            command.addAll(List.of(directory.resolve("input.pdf").toString(),project.resolve("tools/ocr/tesseract.exe").toString(),project.resolve("tools/tessdata").toString()));
+                command.addAll(List.of("-Dloader.main="+worker.getName(),"-cp",classpath,"org.springframework.boot.loader.launch.PropertiesLauncher"));
+            }else command.addAll(List.of("-cp",classpath,worker.getName()));
+            command.addAll(List.of(directory.resolve(name).toString(),project.resolve("tools/ocr/tesseract.exe").toString(),project.resolve("tools/tessdata").toString()));
             var builder=new ProcessBuilder(command).directory(directory.toFile()).redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD);
             // Native Windows loader needs SystemRoot. No model/database credentials,
             // JVM option injection or proxy configuration is inherited by the worker.
@@ -48,28 +120,26 @@ public class DocumentParser {
             if(root!=null){environment.put("SystemRoot",root);environment.put("WINDIR",root);}
             environment.put("TEMP",directory.toString());environment.put("TMP",directory.toString());
             helper=builder.start();
-            boolean exited;
-            try{exited=helper.waitFor(605,TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("解析已中断",e);}
-            if(!exited){helper.destroyForcibly();helper.waitFor(5,TimeUnit.SECONDS);}
-            var metrics=metrics(directory);
-            Path result=directory.resolve("result.json");
-            if(!exited||!Files.isRegularFile(result)||Files.size(result)>32L*1024*1024){handedOff=true;return new Parsed("FAILED",exited?"WORKER_FAILED":"TIME_LIMIT",List.of(),metrics,directory,slot);}
-            var json=com.example.freightaudit.Json.parse(Files.readString(result));
-            if(!s(json,"status").equals("READY")||helper.exitValue()!=0){handedOff=true;return new Parsed("FAILED",safeReason(s(json,"reason")),List.of(),metrics,directory,slot);}
-            if(json.path("inheritedSecrets").asInt(-1)!=0)throw new IOException("文档处理进程环境验证失败");
-            var pages=new ArrayList<ParsedPage>();int characters=0;
-            if(!json.path("pages").isArray()||json.path("pages").isEmpty()||json.path("pages").size()>30)throw new IOException("文档处理结果页数无效");
-            for(var page:json.path("pages")){
-                int number=page.path("number").asInt(),width=page.path("width").asInt(),height=page.path("height").asInt();
-                String expected=String.format(Locale.ROOT,"page-%03d.png",pages.size()+1),text=s(page,"text");
-                if(number!=pages.size()+1||width<1||height<1||(long)width*height>12_000_000||!expected.equals(s(page,"image")))throw new IOException("文档处理页标识无效");
-                Path image=directory.resolve(expected);
-                if(!Files.isRegularFile(image)||Files.size(image)>48L*1024*1024)throw new IOException("页图无效或超限");
-                characters+=text.length();if(characters>2_000_000)throw new IOException("文字总量超限");
-                pages.add(new ParsedPage(number,width,height,s(page,"method"),text,write(page.path("anchors")),image));
+            boolean exited=false;long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(605);int lastProgress=0;
+            while(true){
+                try{if(helper.waitFor(500,TimeUnit.MILLISECONDS)){exited=true;break;}}
+                catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("解析已中断",e);}
+                if(progress!=null){
+                    int done=readProgress(directory);
+                    if(done>lastProgress){
+                        lastProgress=done;
+                        try{progress.accept(done);}
+                        catch(RuntimeException failure){helper.destroyForcibly();helper.waitFor(5,TimeUnit.SECONDS);throw new IOException("任务进度更新失败",failure);}
+                    }
+                }
+                if(System.nanoTime()>deadline){helper.destroyForcibly();helper.waitFor(5,TimeUnit.SECONDS);break;}
             }
-            metrics.put("inheritedSecrets","0");metrics.put("javaMaxHeapBytes","201326592");
-            handedOff=true;return new Parsed("READY","",List.copyOf(pages),metrics,directory,slot);
+            var metrics=metrics(directory);
+            int exitCode=exited?helper.exitValue():-1;
+            Path result=directory.resolve("result.json");
+            com.fasterxml.jackson.databind.JsonNode json=null;
+            if(exited&&Files.isRegularFile(result)&&Files.size(result)<=32L*1024*1024)json=com.example.freightaudit.Json.parse(Files.readString(result));
+            handedOff=true;return new SandboxRun(directory,exited&&json!=null,exitCode,json,metrics);
         }catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("隔离进程退出等待已中断",e);}
         finally{
             if(helper!=null&&helper.isAlive()){
@@ -80,7 +150,13 @@ public class DocumentParser {
             if(!handedOff){try{clean(directory);}finally{slot.release();}}
         }
     }
-    private static String safeReason(String reason){return reason.matches("[A-Z_]{1,50}")?reason:"WORKER_FAILED";}
+    private static int readProgress(Path directory){
+        Path file=directory.resolve("progress.json");
+        try{
+            if(!Files.isRegularFile(file)||Files.size(file)>512)return 0;
+            return com.example.freightaudit.Json.parse(Files.readString(file)).path("done").asInt(0);
+        }catch(RuntimeException|IOException ignored){return 0;}
+    }
     private static String hash(Path path) throws IOException {
         try(var stream=Files.newInputStream(path)){return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(stream.readAllBytes()));}
         catch(java.security.NoSuchAlgorithmException e){throw new IllegalStateException(e);}

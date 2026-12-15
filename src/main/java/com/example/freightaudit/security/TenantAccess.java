@@ -26,4 +26,12 @@ public class TenantAccess {
         var rows=jdbc.queryForList("select space from audit_identity_space(?,?,?)",String.class,context.actor(),context.organization()?context.tenant():null,context.organizationRole());
         if(rows.size()!=1||!context.tenant().equals(rows.getFirst()))throw new AccessDeniedException("账号或成员权限已撤销");
     }
+    /** Rebuilds a tenant context for a queued background task from its recorded uploader identity. */
+    public TenantContext worker(String space,String actor,String organizationRole){
+        if(space==null||space.isBlank()||actor==null||actor.isBlank())throw new AccessDeniedException("后台任务缺少上传账号");
+        var rows=jdbc.queryForList("select space from audit_identity_space(?,?,?)",String.class,actor,
+            organizationRole==null?null:space,organizationRole);
+        if(rows.size()!=1||!space.equals(rows.getFirst()))throw new AccessDeniedException("上传账号已停用或成员权限已撤销");
+        return new TenantContext(space,actor,organizationRole);
+    }
 }

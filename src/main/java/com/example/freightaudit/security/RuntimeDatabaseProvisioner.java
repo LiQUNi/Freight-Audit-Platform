@@ -48,7 +48,9 @@ public class RuntimeDatabaseProvisioner {
                     statement.execute("grant select on recovery_balance to "+identifier);
                     for(String function:List.of("claim_key(jsonb)","audit_due_datasets()","audit_open_runs()","audit_identity_space(text,text,text)",
                         "audit_login(text)","audit_platform_admin(text)","audit_member_role(text,text)","audit_initial_manager(text,text)",
-                        "audit_invitation_consumed(text,text,text)","audit_account_invitable(text,text)","audit_register_account(text,text)"))
+                        "audit_invitation_consumed(text,text,text)","audit_account_invitable(text,text)","audit_register_account(text,text)",
+                        "audit_document_queue()","audit_document_backlog()","audit_recover_document_tasks(boolean)",
+                        "audit_cancel_document_task(uuid,character varying)"))
                         statement.execute("grant execute on function "+function+" to "+identifier);
                 }
                 return null;

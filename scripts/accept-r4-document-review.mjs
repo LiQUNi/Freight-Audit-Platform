@@ -22,9 +22,12 @@ try{
  const owner=await register(names[0]),other=await register(names[1]);await owner.goto(base+'/tariffs');
  const bytes=readFileSync('reports/r4/RESUME5-20261215/synthetic-evidence.pdf');
  await owner.locator('#contractPdf [type=file]').setInputFiles({name:'mixed.pdf',mimeType:'application/pdf',buffer:bytes});
- const response=owner.waitForResponse(r=>r.url().endsWith('/api/tariffs/extract-file')&&r.request().method()==='POST');
+ const response=owner.waitForResponse(r=>r.url().endsWith('/api/tariffs/uploads')&&r.request().method()==='POST');
  await owner.locator('#contractPdf button').click();const upload=await response;assert.equal(upload.status(),200,await upload.text());
- const candidate=await upload.json();assert.equal(candidate.processingStatus,'READY');
+ const task=await upload.json();
+ await owner.locator('#uploadProgress').filter({hasText:'已完成'}).waitFor({timeout:150000});
+ const candidate=await (await owner.request.get(base+'/api/tariffs/uploads/'+task.taskId)).json();
+ assert.equal(candidate.processingStatus,'READY');
  assert.deepEqual(candidate.fields,{});report.candidate=candidate.id;
  await owner.locator('#candidatePages .document-page').nth(1).waitFor();
  const pages=await (await owner.request.get(base+candidate.pagesUrl)).json();
@@ -44,8 +47,11 @@ try{
  for(const suffix of ['/pages','/pages/2/image','/source'])assert.equal((await other.request.get(base+'/api/tariffs/candidates/'+candidate.id+suffix)).status(),404);
  const anonymous=await browser.newContext();assert.equal((await anonymous.request.get(base+candidate.pagesUrl)).status(),401);await anonymous.close();
  const contract='PDF-'+randomUUID().slice(0,8);
- const terms={carrier:'CN',contract,from:'2026-10-01',through:'2026-10-31',divisor:'5000',firstGrams:'500',stepGrams:'100',firstCents:'2800',stepCents:'400',remoteFeeCents:'1200',peakBps:'0'};
- for(const [key,value] of Object.entries(terms))await owner.locator('#tariff [name='+key+']').fill(value);
+ const terms={carrier:'CN',contract,from:'2026-10-01',through:'2026-10-31',divisor:'5000',firstGrams:'500',stepGrams:'100',firstCents:'2800',stepCents:'400',remoteAuthorized:'true',remoteCondition:'仅偏远地区且交运信息已确认授权时收取',remoteFeeCents:'1200',peakBps:'0'};
+ for(const [key,value] of Object.entries(terms)){
+  const field=owner.locator('#tariff [name='+key+']');
+  if(key==='remoteAuthorized')await field.selectOption('true');else await field.fill(value);
+ }
  const draftResponse=owner.waitForResponse(r=>r.url().endsWith('/api/tariffs')&&r.request().method()==='POST');
  await owner.locator('#tariff button').click();const draft=await (await draftResponse).json();await owner.getByText('CN / '+contract,{exact:false}).waitFor();
  const headers=await csrf(owner),reviewUrl=base+'/api/tariffs/'+draft.id+'/evidence';
@@ -82,21 +88,26 @@ try{
  await owner.reload();await owner.locator('[data-evidence="'+draft.id+'"]').click();
  await owner.locator('#evidenceHistory summary').waitFor();
  const stored=await (await owner.request.get(reviewUrl)).json();assert.equal(stored.reviews.length,1);
- const persisted=JSON.parse(stored.reviews[0].items);assert.equal(persisted.length,11);
+ const persisted=JSON.parse(stored.reviews[0].items);assert.equal(persisted.length,details.fields.length);
  const firstRate=persisted.find(x=>x.field==='firstCents');assert.equal(firstRate.mode,'SOURCE');assert.equal(firstRate.quote,'FIRST RATE 28.00 CNY');assert.equal(firstRate.value,'2800');assert(firstRate.anchors[0].width>0);
  report.review=stored.reviews[0].id;
+ await owner.locator('[data-submit="'+draft.id+'"]').click();
+ await owner.locator('[data-approve]').waitFor();
+ await owner.locator('[data-approve]').click();await owner.locator('[data-release]').waitFor();
  await owner.locator('[data-release]').click();await owner.locator('[data-release]').waitFor({state:'detached'});
  report.manualDraftPublished=true;
  assert.equal((await owner.request.post(reviewUrl,{headers,data:{terms_hash:details.termsHash,items,confirmed:true}})).status(),400);
  assert.equal((await owner.request.post(base+'/api/tariffs/extract-file',{multipart:{file:{name:'no-csrf.pdf',mimeType:'application/pdf',buffer:bytes}}})).status(),403);
  await owner.locator('#contractPdf [type=file]').setInputFiles({name:'damaged.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-damaged')});
- const failedResponse=owner.waitForResponse(r=>r.url().endsWith('/api/tariffs/extract-file')&&r.request().method()==='POST');
- await owner.locator('#contractPdf button').click();const failed=await (await failedResponse).json();assert.equal(failed.processingStatus,'FAILED');
+ const failedResponse=owner.waitForResponse(r=>r.url().endsWith('/api/tariffs/uploads')&&r.request().method()==='POST');
+ await owner.locator('#contractPdf button').click();
+ const failedTask=await (await failedResponse).json();
+ await owner.locator('#uploadProgress').filter({hasText:'失败'}).waitFor({timeout:60000});
+ const failed=await (await owner.request.get(base+'/api/tariffs/uploads/'+failedTask.taskId)).json();assert.equal(failed.processingStatus,'FAILED');
  await owner.locator('#tariff button:disabled').waitFor();assert((await owner.locator('#sourceStatus').innerText()).includes('不能创建费率草稿'));
- const forged={...Object.fromEntries(Object.entries(terms).map(([k,v])=>[k.replace(/[A-Z]/g,l=>'_'+l.toLowerCase()),/^[0-9]+$/.test(v)?Number(v):v])),candidate_id:failed.id};
- assert.equal((await owner.request.post(base+'/api/tariffs',{headers,data:forged})).status(),404);
- assert.equal((await (await owner.request.get(base+'/api/tariffs/candidates/'+failed.id+'/source')).body()).toString(),'%PDF-damaged');
- report.checks=['two pages','local OCR','anchors','original kept','side by side','1366/390','cross-account/anonymous/CSRF denied','publication blocked before review','unsupported numeric quote rejected','stale revision rejected','11 fields reviewed in UI including source 28.00 CNY to 2800 cents and manual reasons','review survives reload','review immutable after publication','manual draft/publish','failed original retained and draft rejected'];
+ assert.equal(failed.id,null,'a failed parse exposes no candidate for a rate draft');
+ assert.equal(await (await owner.request.get(base+failed.sourceUrl)).text(),'%PDF-damaged');
+ report.checks=['two pages','local OCR','anchors','original kept','side by side','1366/390','cross-account/anonymous/CSRF denied','publication blocked before review','unsupported numeric quote rejected','stale revision rejected','all contract fields reviewed in UI including source 28.00 CNY to 2800 cents and manual reasons','review survives reload','review immutable after publication','manual draft/publish','failed original retained, candidate absent and draft entry disabled'];
  report.passed=true;assert.deepEqual(errors,[]);console.log('bounded PDF/OCR review passed');
 }catch(e){const p=browser.contexts()[0]?.pages()[0];if(p)await p.screenshot({path:output+'/failure.png',fullPage:true});throw e;}
 finally{save();await browser.close();}

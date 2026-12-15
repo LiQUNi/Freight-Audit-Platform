@@ -171,8 +171,13 @@ public class ContractRepository {
             var result=new LinkedHashMap<String,Object>(row);
             result.put("termsHash",com.example.freightaudit.ingestion.AuditStore.hash(row.get("terms").toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
             result.put("fields",ContractFieldEvidence.FIELDS);
-            result.put("pages",pages(tenant,(UUID)row.get("candidate_id")));
-            result.put("reviews",jdbc.queryForList("select id,reviewer,created_at,items::text as items from tariff_field_review where space=? and version_id=? order by created_at,id",tenant.tenant(),version));
+            String kind=(String)row.get("source_kind");
+            result.put("sourceKind",kind);
+            if("DOCX".equals(kind)){
+                result.put("pages",List.of());
+                result.put("blocks",blocks(tenant,(UUID)row.get("candidate_id")));
+            }else result.put("pages",pages(tenant,(UUID)row.get("candidate_id")));
+            result.put("reviews",jdbc.queryForList("select id,reviewer,created_at,source_kind,items::text as items from tariff_field_review where space=? and version_id=? order by created_at,id",tenant.tenant(),version));
             return result;
         });
     }
@@ -187,18 +192,21 @@ public class ContractRepository {
             if(request==null||!hash.equals(request.termsHash()))throw new ConcurrentModificationException("合同内容已变化，请刷新后重新复核");
             if(!request.confirmed())throw new IllegalArgumentException("请确认已对照原件逐项核对字段与人工补录依据");
             UUID candidate=(UUID)row.get("candidate_id");
-            var items=ContractFieldEvidence.validate(parse(row.get("terms").toString()),request.items(),pages(tenant,candidate));
+            String kind=(String)row.get("source_kind");
+            var items="DOCX".equals(kind)
+                ?ContractFieldEvidence.validateBlocks(parse(row.get("terms").toString()),request.items(),blocks(tenant,candidate))
+                :ContractFieldEvidence.validate(parse(row.get("terms").toString()),request.items(),pages(tenant,candidate));
             UUID id=UUID.randomUUID();
-            jdbc.update("insert into tariff_field_review(id,space,version_id,candidate_id,terms_snapshot,source_hash,items,reviewer) values(?,?,?,?,?::jsonb,?,?::jsonb,?)",
-                id,tenant.tenant(),version,candidate,row.get("terms"),row.get("source_hash"),write(items),tenant.actor());
-            event(tenant,"TARIFF_FIELD_REVIEW",version,Map.of("review",id,"fields",items.size(),"manual",items.stream().filter(i->i.get("mode").equals("MANUAL")).count()));
+            jdbc.update("insert into tariff_field_review(id,space,version_id,candidate_id,terms_snapshot,source_hash,items,reviewer,source_kind) values(?,?,?,?,?::jsonb,?,?::jsonb,?,?)",
+                id,tenant.tenant(),version,candidate,row.get("terms"),row.get("source_hash"),write(items),tenant.actor(),kind);
+            event(tenant,"TARIFF_FIELD_REVIEW",version,Map.of("review",id,"fields",items.size(),"manual",items.stream().filter(i->i.get("mode").equals("MANUAL")).count(),"sourceKind",kind));
             return id;
         });
     }
     private Map<String,Object> versionForReview(TenantContext tenant,UUID version,boolean lock){
         var rows=jdbc.queryForList("""
             select v.terms::text as terms,v.candidate_id,v.published_at,v.evidence_required,v.status,v.reviewed_at,
-             v.revision_no,v.supersedes_id,v.return_reason,c.source_hash,c.parse_status
+             v.revision_no,v.supersedes_id,v.return_reason,c.source_hash,c.parse_status,c.source_kind
             from tariff_version v join tariff_candidate c on c.space=v.space and c.id=v.candidate_id
             where v.space=? and v.id=?
             """+(lock?" for update of v":""),tenant.tenant(),version);
@@ -239,6 +247,76 @@ public class ContractRepository {
             jdbc.queryForObject("select id from tariff_candidate where space=? and id=?",UUID.class,tenant.tenant(),candidate);
             return jdbc.queryForList("select page_number,width,height,method,text_content,anchors::text as anchors from tariff_candidate_page where space=? and candidate_id=? order by page_number",tenant.tenant(),candidate);
         });
+    }
+    /** DOCX candidates expose paragraph/table-cell/image blocks instead of fabricated pages. */
+    public UUID candidatePdfTask(TenantContext tenant,String hash,String source,String filename,DocumentParser.Parsed parsed){
+        return transactions.write(tenant,()->{
+            UUID id=candidateRow(tenant,hash,source,filename,"PDF");
+            for(var page:parsed.pages){
+                try(var image=Files.newInputStream(page.image())){
+                    long size=Files.size(page.image());
+                    jdbc.update(connection->{
+                        var statement=connection.prepareStatement("insert into tariff_candidate_page(space,candidate_id,page_number,width,height,method,text_content,anchors,image) values(?,?,?,?,?,?,?,?::jsonb,?)");
+                        statement.setString(1,tenant.tenant());statement.setObject(2,id);statement.setInt(3,page.number());
+                        statement.setInt(4,page.width());statement.setInt(5,page.height());statement.setString(6,page.method());
+                        statement.setString(7,page.text());statement.setString(8,page.anchors());statement.setBinaryStream(9,image,size);return statement;
+                    });
+                }catch(IOException e){throw new UncheckedIOException(e);}
+            }
+            event(tenant,"TARIFF_EXTRACT",id,Map.of("fields",0,"parseStatus",parsed.status,"pages",parsed.pages.size(),"sourceKind","PDF"));
+            return id;
+        });
+    }
+    public UUID candidateDocxTask(TenantContext tenant,String hash,String source,String filename,DocumentParser.ParsedDocx parsed){
+        return transactions.write(tenant,()->{
+            UUID id=candidateRow(tenant,hash,source,filename,"DOCX");
+            for(var block:parsed.blocks){
+                if(block.image()==null){
+                    jdbc.update("insert into tariff_candidate_block(space,candidate_id,block_number,kind,label,text_content,anchors) values(?,?,?,?,?,?,?::jsonb)",
+                        tenant.tenant(),id,block.number(),block.kind(),block.label(),block.text(),block.anchors());
+                }else try(var image=Files.newInputStream(block.image())){
+                    long size=Files.size(block.image());
+                    jdbc.update(connection->{
+                        var statement=connection.prepareStatement("insert into tariff_candidate_block(space,candidate_id,block_number,kind,label,text_content,anchors,image,width,height) values(?,?,?,?,?,?,?::jsonb,?,?,?)");
+                        statement.setString(1,tenant.tenant());statement.setObject(2,id);statement.setInt(3,block.number());
+                        statement.setString(4,block.kind());statement.setString(5,block.label());statement.setString(6,block.text());
+                        statement.setString(7,block.anchors());statement.setBinaryStream(8,image,size);
+                        statement.setInt(9,block.width());statement.setInt(10,block.height());return statement;
+                    });
+                }catch(IOException e){throw new UncheckedIOException(e);}
+            }
+            event(tenant,"TARIFF_EXTRACT",id,Map.of("fields",0,"parseStatus",parsed.status,"blocks",parsed.blocks.size(),"sourceKind","DOCX"));
+            return id;
+        });
+    }
+    private UUID candidateRow(TenantContext tenant,String hash,String source,String filename,String kind){
+        UUID id=UUID.randomUUID();
+        jdbc.update("""
+            insert into tariff_candidate(id,space,actor,source_hash,masked_source,prediction,model,prompt_version,source_filename,source_bytes,parse_status,parse_diagnostic,parse_metrics,source_kind)
+            values(?,?,?,?,?,?::jsonb,?,?,?,null,'READY','','{}'::jsonb,?)
+            """,id,tenant.tenant(),tenant.actor(),hash,source,"{}","manual","source-1",filename,kind);
+        return id;
+    }
+    public List<Map<String,Object>> blocks(TenantContext tenant,UUID candidate){
+        return transactions.read(tenant,()->{
+            jdbc.queryForObject("select id from tariff_candidate where space=? and id=? and source_kind='DOCX'",UUID.class,tenant.tenant(),candidate);
+            return jdbc.queryForList("""
+                select block_number,kind,label,text_content,anchors::text as anchors,width,height,(image is not null) as has_image
+                from tariff_candidate_block where space=? and candidate_id=? order by block_number
+                """,tenant.tenant(),candidate);
+        });
+    }
+    public void requireBlock(TenantContext tenant,UUID candidate,int block){
+        transactions.read(tenant,()->jdbc.queryForObject("select block_number from tariff_candidate_block where space=? and candidate_id=? and block_number=?",Integer.class,tenant.tenant(),candidate,block));
+    }
+    public void blockImage(TenantContext tenant,UUID candidate,int block,OutputStream output){
+        transactions.read(tenant,()->jdbc.query("select image from tariff_candidate_block where space=? and candidate_id=? and block_number=? and image is not null",rows->{
+            if(!rows.next())throw new org.springframework.dao.EmptyResultDataAccessException(1);
+            try(var stream=rows.getBinaryStream(1)){stream.transferTo(output);}catch(IOException e){throw new UncheckedIOException(e);}return null;
+        },tenant.tenant(),candidate,block));
+    }
+    public String candidateSourceKind(TenantContext tenant,UUID candidate){
+        return transactions.read(tenant,()->jdbc.queryForObject("select source_kind from tariff_candidate where space=? and id=?",String.class,tenant.tenant(),candidate));
     }
     public void requirePage(TenantContext tenant,UUID candidate,int page){
         transactions.read(tenant,()->jdbc.queryForObject("select page_number from tariff_candidate_page where space=? and candidate_id=? and page_number=?",Integer.class,tenant.tenant(),candidate,page));

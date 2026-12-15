@@ -63,6 +63,7 @@ public final class PdfDocumentWorker {
                 String text=String.join("\n",anchors.stream().map(Anchor::text).toList());
                 characters+=text.length();if(characters>MAX_TEXT)throw new Limit("TEXT_LIMIT");
                 pages.add(new Page(n+1,w,h,needsOcr?"OCR":"TEXT",text,List.copyOf(anchors),filename));
+                Files.writeString(Path.of("progress.json"),"{\"done\":"+(n+1)+"}");
             }
         }
         return new Result("READY","",List.copyOf(pages),secretCount());

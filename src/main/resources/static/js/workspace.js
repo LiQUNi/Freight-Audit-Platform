@@ -3,7 +3,7 @@ const $=s=>document.querySelector(s), root=$('#root'), route=location.pathname, 
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const enc=encodeURIComponent, money=x=>x==null?'待核实':Number(x).toFixed(2);
 const when=x=>new Date(x).toLocaleString('zh-CN',{hour12:false});
-const labels={COMPLETED:'已完成',FAILED:'失败',RUNNING:'处理中',STARTING:'启动中',DISPUTE_SENT:'已登记提交',PENDING_REVIEW:'待复核',RETURNED:'已退回',DRAFT:'草稿',APPROVED:'已批准',REGISTERED:'已登记',IN_PROGRESS:'处理中',CLOSED:'已结案',CANCELLED:'已取消',VALIDATED:'校验通过',QUARANTINED:'已隔离',EXTRACTING:'提取中',OWNER:'空间所有者',VIEWER:'只读',ADMIN:'管理员',REVIEWER:'审核员'};
+const labels={COMPLETED:'已完成',FAILED:'失败',RUNNING:'处理中',STARTING:'启动中',QUEUED:'排队中',READY:'已完成',CANCELLED:'已取消',DISPUTE_SENT:'已登记提交',PENDING_REVIEW:'待复核',RETURNED:'已退回',DRAFT:'草稿',APPROVED:'已批准',REGISTERED:'已登记',IN_PROGRESS:'处理中',CLOSED:'已结案',VALIDATED:'校验通过',QUARANTINED:'已隔离',EXTRACTING:'提取中',OWNER:'空间所有者',VIEWER:'只读',ADMIN:'管理员',REVIEWER:'审核员'};
 const status=x=>'<span class="status '+(['失败','待复核','发现异常','已隔离','待核实'].includes(labels[x]||x)?'warn':'')+'">'+esc(labels[x]||x)+'</span>';
 const link=(url,label,style='')=>'<a class="'+style+'" href="'+esc(url)+'">'+esc(label)+'</a>';
 const input=(name,label,type='text',value='')=>'<label>'+label+'<input name="'+name+'" type="'+type+'" value="'+esc(value)+'" required></label>';
@@ -509,7 +509,7 @@ async function tariffs(w){
  if(v.evidence_required)ops.push('<button data-evidence="'+esc(v.id)+'">'+(v.published_at?'查看字段依据':v.evidence_reviewed?'查看复核记录':'复核字段证据')+'</button>');
  if(v.previous_terms)ops.push('<button data-diff="'+esc(v.id)+'">查看差异</button>');
  const remote=(x.remoteAuthorized===undefined?x.remoteFeeCents>0:x.remoteAuthorized);
- return [esc(x.carrier)+' / '+esc(x.contract)+(v.source_filename?' · '+link('/api/tariffs/candidates/'+enc(v.candidate_id)+'/source','查看合同 PDF'):''),esc(x.route||'CN-US')+' / '+esc(x.service||'STANDARD_PARCEL'),
+ return [esc(x.carrier)+' / '+esc(x.contract)+(v.source_filename?' · '+link('/api/tariffs/candidates/'+enc(v.candidate_id)+'/source','查看合同原件'):''),esc(x.route||'CN-US')+' / '+esc(x.service||'STANDARD_PARCEL'),
   esc(x.from)+' 至 '+esc(x.through)+(v.supersedes_id?'<br><small>替代第 '+Math.max(1,(v.revision_no||1)-1)+' 版</small>':''),
   x.divisor,x.firstGrams+' 克 / '+money(x.firstCents/100)+'<br>'+x.stepGrams+' 克 / '+money(x.stepCents/100),
   remote?money((x.remoteFeeCents||0)/100):'不授权',
@@ -518,18 +518,36 @@ async function tariffs(w){
  })),'1200px')+(canDraft?box(contractSource?'更正合同草稿（新修订）':'新增合同草稿',contractForm(contractDraft,contractSource)):'')+'<div id="contractDiff"></div>';
  if($('#tariff')){
  const panel=document.createElement('section');
-  panel.innerHTML='<h2>上传合同 PDF</h2><p>上传文本或扫描 PDF（最多 2 MiB、30 页）。本地受限进程逐页解析，扫描/混合页执行OCR。请对照页图核对费率；处理最多需10分钟，完成前请勿重复上传。</p><form id="contractPdf"><input type="file" name="file" accept="application/pdf,.pdf" required><button>上传并'+(w.model?'提取候选值':'关联草稿')+'</button></form><p id="sourceStatus" role="status"></p>'+(w.model?'<h3>或粘贴合同条款</h3><textarea id="termsText" maxlength="6000" rows="5" placeholder="粘贴合同中的中美线路计费条款"></textarea><button id="suggest">提取并填写草稿</button>':'<p>模型未配置，请上传原件后手工填写草稿。</p>')+'<div id="quotes"></div>';
+  panel.innerHTML='<h2>上传合同原件</h2><p>支持文本或扫描 PDF（最多 30 页）与 DOCX（正文、表格、嵌图），单文件不超过 20 MiB。上传后进入持久任务队列，由本地受限进程逐项解析；可关闭页面稍后回到本页查看。处理完成的原件用于填写费率并逐项复核。</p><form id="contractPdf"><input type="file" name="file" accept="application/pdf,.pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" required><button>上传并处理</button></form><p id="sourceStatus" role="status"></p><p id="uploadProgress" role="status" hidden></p><div id="uploadTasks"></div>'+(w.model?'<h3>或粘贴合同条款</h3><textarea id="termsText" maxlength="6000" rows="5" placeholder="粘贴合同中的中美线路计费条款"></textarea><button id="suggest">提取并填写草稿</button>':'<p>模型未配置，请上传原件后手工填写草稿。</p>')+'<div id="quotes"></div>';
  $('#tariff').parentNode.before(panel);
+  const uploadStatus={QUEUED:'排队中',RUNNING:'处理中',READY:'已完成',FAILED:'失败',CANCELLED:'已取消'};
+  let polling=null;
+  const renderBlocks=async(r,blocks)=>{
+    const view=document.createElement('div');view.id='candidatePages';
+    view.innerHTML='<h3>原件段落、表格与嵌图</h3><p>DOCX没有固定页码：证据按段落、单元格和嵌图记录。点击文字定位，对照原件填写右侧费率并逐项复核。</p>'+blocks.map(b=>{
+      const anchors=JSON.parse(b.anchors||'[]');
+      if(b.kind==='IMAGE')
+        return '<section class="document-page"><h4>'+esc(b.label)+'</h4><div class="page-canvas"><img loading="lazy" alt="'+esc(b.label)+'" src="/api/tariffs/candidates/'+enc(r.id)+'/blocks/'+b.block_number+'/image"><svg viewBox="0 0 '+Number(b.width)+' '+Number(b.height)+'" aria-hidden="true">'+anchors.map(a=>'<rect id="anchor-'+esc(a.id)+'" x="'+Number(a.x)+'" y="'+Number(a.y)+'" width="'+Number(a.width)+'" height="'+Number(a.height)+'"/>').join('')+'</svg></div><details><summary>查看识别文字与定位</summary><div class="page-anchors">'+anchors.map(a=>'<button type="button" data-anchor="'+esc(a.id)+'">'+esc(a.text)+'</button>').join(' ')+'</div></details></section>';
+      return '<section class="document-page"><h4>'+esc(b.label)+'</h4><div class="page-anchors">'+anchors.map(a=>'<button type="button" data-anchor="'+esc(a.id)+'">'+esc(a.text)+'</button>').join(' ')+'</div></section>';
+    }).join('');
+    const form=$('#tariff'),parent=form.parentNode;parent.classList.add('contract-review');parent.prepend(view);
+    view.querySelectorAll('[data-anchor]').forEach(button=>button.onclick=()=>{
+      view.querySelectorAll('rect.active').forEach(rect=>rect.classList.remove('active'));
+      const target=view.querySelector('#anchor-'+CSS.escape(button.dataset.anchor));
+      if(target){target.classList.add('active');target.scrollIntoView({block:'center',behavior:'instant'});}
+    });
+  };
   const fillCandidate=async r=>{
-    const form=$('#tariff');form.dataset.candidate=r.id;
+    const form=$('#tariff');
+    if(r.id)form.dataset.candidate=r.id;
     const rows=[];
     for(const field of form.elements)if(field.name){
-      const entry=r.fields[field.name];if(entry)field.value=entry.value;
+      const entry=(r.fields||{})[field.name];if(entry)field.value=entry.value;
       rows.push([esc(field.labels[0].textContent),esc(entry?.value||''),esc(entry?.quote||'请手工确认')]);
     }
     $('#quotes').innerHTML=r.fields&&Object.keys(r.fields).length?table('字段|候选值|原文',rows):'';
     form.querySelector('button').disabled=r.processingStatus==='FAILED';
-    $('#sourceStatus').innerHTML=(r.sourceUrl?'已关联合同原件 · '+link(r.sourceUrl,'查看 PDF'):'已提取粘贴的条款')+(r.warning?' · '+esc(r.warning):'');
+    $('#sourceStatus').innerHTML=(r.sourceUrl?'已关联合同原件 · '+link(r.sourceUrl,'查看原件'):'已提取粘贴的条款')+(r.warning?' · '+esc(r.warning):'');
     $('#candidatePages')?.remove();
     if(r.pagesUrl){
       const pages=await api(r.pagesUrl);
@@ -546,13 +564,61 @@ async function tariffs(w){
           target.classList.add('active');target.scrollIntoView({block:'center',behavior:'instant'});
         });
       }
+    }else if(r.blocksUrl){
+      const blocks=await api(r.blocksUrl);
+      if(blocks.length)await renderBlocks(r,blocks);
     }
+  };
+  const showFailure=r=>{
+    const form=$('#tariff');if(!form)return;
+    form.dataset.candidate='';form.querySelector('button').disabled=true;
+    $('#sourceStatus').innerHTML='原件已保留 · '+(r.sourceUrl?link(r.sourceUrl,'查看原件'):'')+' · 解析失败的原件不能创建费率草稿'+(r.warning?'（'+esc(r.warning)+'）':'');
+  };
+  const drawProgress=r=>{
+    const el=$('#uploadProgress');if(!el)return;el.hidden=false;
+    el.innerHTML='任务 '+esc(String(r.taskId||'').slice(0,8))+' · '+esc(uploadStatus[r.status]||r.status)+(r.progressDone?' · 已处理 '+r.progressDone+' 项':'')+' · '+esc(r.warning||'')+
+      (r.status==='QUEUED'||r.status==='RUNNING'?' <button type="button" id="cancelUpload">取消处理</button>':'');
+    const cancel=$('#cancelUpload');
+    if(cancel)cancel.onclick=async()=>{cancel.disabled=true;try{drawProgress(await api('/api/tariffs/uploads/'+enc(r.taskId)+'/cancel',{method:'POST',headers:{'X-CSRF-TOKEN':csrf}}));await renderTasks();}catch(e){warn(e)}};
+  };
+  const renderTasks=async()=>{
+    const target=$('#uploadTasks');if(!target)return;
+    let list=[];
+    try{list=await api('/api/tariffs/uploads')}catch(e){return}
+    target.innerHTML=list.length?table('原件|类型|状态|进度|上传时间|操作',list.map(t=>[
+      esc(t.filename),t.kind==='CONTRACT_DOCX'?'DOCX':'PDF',status(t.status),
+      t.status==='RUNNING'?esc(String(t.progress_done))+(t.progress_total?' / '+esc(String(t.progress_total)):'')+' 项':t.status==='READY'?esc(String(t.progress_total))+' 项':'—',
+      when(t.created_at),
+      t.status==='READY'?'<button type="button" data-task-load="'+esc(t.id)+'">载入候选</button>':(t.status==='QUEUED'||t.status==='RUNNING')?'<button type="button" data-task-watch="'+esc(t.id)+'">查看进度</button>':'—'
+    ])):'<p>尚未上传原件。</p>';
+    for(const btn of target.querySelectorAll('[data-task-watch]'))btn.onclick=()=>watch(btn.dataset.taskWatch);
+    for(const btn of target.querySelectorAll('[data-task-load]'))btn.onclick=async()=>{try{const r=await api('/api/tariffs/uploads/'+enc(btn.dataset.taskLoad));drawProgress(r);await fillCandidate(r)}catch(e){warn(e)}};
+  };
+  const watch=async id=>{
+    const tick=async()=>{
+      try{
+        const r=await api('/api/tariffs/uploads/'+enc(id));drawProgress(r);
+        if(r.status==='READY'){if(polling){clearInterval(polling);polling=null}await fillCandidate(r);await renderTasks()}
+        else if(r.status==='FAILED'){if(polling){clearInterval(polling);polling=null}showFailure(r);await renderTasks()}
+        else if(r.status==='CANCELLED'){if(polling){clearInterval(polling);polling=null}await renderTasks()}
+      }catch(e){if(polling){clearInterval(polling);polling=null}warn(e)}
+    };
+    if(polling)clearInterval(polling);
+    polling=setInterval(tick,2000);
+    await tick();
   };
   $('#contractPdf').onsubmit=async e=>{
     e.preventDefault();const button=e.target.querySelector('button');button.disabled=true;
-    try{const data=new FormData(e.target);data.set('_csrf',csrf);await fillCandidate(await api('/api/tariffs/extract-file',{method:'POST',body:data}));}
-    catch(err){warn(err)}finally{button.disabled=false}
+    try{
+      const data=new FormData(e.target);data.set('_csrf',csrf);
+      const r=await api('/api/tariffs/uploads',{method:'POST',body:data});
+      drawProgress(r);await renderTasks();
+      if(r.status==='READY')await fillCandidate(r);
+      else if(r.status==='FAILED')showFailure(r);
+      else if(r.status!=='CANCELLED')await watch(r.taskId);
+    }catch(err){warn(err)}finally{button.disabled=false}
   };
+  await renderTasks();
  if(w.model)$('#suggest').onclick=async()=>{
  $('#suggest').disabled=true;
  try{
@@ -586,18 +652,28 @@ async function tariffs(w){
  for(const btn of root.querySelectorAll('[data-evidence]'))btn.onclick=()=>contractEvidence(btn.dataset.evidence,w).catch(warn);
 }
 async function contractEvidence(id,w){
- const data=await api('/api/tariffs/'+enc(id)+'/evidence'),terms=JSON.parse(data.terms),pages=data.pages;
+ const data=await api('/api/tariffs/'+enc(id)+'/evidence'),terms=JSON.parse(data.terms);
+ const docx=data.sourceKind==='DOCX',units=docx?(data.blocks||[]):(data.pages||[]),unitKey=docx?'block_number':'page_number';
+ const unitLabel=u=>docx?u.label:('第 '+u.page_number+' 页');
  $('#contractEvidence')?.remove();
  const panel=document.createElement('section');panel.id='contractEvidence';
  const labels=contractLabels;
  const prior=data.reviews.length?JSON.parse(data.reviews.at(-1).items):[];
- const selections=new Map(data.fields.map(field=>[field,prior.find(x=>x.field===field)||{field,mode:'SOURCE',page:pages[0]?.page_number,anchors:[],reason:''}]));
- // Stored records contain resolved anchor objects; requests only accept server-owned IDs.
- for(const value of selections.values())value.anchors=value.anchors.map(a=>typeof a==='string'?a:a.id);
+ const selections=new Map(data.fields.map(field=>{
+  const stored=prior.find(x=>x.field===field);
+  return [field,stored?{...stored,anchors:(stored.anchors||[]).map(a=>typeof a==='string'?a:a.id),unit:docx?stored.block:stored.page}
+   :{field,mode:'SOURCE',anchors:[],reason:'',unit:docx?(units[0]?.block_number||1):(units[0]?.page_number||1)}];
+ }));
+ const unitHtml=u=>{
+  const anchors=JSON.parse(u.anchors||'[]'),number=docx?u.block_number:u.page_number;
+  if(!docx||u.kind==='IMAGE')
+   return '<section class="document-page"><h3>'+esc(unitLabel(u))+'</h3><div class="page-canvas"><img alt="字段复核原件 '+esc(unitLabel(u))+'" src="/api/tariffs/candidates/'+enc(data.candidate_id)+(docx?'/blocks/'+number:'/pages/'+number)+'/image"><svg viewBox="0 0 '+Number(u.width)+' '+Number(u.height)+'" aria-hidden="true">'+anchors.map(a=>'<rect data-box="'+esc(a.id)+'" data-unit="'+number+'" x="'+Number(a.x)+'" y="'+Number(a.y)+'" width="'+Number(a.width)+'" height="'+Number(a.height)+'"/>').join('')+'</svg></div><div class="page-anchors">'+anchors.map(a=>'<button type="button" data-unit-button="'+number+'" data-reference="'+esc(a.id)+'">'+esc(a.text)+'</button>').join(' ')+'</div></section>';
+  return '<section class="document-page"><h3>'+esc(unitLabel(u))+'</h3><div class="page-anchors">'+anchors.map(a=>'<button type="button" data-unit-button="'+number+'" data-reference="'+esc(a.id)+'">'+esc(a.text)+'</button>').join(' ')+'</div></section>';
+ };
  const readonly=!['DRAFT','RETURNED','IN_REVIEW'].includes(data.status)||!!data.reviewed_at,canReview=w.reviewContract&&!readonly;
  panel.innerHTML='<h2>逐项核对字段证据</h2><p>先选择右侧字段，再点击左侧文字添加引用。原文支持须有明确单位且数值一致；原文缺失、OCR错误或人工更正请改选人工补录，填写依据。所有字段仍需人工对照原件确认。</p>'+
- '<div class="evidence-layout"><div class="evidence-pages">'+pages.map(p=>'<section class="document-page"><h3>第 '+p.page_number+' 页</h3><div class="page-canvas"><img alt="字段复核原件第 '+p.page_number+' 页" src="/api/tariffs/candidates/'+enc(data.candidate_id)+'/pages/'+p.page_number+'/image"><svg viewBox="0 0 '+Number(p.width)+' '+Number(p.height)+'" aria-hidden="true">'+JSON.parse(p.anchors).map(a=>'<rect data-box="'+esc(a.id)+'" x="'+Number(a.x)+'" y="'+Number(a.y)+'" width="'+Number(a.width)+'" height="'+Number(a.height)+'"/>').join('')+'</svg></div><div class="page-anchors">'+JSON.parse(p.anchors).map(a=>'<button type="button" data-page="'+p.page_number+'" data-reference="'+esc(a.id)+'">'+esc(a.text)+'</button>').join(' ')+'</div></section>').join('')+'</div>'+
- '<form id="evidenceForm"><p id="activeEvidence" role="status"></p>'+data.fields.map(field=>'<fieldset data-evidence-field="'+field+'"><legend>'+esc(labels[field])+'：'+esc(contractValueText(field,terms[field]))+'</legend><button type="button" data-choose="'+field+'">为此字段选择文字</button><label>依据类型<select data-mode><option value="SOURCE">原文支持</option><option value="MANUAL">人工补录或更正</option></select></label><label>原件页码<select data-page-select>'+pages.map(p=>'<option value="'+p.page_number+'">第 '+p.page_number+' 页</option>').join('')+'</select></label><p data-excerpt></p><button type="button" data-clear>清除所选引用</button><label>人工补录依据<textarea data-reason rows="2" maxlength="500" placeholder="原文缺失、OCR更正或补录的具体依据（8至500字）"></textarea></label></fieldset>').join('')+
+ '<div class="evidence-layout"><div class="evidence-pages">'+units.map(unitHtml).join('')+'</div>'+
+ '<form id="evidenceForm"><p id="activeEvidence" role="status"></p>'+data.fields.map(field=>'<fieldset data-evidence-field="'+field+'"><legend>'+esc(labels[field])+'：'+esc(contractValueText(field,terms[field]))+'</legend><button type="button" data-choose="'+field+'">为此字段选择文字</button><label>依据类型<select data-mode><option value="SOURCE">原文支持</option><option value="MANUAL">人工补录或更正</option></select></label><label>'+(docx?'原文档位置':'原件页码')+'<select data-unit-select>'+units.map(u=>'<option value="'+(docx?u.block_number:u.page_number)+'">'+esc(unitLabel(u))+'</option>').join('')+'</select></label><p data-excerpt></p><button type="button" data-clear>清除所选引用</button><label>人工补录依据<textarea data-reason rows="2" maxlength="500" placeholder="原文缺失、OCR更正或补录的具体依据（8至500字）"></textarea></label></fieldset>').join('')+
  '<label><input type="checkbox" name="confirmed" required>我已对照原件逐项核对，人工补录依据真实完整</label><button type="submit">保存字段复核</button></form></div><div id="evidenceHistory"></div>';
  root.append(panel);const form=panel.querySelector('form');let active=data.fields[0];
  const draw=()=>{
@@ -605,34 +681,35 @@ async function contractEvidence(id,w){
   for(const field of data.fields){
    const box=form.querySelector('[data-evidence-field="'+field+'"]'),entry=selections.get(field);
    box.classList.toggle('selected-field',field===active);
-   box.querySelector('[data-mode]').value=entry.mode;box.querySelector('[data-page-select]').value=entry.page;
+   box.querySelector('[data-mode]').value=entry.mode;box.querySelector('[data-unit-select]').value=entry.unit;
    box.querySelector('[data-reason]').value=entry.reason;
-   const page=pages.find(p=>p.page_number===entry.page),anchors=page?JSON.parse(page.anchors):[];
+   const unit=units.find(x=>Number(x[unitKey])===Number(entry.unit)),anchors=unit?JSON.parse(unit.anchors||'[]'):[];
    box.querySelector('[data-excerpt]').textContent=entry.anchors.map(a=>anchors.find(x=>x.id===a)?.text||'').join(' ')||'尚未选择文字';
   }
-  const selected=selections.get(active);panel.querySelectorAll('[data-box]').forEach(r=>r.classList.toggle('active',selected.anchors.includes(r.dataset.box)));
+  const selected=selections.get(active);panel.querySelectorAll('[data-box]').forEach(r=>r.classList.toggle('active',Number(r.dataset.unit)===Number(selected.unit)&&selected.anchors.includes(r.dataset.box)));
  };
  for(const field of data.fields){
   const box=form.querySelector('[data-evidence-field="'+field+'"]'),entry=selections.get(field);
   box.querySelector('[data-choose]').onclick=()=>{active=field;draw()};
   box.querySelector('[data-mode]').onchange=e=>{entry.mode=e.target.value;draw()};
-  box.querySelector('[data-page-select]').onchange=e=>{entry.page=Number(e.target.value);entry.anchors=[];draw()};
+  box.querySelector('[data-unit-select]').onchange=e=>{entry.unit=Number(e.target.value);entry.anchors=[];draw()};
   box.querySelector('[data-reason]').oninput=e=>{entry.reason=e.target.value};
   box.querySelector('[data-clear]').onclick=()=>{entry.anchors=[];draw()};
  }
  panel.querySelectorAll('[data-reference]').forEach(btn=>btn.onclick=()=>{
-  const entry=selections.get(active),page=Number(btn.dataset.page);if(entry.page!==page){entry.page=page;entry.anchors=[];}
+  const entry=selections.get(active),unit=Number(btn.dataset.unitButton);if(Number(entry.unit)!==unit){entry.unit=unit;entry.anchors=[];}
   if(!entry.anchors.includes(btn.dataset.reference))entry.anchors.push(btn.dataset.reference);draw();
   panel.querySelector('[data-box="'+CSS.escape(btn.dataset.reference)+'"]')?.scrollIntoView({block:'center',behavior:'instant'});
  });
  form.onsubmit=async e=>{
   e.preventDefault();const button=form.querySelector('[type=submit]');button.disabled=true;
   try{
-   await api('/api/tariffs/'+enc(id)+'/evidence',{method:'POST',headers:{'X-CSRF-TOKEN':csrf,'Content-Type':'application/json'},body:JSON.stringify({terms_hash:data.termsHash,items:[...selections.values()],confirmed:form.elements.confirmed.checked})});
+   const items=[...selections.values()].map(x=>({field:x.field,mode:x.mode,page:docx?0:x.unit,block:docx?x.unit:null,anchors:x.anchors,reason:x.reason}));
+   await api('/api/tariffs/'+enc(id)+'/evidence',{method:'POST',headers:{'X-CSRF-TOKEN':csrf,'Content-Type':'application/json'},body:JSON.stringify({terms_hash:data.termsHash,items,confirmed:form.elements.confirmed.checked})});
    await tariffs(w);$('#message').hidden=true;
   }catch(error){warn(error)}finally{button.disabled=false}
  };
- panel.querySelector('#evidenceHistory').innerHTML='<h3>已保存复核记录</h3>'+(data.reviews.length?data.reviews.map(r=>'<details><summary>'+esc(r.reviewer)+' · '+esc(r.created_at)+'</summary>'+table('字段|确认值|依据类型|页码|原文|补录依据',JSON.parse(r.items).map(x=>[esc(labels[x.field]),esc(x.value),x.mode==='SOURCE'?'原文支持':'人工补录',x.page,esc(x.quote),esc(x.reason)]))+'</details>').join(''):'<p>尚无复核记录。</p>');
+ panel.querySelector('#evidenceHistory').innerHTML='<h3>已保存复核记录</h3>'+(data.reviews.length?data.reviews.map(r=>'<details><summary>'+esc(r.reviewer)+' · '+esc(r.created_at)+'</summary>'+table('字段|确认值|依据类型|位置|原文|补录依据',JSON.parse(r.items).map(x=>[esc(labels[x.field]),esc(x.value),x.mode==='SOURCE'?'原文支持':'人工补录',x.block??x.page,esc(x.quote),esc(x.reason)]))+'</details>').join(''):'<p>尚无复核记录。</p>');
  draw();if(!canReview)form.querySelectorAll('input,select,textarea,button').forEach(e=>e.disabled=true);
  panel.scrollIntoView({block:'start'});
 }

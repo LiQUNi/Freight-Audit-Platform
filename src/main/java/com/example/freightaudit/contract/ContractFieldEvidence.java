@@ -11,23 +11,35 @@ import java.util.regex.Pattern;
 public final class ContractFieldEvidence {
     private ContractFieldEvidence(){}
     public static final List<String> FIELDS=ContractTerms.FIELDS;
-    public record Item(String field,String mode,int page,List<String> anchors,String reason){}
+    public record Item(String field,String mode,int page,List<String> anchors,String reason,Integer block){
+        public Item(String field,String mode,int page,List<String> anchors,String reason){this(field,mode,page,anchors,reason,null);}
+    }
     public record Review(String termsHash,List<Item> items,boolean confirmed){}
 
     public static List<Map<String,Object>> validate(JsonNode terms,List<Item> items,List<Map<String,Object>> pages){
+        return validateUnits(terms,items,pages,"page_number",false);
+    }
+
+    /** DOCX evidence uses paragraph/cell/image blocks; a fabricated page number is not accepted. */
+    public static List<Map<String,Object>> validateBlocks(JsonNode terms,List<Item> items,List<Map<String,Object>> blocks){
+        return validateUnits(terms,items,blocks,"block_number",true);
+    }
+
+    private static List<Map<String,Object>> validateUnits(JsonNode terms,List<Item> items,List<Map<String,Object>> units,String numberKey,boolean blocks){
         if(items==null||items.size()!=FIELDS.size())throw new IllegalArgumentException("请逐项复核全部"+FIELDS.size()+"个合同参数");
         var seen=new HashSet<String>();var checked=new ArrayList<Map<String,Object>>();
         for(var item:items){
             if(item==null||item.field()==null||!FIELDS.contains(item.field())||!seen.add(item.field()))throw new IllegalArgumentException("证据字段缺失、重复或无效");
-            var page=pages.stream().filter(p->((Number)p.get("page_number")).intValue()==item.page()).findFirst()
-                .orElseThrow(()->new IllegalArgumentException("请选择当前原件中的有效页码"));
+            int number=blocks?(item.block()==null?0:item.block()):item.page();
+            var unit=units.stream().filter(p->((Number)p.get(numberKey)).intValue()==number).findFirst()
+                .orElseThrow(()->new IllegalArgumentException(blocks?"请选择当前原件中的有效段落或单元格":"请选择当前原件中的有效页码"));
             var references=new ArrayList<JsonNode>();var ids=item.anchors()==null?List.<String>of():item.anchors();
             if(ids.size()>20||new HashSet<>(ids).size()!=ids.size())throw new IllegalArgumentException("每个字段最多选择20个不同文字位置");
-            var available=parse(page.get("anchors").toString());
+            var available=parse(unit.get("anchors").toString());
             for(String id:ids){
                 JsonNode anchor=null;
                 for(var a:available)if(s(a,"id").equals(id)){anchor=a;break;}
-                if(anchor==null)throw new IllegalArgumentException("引用位置不属于所选原件页面");
+                if(anchor==null)throw new IllegalArgumentException(blocks?"引用位置不属于所选原件段落":"引用位置不属于所选原件页面");
                 references.add(anchor);
             }
             String quote=String.join(" ",references.stream().map(a->s(a,"text")).toList());
@@ -42,8 +54,13 @@ public final class ContractFieldEvidence {
             }else if("MANUAL".equals(item.mode())){
                 if(reason.length()<8||reason.length()>500)throw new IllegalArgumentException("人工补录请填写8至500字的依据或更正原因");
             }else throw new IllegalArgumentException("请选择原文支持或人工补录");
-            checked.add(Map.of("field",item.field(),"value",value,"mode",item.mode(),"page",item.page(),
-                "quote",quote,"anchors",List.copyOf(references),"reason",reason,"normalization","literal-units-1"));
+            var entry=new LinkedHashMap<String,Object>();
+            entry.put("field",item.field());entry.put("value",value);entry.put("mode",item.mode());
+            entry.put("page",blocks?0:item.page());
+            if(blocks)entry.put("block",number);
+            entry.put("quote",quote);entry.put("anchors",List.copyOf(references));entry.put("reason",reason);
+            entry.put("normalization","literal-units-1");entry.put("source",blocks?"DOCX":"PDF");
+            checked.add(Map.copyOf(entry));
         }
         return List.copyOf(checked);
     }

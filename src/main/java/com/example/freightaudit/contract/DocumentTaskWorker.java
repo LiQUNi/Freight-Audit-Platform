@@ -1,0 +1,139 @@
+package com.example.freightaudit.contract;
+
+import com.example.freightaudit.ingestion.document.DocumentParser;
+import com.example.freightaudit.security.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import java.util.function.IntConsumer;
+import org.slf4j.*;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+/** Claims queued receipts, keeps a lease and runs the bounded document worker outside a transaction. */
+@Component
+public class DocumentTaskWorker {
+    private static final Logger log=LoggerFactory.getLogger(DocumentTaskWorker.class);
+    private final DocumentTaskRepository tasks;
+    private final ContractRepository contracts;
+    private final DocumentParser parser;
+    private final TenantAccess access;
+    private final JdbcTemplate jdbc;
+    private final boolean enabled;
+    private final String instance=UUID.randomUUID().toString();
+    private final ExecutorService executor=Executors.newSingleThreadExecutor(runnable->{
+        var thread=new Thread(runnable,"document-task-worker");thread.setDaemon(true);return thread;
+    });
+    private final AtomicBoolean busy=new AtomicBoolean();
+    private final AtomicReference<UUID> running=new AtomicReference<>();
+    private final AtomicReference<Thread> runningThread=new AtomicReference<>();
+    public DocumentTaskWorker(DocumentTaskRepository tasks,ContractRepository contracts,DocumentParser parser,
+            TenantAccess access,JdbcTemplate jdbc,@Value("${audit.document.worker.enabled:true}") boolean enabled){
+        this.tasks=tasks;this.contracts=contracts;this.parser=parser;this.access=access;this.jdbc=jdbc;this.enabled=enabled;
+    }
+    @jakarta.annotation.PreDestroy void shutdown(){executor.shutdownNow();}
+
+    @EventListener(ApplicationReadyEvent.class)
+    public void startup(){
+        if(!enabled)return;
+        try{recover(true);}catch(Exception e){log.warn("文档任务启动恢复未完成：{}",e.toString());}
+        poll();
+    }
+    @Scheduled(fixedDelayString="${audit.document.poll-ms:2000}")
+    public void poll(){
+        if(!enabled||running.get()!=null)return;
+        try{executor.execute(this::processOne);}catch(RejectedExecutionException ignored){}
+    }
+    /** Runs one queued receipt synchronously; used by the scheduler and by integration tests. */
+    public boolean processOne(){
+        // A background task must not inherit an interactive request identity.
+        var previous=org.springframework.security.core.context.SecurityContextHolder.getContext();
+        org.springframework.security.core.context.SecurityContextHolder.setContext(org.springframework.security.core.context.SecurityContextHolder.createEmptyContext());
+        try{return processOneInBackground();}
+        finally{org.springframework.security.core.context.SecurityContextHolder.setContext(previous);}
+    }
+    private boolean processOneInBackground(){
+        if(!busy.compareAndSet(false,true))return false;
+        try{
+            if(running.get()!=null)return false;
+            var rows=jdbc.queryForList("select * from audit_document_queue()");
+            for(var row:rows){
+                UUID id=(UUID)row.get("id");
+                TenantContext tenant;
+                try{tenant=access.worker((String)row.get("space"),(String)row.get("created_by"),(String)row.get("created_role"));}
+                catch(org.springframework.security.access.AccessDeniedException e){tasks.cancelOutsideTenant(id,"AUTHORIZATION_REVOKED");continue;}
+                if(!tasks.claim(tenant,id,instance+":"+Thread.currentThread().getId(),600))continue;
+                running.set(id);
+                try{execute(tenant,id);}finally{running.set(null);}
+                return true;
+            }
+            return false;
+        }finally{busy.set(false);}
+    }
+    public void recover(boolean force){
+        int recovered=jdbc.queryForObject("select audit_recover_document_tasks(?)",Integer.class,force);
+        if(recovered>0)log.info("恢复{}个未完成的文档任务",recovered);
+    }
+    public UUID runningTask(){return running.get();}
+    public void interrupt(UUID id){
+        Thread thread=runningThread.get();
+        if(id.equals(running.get())&&thread!=null)thread.interrupt();
+    }
+    private void execute(TenantContext tenant,UUID id){
+        Thread thread=Thread.currentThread();runningThread.set(thread);
+        try{
+            var receipt=tasks.task(tenant,id);
+            byte[] bytes=tasks.sourceBytes(tenant,receipt.sourceDocumentId(),DocumentTaskService.MAX_BYTES);
+            IntConsumer progress=done->{
+                if(tasks.cancellationRequested(tenant,id))throw new Cancelled();
+                tasks.progress(tenant,id,done,0);
+            };
+            if(DocumentTaskRepository.DOCX.equals(receipt.kind())){
+                try(var parsed=parser.parseDocx(bytes,progress)){
+                    if("READY".equals(parsed.status))tasks.finish(tenant,()->{
+                        UUID candidate=contracts.candidateDocxTask(tenant,receipt.sha256(),"",receipt.filename(),parsed);
+                        tasks.ready(tenant,id,candidate,parsed.blocks.size(),parsed.metrics);
+                        return null;
+                    });
+                    else tasks.fail(tenant,id,parsed.reason,parsed.metrics);
+                }
+            }else{
+                try(var parsed=parser.parse(bytes,progress)){
+                    if("READY".equals(parsed.status))tasks.finish(tenant,()->{
+                        UUID candidate=contracts.candidatePdfTask(tenant,receipt.sha256(),"",receipt.filename(),parsed);
+                        tasks.ready(tenant,id,candidate,parsed.pages.size(),parsed.metrics);
+                        return null;
+                    });
+                    else tasks.fail(tenant,id,parsed.reason,parsed.metrics);
+                }
+            }
+        }catch(Cancelled cancelled){
+            Thread.interrupted();tasks.completeCancel(tenant,id);
+        }catch(Exception failure){
+            boolean interrupted=Thread.interrupted();
+            try{
+                if(tasks.cancellationRequested(tenant,id)){tasks.completeCancel(tenant,id);return;}
+                var denied=cause(failure,org.springframework.security.access.AccessDeniedException.class);
+                if(denied!=null){tasks.cancelOutsideTenant(id,"AUTHORIZATION_REVOKED");return;}
+                log.warn("文档任务{}处理失败：{}",id,failure.toString());
+                tasks.fail(tenant,id,classify(failure),Map.of());
+            }catch(Exception second){
+                log.error("文档任务{}失败状态未写入：{}",id,second.toString());
+            }finally{if(interrupted)Thread.currentThread().interrupt();}
+        }finally{runningThread.compareAndSet(thread,null);}
+    }
+    private static String classify(Exception failure){
+        if(failure instanceof IllegalStateException)return "PROCESSING_BUSY";
+        if(failure instanceof java.io.IOException)return "WORKER_FAILED";
+        return "WORKER_FAILED";
+    }
+    private static <T extends Throwable> T cause(Throwable failure,Class<T> type){
+        for(Throwable current=failure;current!=null;current=current.getCause())if(type.isInstance(current))return type.cast(current);
+        return null;
+    }
+    private static final class Cancelled extends RuntimeException {Cancelled(){super("任务已取消",null,false,false);}}
+}

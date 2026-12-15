@@ -87,10 +87,13 @@ try{
  await owner.goto(base+'/tariffs');
  const bytes=readFileSync('reports/r4/RESUME5-20261215/synthetic-evidence.pdf');
  await owner.locator('#contractPdf [type=file]').setInputFiles({name:'d01-contract.pdf',mimeType:'application/pdf',buffer:bytes});
- const uploadResponse=owner.waitForResponse(r=>r.url().endsWith('/api/tariffs/extract-file')&&r.request().method()==='POST');
+ const uploadResponse=owner.waitForResponse(r=>r.url().endsWith('/api/tariffs/uploads')&&r.request().method()==='POST');
  await owner.locator('#contractPdf button').click();
  const upload=await uploadResponse;assert.equal(upload.status(),200,await upload.text());
- const candidate=await upload.json();assert.equal(candidate.processingStatus,'READY');
+ const uploaded=await upload.json();
+ await owner.locator('#uploadProgress').filter({hasText:'已完成'}).waitFor({timeout:150000});
+ const candidate=await (await owner.request.get(base+'/api/tariffs/uploads/'+uploaded.taskId)).json();
+ assert.equal(candidate.processingStatus,'READY');
  await owner.locator('#candidatePages .document-page').nth(1).waitFor();
  report.candidate=candidate.id;
 
@@ -142,9 +145,10 @@ try{
  report.replacement=revision;
 
  await owner.locator('#contractPdf [type=file]').setInputFiles({name:'d01-contract.pdf',mimeType:'application/pdf',buffer:bytes});
- const laterUpload=owner.waitForResponse(r=>r.url().endsWith('/api/tariffs/extract-file')&&r.request().method()==='POST');
+ const laterUpload=owner.waitForResponse(r=>r.url().endsWith('/api/tariffs/uploads')&&r.request().method()==='POST');
  await owner.locator('#contractPdf button').click();
  assert.equal((await laterUpload).status(),200);
+ await owner.locator('#uploadProgress').filter({hasText:'已完成'}).waitFor({timeout:150000});
  await owner.locator('#candidatePages .document-page').nth(1).waitFor();
  await fillContract(owner,contract,{from:'2026-11-01',through:'2026-11-30',divisor:6000,firstCents:3000});
  const later=await saveDraft(owner);
