@@ -1,0 +1,7 @@
+main{max-width:460px;padding:clamp(24px,9vh,100px) 18px 24px}
+section{padding:clamp(22px,5vw,36px);border-top:4px solid #167e89;box-shadow:0 12px 30px #132e430d}
+h1{font-size:24px}label{margin:20px 0;color:#21394e}
+input,button{width:100%;font-size:16px}button{margin-top:6px}
+input:focus-visible,button:focus-visible{outline:3px solid #75c8d4;outline-offset:2px}
+.switch{text-align:center;margin:20px 0 0}.switch a{font-weight:600}
+@media(max-height:760px){main{padding-top:20px}label{margin:12px 0}}

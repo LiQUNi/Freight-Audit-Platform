@@ -1,0 +1,9 @@
+.git
+.idea
+.env
+.secrets
+work
+target
+reports
+config/application-local.yaml
+config/application-local.yml

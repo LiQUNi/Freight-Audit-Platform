@@ -1,0 +1,81 @@
+name: java-freight-audit
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: freight_audit_java
+      POSTGRES_USER: freight
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Run scripts/Setup-Compose.ps1 first}
+    volumes:
+      - java-audit-db:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U freight -d freight_audit_java]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  migrate:
+    image: java-freight-audit:r4
+    build: .
+    environment:
+      DATABASE_URL: jdbc:postgresql://postgres:5432/freight_audit_java
+      DB_USER: freight
+      DB_PASSWORD: ${DB_PASSWORD:?Missing migration DB_PASSWORD}
+      BOOTSTRAP_ONLY: 'true'
+      FLYWAY_ENABLED: 'true'
+      BATCH_SCHEMA_INITIALIZE: always
+      RUNTIME_DB_USER: freight_runtime
+      RUNTIME_DB_PASSWORD: ${RUNTIME_DB_PASSWORD:?Initialize a separate runtime password}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Missing ADMIN_PASSWORD}
+      REVIEWER_PASSWORD: ${REVIEWER_PASSWORD:-}
+      VIEWER_PASSWORD: ${VIEWER_PASSWORD:-}
+      DEEPSEEK_API_KEY: ''
+      SCHEDULE_ENABLED: 'false'
+      PORT: '0'
+      OTEL_ENABLED: 'false'
+    command: [--audit.recover-on-startup=false]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: 'no'
+  app:
+    image: java-freight-audit:r4
+    build: .
+    ports:
+      - 127.0.0.1:8087:8086
+    environment:
+      DATABASE_URL: jdbc:postgresql://postgres:5432/freight_audit_java
+      SERVER_ADDRESS: 0.0.0.0
+      DB_USER: freight_runtime
+      DB_PASSWORD: ${RUNTIME_DB_PASSWORD:?Missing RUNTIME_DB_PASSWORD}
+      FLYWAY_ENABLED: 'false'
+      BATCH_SCHEMA_INITIALIZE: never
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-v4-flash}
+      SCHEDULE_ENABLED: ${SCHEDULE_ENABLED:-true}
+      OTEL_ENABLED: ${OTEL_ENABLED:-false}
+      OTEL_ENDPOINT: http://jaeger:4318/v1/traces
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+  jaeger:
+    image: jaegertracing/all-in-one:1.76.0
+    profiles: [observability]
+    ports:
+      - 127.0.0.1:16686:16686
+      - 127.0.0.1:4318:4318
+    environment:
+      COLLECTOR_OTLP_ENABLED: 'true'
+  prometheus:
+    image: prom/prometheus:v3.8.1
+    profiles: [observability]
+    ports:
+      - 127.0.0.1:9090:9090
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./.secrets/admin-password:/run/secrets/admin-password:ro
+    depends_on: [app]
+volumes:
+  java-audit-db:

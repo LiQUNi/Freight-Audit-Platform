@@ -1,0 +1,121 @@
+package com.example.freightaudit.ingestion.document;
+
+import static com.example.freightaudit.Json.*;
+import java.io.*;
+import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.*;
+import java.util.concurrent.*;
+import org.springframework.stereotype.Component;
+
+/** Launches a Windows Job Object; there is deliberately no unbounded in-process fallback. */
+@Component
+public class DocumentParser {
+    private final Semaphore slot=new Semaphore(1);
+    public record ParsedPage(int number,int width,int height,String method,String text,String anchors,Path image){}
+    public static final class Parsed implements AutoCloseable {
+        public final String status,reason;public final List<ParsedPage> pages;public final Map<String,String> metrics;
+        private final Path directory;private final Semaphore slot;private boolean closed;
+        Parsed(String status,String reason,List<ParsedPage> pages,Map<String,String> metrics,Path directory,Semaphore slot){this.status=status;this.reason=reason;this.pages=pages;this.metrics=metrics;this.directory=directory;this.slot=slot;}
+        public String text(){return String.join("\n",pages.stream().map(ParsedPage::text).toList());}
+        @Override public synchronized void close(){if(closed)return;closed=true;try{clean(directory);}finally{slot.release();}}
+    }
+    public Parsed parse(byte[] bytes) throws IOException {
+        if(!slot.tryAcquire())throw new IllegalStateException("文档解析正在占用本地处理槽，请稍后重试");
+        Path directory=null;Process helper=null;boolean handedOff=false;
+        try{
+            if(!System.getProperty("os.name").startsWith("Windows"))throw new IllegalStateException("当前文档隔离执行器需要Windows；尚未配置容器隔离解析，请保留原件并使用人工入口");
+            Path project=Path.of("").toAbsolutePath().normalize();
+            Path sandbox=project.resolve("tools/document-sandbox.exe");
+            if(!Files.isRegularFile(sandbox)||!Files.isRegularFile(project.resolve("tools/document-sandbox.source.sha256"))||
+                !Files.readString(project.resolve("tools/document-sandbox.source.sha256")).strip().equalsIgnoreCase(hash(project.resolve("scripts/DocumentSandbox.cs"))))
+                throw new IllegalStateException("文档隔离组件未安装或源码已变化，请先运行Setup-OcrWindows.ps1");
+            verifyOcr(project);
+            Path work=project.resolve("work/document-processing");Files.createDirectories(work);
+            directory=Files.createTempDirectory(work,"pdf-").toAbsolutePath();
+            Files.write(directory.resolve("input.pdf"),bytes,StandardOpenOption.CREATE_NEW);
+            var command=new ArrayList<String>(List.of(sandbox.toString(),directory.toString(),Path.of(System.getProperty("java.home"),"bin/java.exe").toString(),
+                "-Xms16m","-Xmx192m","-XX:MaxMetaspaceSize=96m","-XX:ReservedCodeCacheSize=32m","-Xss512k","-XX:ActiveProcessorCount=2","-XX:+UseSerialGC","-Djava.awt.headless=true","-Djava.io.tmpdir="+directory));
+            String classpath=Arrays.stream(System.getProperty("java.class.path").split(java.util.regex.Pattern.quote(File.pathSeparator))).map(p->project.resolve(p).normalize().toString()).collect(java.util.stream.Collectors.joining(File.pathSeparator));
+            if(classpath.endsWith(".jar")&&!classpath.contains(File.pathSeparator)){
+                command.addAll(List.of("-Dloader.main="+PdfDocumentWorker.class.getName(),"-cp",classpath,"org.springframework.boot.loader.launch.PropertiesLauncher"));
+            }else command.addAll(List.of("-cp",classpath,PdfDocumentWorker.class.getName()));
+            command.addAll(List.of(directory.resolve("input.pdf").toString(),project.resolve("tools/ocr/tesseract.exe").toString(),project.resolve("tools/tessdata").toString()));
+            var builder=new ProcessBuilder(command).directory(directory.toFile()).redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD);
+            // Native Windows loader needs SystemRoot. No model/database credentials,
+            // JVM option injection or proxy configuration is inherited by the worker.
+            var environment=builder.environment();var root=System.getenv("SystemRoot");environment.clear();
+            if(root!=null){environment.put("SystemRoot",root);environment.put("WINDIR",root);}
+            environment.put("TEMP",directory.toString());environment.put("TMP",directory.toString());
+            helper=builder.start();
+            boolean exited;
+            try{exited=helper.waitFor(605,TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("解析已中断",e);}
+            if(!exited){helper.destroyForcibly();helper.waitFor(5,TimeUnit.SECONDS);}
+            var metrics=metrics(directory);
+            Path result=directory.resolve("result.json");
+            if(!exited||!Files.isRegularFile(result)||Files.size(result)>32L*1024*1024){handedOff=true;return new Parsed("FAILED",exited?"WORKER_FAILED":"TIME_LIMIT",List.of(),metrics,directory,slot);}
+            var json=com.example.freightaudit.Json.parse(Files.readString(result));
+            if(!s(json,"status").equals("READY")||helper.exitValue()!=0){handedOff=true;return new Parsed("FAILED",safeReason(s(json,"reason")),List.of(),metrics,directory,slot);}
+            if(json.path("inheritedSecrets").asInt(-1)!=0)throw new IOException("文档处理进程环境验证失败");
+            var pages=new ArrayList<ParsedPage>();int characters=0;
+            if(!json.path("pages").isArray()||json.path("pages").isEmpty()||json.path("pages").size()>30)throw new IOException("文档处理结果页数无效");
+            for(var page:json.path("pages")){
+                int number=page.path("number").asInt(),width=page.path("width").asInt(),height=page.path("height").asInt();
+                String expected=String.format(Locale.ROOT,"page-%03d.png",pages.size()+1),text=s(page,"text");
+                if(number!=pages.size()+1||width<1||height<1||(long)width*height>12_000_000||!expected.equals(s(page,"image")))throw new IOException("文档处理页标识无效");
+                Path image=directory.resolve(expected);
+                if(!Files.isRegularFile(image)||Files.size(image)>48L*1024*1024)throw new IOException("页图无效或超限");
+                characters+=text.length();if(characters>2_000_000)throw new IOException("文字总量超限");
+                pages.add(new ParsedPage(number,width,height,s(page,"method"),text,write(page.path("anchors")),image));
+            }
+            metrics.put("inheritedSecrets","0");metrics.put("javaMaxHeapBytes","201326592");
+            handedOff=true;return new Parsed("READY","",List.copyOf(pages),metrics,directory,slot);
+        }catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("隔离进程退出等待已中断",e);}
+        finally{
+            if(helper!=null&&helper.isAlive()){
+                boolean interrupted=Thread.interrupted();helper.destroyForcibly();
+                try{helper.waitFor(5,TimeUnit.SECONDS);}catch(InterruptedException e){interrupted=true;}
+                finally{if(interrupted)Thread.currentThread().interrupt();}
+            }
+            if(!handedOff){try{clean(directory);}finally{slot.release();}}
+        }
+    }
+    private static String safeReason(String reason){return reason.matches("[A-Z_]{1,50}")?reason:"WORKER_FAILED";}
+    private static String hash(Path path) throws IOException {
+        try(var stream=Files.newInputStream(path)){return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(stream.readAllBytes()));}
+        catch(java.security.NoSuchAlgorithmException e){throw new IllegalStateException(e);}
+    }
+    private static void verifyOcr(Path project) throws IOException {
+        var lock=com.example.freightaudit.Json.parse(Files.readString(project.resolve("config/ocr-lock.json")));
+        for(var entry:lock.path("files")){
+            Path file=project.resolve(s(entry,"path")).normalize();
+            if(!file.startsWith(project.resolve("tools"))||!Files.isRegularFile(file)||!hash(file).equalsIgnoreCase(s(entry,"sha256")))
+                throw new IllegalStateException("OCR依赖未安装或摘要不符，请先运行Setup-OcrWindows.ps1");
+        }
+    }
+    private static Map<String,String> metrics(Path directory) throws IOException {
+        var metrics=new LinkedHashMap<String,String>();Path file=directory.resolve("sandbox.tsv");
+        if(Files.isRegularFile(file)&&Files.size(file)<4096){var lines=Files.readAllLines(file);if(lines.size()>1){var keys=lines.get(0).split("\t");var values=lines.get(1).split("\t");for(int i=0;i<Math.min(keys.length,values.length);i++)metrics.put(keys[i],values[i]);}}
+        return metrics;
+    }
+    private static void clean(Path directory){
+        if(directory==null)return;
+        // A terminated Windows descendant can retain its current-directory handle
+        // briefly after the Job has been killed. Reclaim it before releasing a slot.
+        boolean interrupted=Thread.interrupted();IOException last=null;
+        try{
+            for(int attempt=0;attempt<100;attempt++){
+                if(!Files.exists(directory))return;
+                try{
+                    Files.walkFileTree(directory,new SimpleFileVisitor<Path>(){
+                        @Override public FileVisitResult visitFile(Path path,BasicFileAttributes attrs) throws IOException {Files.deleteIfExists(path);return FileVisitResult.CONTINUE;}
+                        @Override public FileVisitResult postVisitDirectory(Path path,IOException error) throws IOException {Files.deleteIfExists(path);return FileVisitResult.CONTINUE;}
+                    });
+                    return;
+                }catch(IOException e){last=e;}
+                try{Thread.sleep(50);}catch(InterruptedException e){interrupted=true;}
+            }
+            throw new UncheckedIOException("无法清理文档临时目录",last);
+        }finally{if(interrupted)Thread.currentThread().interrupt();}
+    }
+}

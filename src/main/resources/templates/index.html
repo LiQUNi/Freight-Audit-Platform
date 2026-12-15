@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>运费核验工作台</title><link rel="stylesheet" href="/css/app.css"><link rel="stylesheet" href="/css/workspace.css">
+<script defer src="/js/workspace.js"></script></head>
+<body>
+<aside><div class="logo"><svg width="30" height="30" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 2 30 9v15l-14 7L2 24V9Zm0 29V16L2 9m14 7 14-7M9 6l14 7v6"/></svg>运费核验</div><nav></nav></aside>
+<main><header><span id="crumb">个人工作空间</span><strong id="account"></strong><form method="post" th:action="@{/logout}"><button class="quiet">退出登录</button></form></header>
+<div class="content"><div class="heading"><h1>运费核验工作台</h1><div id="actions"></div></div>
+<div role="alert" hidden id="message" class="notice"></div>
+<div id="root">正在读取工作空间…</div>
+<div id="extractPanel" hidden>
+  <section><h2>账单提取</h2><p>提取后校验票面金额，确认后加入一个新的数据版本。</p><p class="notice" th:unless="${modelAvailable and nerAvailable}">模型提取需要配置模型密钥和本地人名脱敏模型，规则对账可以直接使用。</p><form method="post" th:action="@{/extract}" enctype="multipart/form-data"><label>账单文本<textarea id="invoice-text" name="text" rows="7" maxlength="6000" placeholder="粘贴发票文本，最多6000字符"></textarea></label><label>或上传 TXT、文本 PDF<input type="file" name="file" accept="application/pdf,.txt"></label><div class="actions"><button type="button" class="quiet" onclick="document.getElementById('invoice-text').value='UPS Invoice #SAMPLE-001\nDate: 2026-02-10\nTracking Number: 1Z111111\nWeight: 10 lbs\nBase: $40.00\nFuel: $5.00\nTotal: $45.00'">正常样例</button><button type="button" class="quiet" onclick="document.getElementById('invoice-text').value='DHL Invoice #SAMPLE-002\nDate: 2026-02-10\nTracking Number: 1Z333333\nWeight: 2 lbs\nBase: $20.00\nFuel: $3.00\nTotal: $35.00'">总额异常样例</button><button th:disabled="${!modelAvailable or !nerAvailable}">提取与算术校验</button></div></form></section>
+</div>
+<div id="upsPanel" hidden>
+  <section><h2>UPS 数据更新</h2><details><summary>按原版表结构上传 CSV（生成新的数据版本）</summary><form method="post" th:action="@{/datasets/csv}" enctype="multipart/form-data"><label>基于 UPS 数据集<select name="datasetId" required><option th:each="d:${datasets}" th:if="${d.kind == 'UPS'}" th:value="${d.id}" th:text="${d.name}"></option></select></label><label>替换来源或合同表<select name="table"><option th:each="t:${ {'raw_wms_package_scans','raw_edi_ups_invoices','raw_portal_extracted_invoices','raw_carrier_accessorial_charges','carrier_contract_terms','carrier_zone_matrix','carrier_service_levels','carrier_rate_card','carrier_fuel_surcharge_index','carrier_accessorial_tariff'} }" th:value="${t}" th:text="${@zh.label(t)}"></option></select></label><input type="file" name="file" accept="text/csv" required><button>上传并保存新版本</button></form></details></section>
+</div></div></main></body></html>

@@ -1,0 +1,34 @@
+package com.example.freightaudit.security;
+
+import java.util.function.Supplier;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@Component
+public class TenantTransactions {
+    private final PlatformTransactionManager manager;
+    private final JdbcTemplate jdbc;
+    private final TenantAccess access;
+    public TenantTransactions(PlatformTransactionManager manager,JdbcTemplate jdbc,TenantAccess access){this.manager=manager;this.jdbc=jdbc;this.access=access;}
+    public <T> T read(TenantContext context,Supplier<T> action){return execute(context,true,action);}
+    public <T> T write(TenantContext context,Supplier<T> action){return execute(context,false,action);}
+    public <T> T readSnapshot(TenantContext context,Supplier<T> action){
+        return execute(context,true,org.springframework.transaction.TransactionDefinition.ISOLATION_REPEATABLE_READ,action);
+    }
+    private <T> T execute(TenantContext context,boolean readOnly,Supplier<T> action){
+        return execute(context,readOnly,org.springframework.transaction.TransactionDefinition.ISOLATION_DEFAULT,action);
+    }
+    private <T> T execute(TenantContext context,boolean readOnly,int isolation,Supplier<T> action) {
+        if(context==null)throw new org.springframework.security.access.AccessDeniedException("缺少租户上下文");
+        return TenantDataSource.inWorker(context.tenant(),()->{
+            var transaction=new TransactionTemplate(manager);transaction.setReadOnly(readOnly);transaction.setIsolationLevel(isolation);
+            return transaction.execute(status->{
+                access.revalidate(context);
+                jdbc.queryForObject("select set_config('audit.tenant',?,true)",String.class,context.tenant());
+                return action.get();
+            });
+        });
+    }
+}

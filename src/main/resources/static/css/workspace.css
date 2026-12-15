@@ -1,0 +1,49 @@
+body{--accent:#087467;--ink:#132c40;background:#f3f6f9;color:var(--ink);font:14px/1.65 "Microsoft YaHei",sans-serif}
+aside{position:fixed;inset:0 auto 0 0;width:212px;overflow:auto;background:#10293c;color:white;padding:0 14px}
+.logo{font-size:21px;display:flex;align-items:center;gap:12px;font-weight:700;height:82px;padding-left:14px;letter-spacing:2px}
+.logo svg{color:#70ddc3}nav small{display:block;color:#8caaba;font-size:12px;margin:21px 14px 6px}
+nav a{display:flex;align-items:center;gap:13px;padding:10px 14px;color:#dbebf4;text-decoration:none;border-radius:7px;margin:3px 0}
+nav a:hover{background:#203d50}nav a.active{background:#156c68;color:white;font-weight:700}
+nav svg{width:18px;height:18px;stroke:currentColor;stroke-width:1.65;fill:none}
+main{max-width:none;margin:0 0 0 212px;padding:0}header{background:white;color:#617384;border-bottom:1px solid #dce4ea;height:64px;gap:16px}
+header strong{margin-left:auto}header form{margin-left:0}header button.quiet{color:#345365;border-color:#dce4ea;padding:6px 12px}
+.content{max-width:1500px;margin:auto;padding:26px 34px}.heading{margin-bottom:20px}h1{font-size:25px;margin:0}h2{font-size:17px}
+section,.metrics article{border:1px solid #e0e7ed;box-shadow:0 2px 4px #10364c04;border-radius:12px;min-width:0}
+.metrics{margin:0 0 20px}.metrics article{padding:18px 22px}.metrics strong{font-size:26px;margin:6px 0 0}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+.btn,button{display:inline-block;background:var(--accent);border:1px solid var(--accent);border-radius:7px;color:white;padding:8px 15px;font:inherit}
+.btn.quiet,button.quiet{background:white;color:var(--accent);border-color:#bbd6d4}
+.btn:hover,button:hover{filter:brightness(.94);text-decoration:none}
+.actions,#actions,.filters{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+select,input{padding:8px 10px;border-radius:7px;max-width:100%}select{max-width:min(420px,100%)}.filters input,.filters select{min-width:0;width:155px}
+.filters{align-items:end}.filters label{margin:0}.filters button{height:41px}
+td{vertical-align:middle;white-space:nowrap}th,td{padding:12px}th{font-size:13px}td form{margin:0}td:last-child{white-space:normal;min-width:95px}
+.status,.reason{font-size:13px}.status{display:inline-block;background:#e4f5ef;color:#076452;padding:3px 10px;border-radius:6px}.warn{color:#99550b;background:#fff1db}
+.bar{display:grid;grid-template-columns:minmax(80px,38%) 1fr 36px;align-items:center;gap:10px;margin:14px 0;color:#344d5d;font-size:13px}
+.bar i{background:#e6f1f1;border-radius:5px}.bar b{display:block;background:#169989;height:10px;border-radius:5px}
+.hero{background:linear-gradient(108deg,#13364c,#10695f);padding:36px;color:white}.hero p{color:#def2ee}.hero h2{font-size:23px}.hero button{background:white;color:#145b51}
+#message{margin-bottom:14px}#root{min-width:0}.pager{margin-top:16px}pre{font-family:inherit}
+@media(max-width:850px){aside{position:static;width:auto;padding:8px 12px}.logo{height:40px;font-size:18px}nav{display:flex;overflow:auto}nav a{white-space:nowrap;padding:8px 11px}nav small,nav svg{display:none}main{margin:0}header{height:50px}.content{padding:16px}.heading{gap:12px}section,.hero{padding:16px}.filters label{max-width:100%}.filters select,.filters input{width:138px}select{min-width:0}h1{font-size:22px}.metrics{gap:10px}.metrics article{padding:12px 18px}.two-col{gap:0}}
+.settlement{padding:16px 0;border-bottom:1px solid #dce5ed}
+.settlement summary{cursor:pointer;font-weight:600;line-height:1.7}
+.settlement[open]>summary{margin-bottom:14px;color:#075b60}
+.settlement .filters{margin:14px 0}
+#actions{min-width:0;max-width:100%}
+.actions>label{min-width:0;max-width:100%}
+.actions>label>select{width:100%}
+
+/* Original page preview stays beside the editable tariff fields. */
+.contract-review{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:1.2rem;align-items:start}
+.contract-review>h2{grid-column:1/-1;grid-row:1}.contract-review>form{grid-column:2;grid-row:2;min-width:0;position:sticky;top:1rem}
+#candidatePages{grid-column:1;grid-row:2;min-width:0;max-height:80vh;overflow:auto}.document-page{margin-bottom:1.5rem}
+.page-canvas{position:relative;line-height:0}.page-canvas img{width:100%;height:auto;display:block}
+.page-canvas svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.page-canvas rect{fill:transparent;stroke:transparent}.page-canvas rect.active{fill:#f4c54255;stroke:#b77900;stroke-width:3}
+.page-anchors{line-height:1.8;overflow-wrap:anywhere}.page-anchors button{display:inline;padding:.2rem .4rem;margin:.1rem;background:#eef2f6;color:#26384b;white-space:normal;overflow-wrap:anywhere}
+@media(max-width:760px){.contract-review{grid-template-columns:minmax(0,1fr)}.contract-review>form{position:static;grid-column:1;grid-row:3}#candidatePages{max-height:50vh}}
+.evidence-layout{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:1rem;align-items:start}
+.evidence-pages{max-height:80vh;overflow:auto;position:sticky;top:1rem;min-width:0}
+#evidenceForm{min-width:0}#evidenceForm fieldset{min-width:0;margin:0 0 1rem;padding:1rem;border:1px solid #cbd5df;border-radius:8px}
+#evidenceForm .selected-field{border:2px solid #087a70}#evidenceForm label{display:block;margin:.6rem 0}
+#evidenceForm textarea{display:block;width:100%;box-sizing:border-box}#evidenceForm [data-excerpt]{overflow-wrap:anywhere}
+@media(max-width:760px){.evidence-layout{grid-template-columns:minmax(0,1fr)}.evidence-pages{position:static;max-height:50vh}}

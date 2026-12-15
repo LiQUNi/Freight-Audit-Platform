@@ -1,0 +1,10 @@
+work/
+.env
+.secrets/
+.idea/
+.git/
+reports/
+src/
+docs/
+config/application-local.yaml
+config/application-local.yml

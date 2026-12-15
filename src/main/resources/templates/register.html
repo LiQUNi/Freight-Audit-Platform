@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>注册 · 运费核验工作台</title>
+  <link rel="stylesheet" th:href="@{/css/app.css}">
+  <link rel="stylesheet" th:href="@{/css/auth.css}">
+</head>
+<body>
+  <header><strong class="brand">运费审核</strong><span>账单核验与争议复核</span></header>
+  <main><section>
+    <h1>创建个人账号</h1>
+    <p>注册后拥有独立工作空间，可导入自己的账单，也可以先用合成样例体验完整流程。</p>
+    <p class="notice" role="alert" th:if="${error != null}" th:text="${error}"></p>
+    <form th:action="@{/register}" method="post">
+      <label>用户名<input name="username" th:value="${username}" placeholder="3 至 32 个汉字、字母、数字或下划线" autocomplete="username" maxlength="32" required autofocus></label>
+      <label>密码<input name="password" type="password" placeholder="至少 8 个字符" autocomplete="new-password" required></label>
+      <label>确认密码<input name="confirmPassword" type="password" placeholder="请再次输入密码" autocomplete="new-password" required></label>
+      <button type="submit">注册</button>
+    </form>
+    <p class="switch">已有账号？ <a th:href="@{/login}">返回登录</a></p>
+  </section></main>
+</body></html>

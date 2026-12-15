@@ -1,0 +1,341 @@
+'use strict';
+const $=s=>document.querySelector(s), root=$('#root'), route=location.pathname, params=new URLSearchParams(location.search);
+const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const enc=encodeURIComponent, money=x=>x==null?'待核实':Number(x).toFixed(2);
+const when=x=>new Date(x).toLocaleString('zh-CN',{hour12:false});
+const labels={COMPLETED:'已完成',FAILED:'失败',RUNNING:'处理中',STARTING:'启动中',DISPUTE_SENT:'已登记提交',PENDING_REVIEW:'待复核',VALIDATED:'校验通过',QUARANTINED:'已隔离',EXTRACTING:'提取中',OWNER:'空间所有者',VIEWER:'只读',ADMIN:'管理员',REVIEWER:'审核员'};
+const status=x=>'<span class="status '+(['失败','待复核','发现异常','已隔离','待核实'].includes(labels[x]||x)?'warn':'')+'">'+esc(labels[x]||x)+'</span>';
+const link=(url,label,style='')=>'<a class="'+style+'" href="'+esc(url)+'">'+esc(label)+'</a>';
+const input=(name,label,type='text',value='')=>'<label>'+label+'<input name="'+name+'" type="'+type+'" value="'+esc(value)+'" required></label>';
+const select=(name,choices,val='')=>'<select name="'+name+'">'+choices.map(([k,v])=>'<option value="'+esc(k)+'" '+(k===val?'selected':'')+'>'+esc(v)+'</option>').join('')+'</select>';
+const box=(title,body)=>'<section><h2>'+title+'</h2>'+body+'</section>';
+const table=(headers,rows)=>'<div class="table-wrap"><table><thead><tr>'+headers.split('|').map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+
+(rows.length?rows.map(row=>'<tr>'+row.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join(''):'<tr><td class="empty" colspan="12">暂无记录</td></tr>')+'</tbody></table></div>';
+function paged(headers,rows){
+ const p=Math.min(Math.max(1,Number(params.get('page'))||1),Math.ceil(rows.length/20)||1);
+ const page=n=>{const q=new URLSearchParams(params);q.set('page',n);return '?'+q};
+ return table(headers,rows.slice((p-1)*20,p*20))+'<div class="actions pager">共 '+rows.length+' 条　 第 '+p+' 页 '+(p>1?link(page(p-1),'上一页','btn quiet'):'')+(p*20<rows.length?link(page(p+1),'下一页','btn quiet'):'')+'</div>';
+}
+const csrf=$('input[name=_csrf]').value;
+function post(url,fields,label,quiet=true){
+ return '<form action="'+esc(url)+'" method="post" class="actions"><input type="hidden" name="_csrf" value="'+esc(csrf)+'">'+fields+'<button class="'+(quiet?'quiet':'')+'">'+label+'</button></form>';
+}
+const hidden=(name,val)=>'<input type="hidden" name="'+name+'" value="'+esc(val)+'">';
+async function api(url,options={}){
+ const res=await fetch(url,options);
+ if(res.redirected&&res.url.includes('/login')){location.href='/login';throw Error('请重新登录')}
+ const body=await res.json().catch(()=>({}));
+ if(!res.ok)throw Error(body.detail||'无法读取记录，请检查权限或刷新后重试');
+ return body;
+}
+function warn(e){$('#message').hidden=false;$('#message').textContent=e.message;window.scrollTo(0,0)}
+const nav=[['工作概览',['/','工作台']],['基础数据',['/carriers','承运商'],['/tariffs','合同发布'],['/rates','合同费率'],['/warehouse','仓库运单']],['账单中心',['/upload','导入与提取'],['/bills','账单明细']],['核验中心',['/tasks','对账任务'],['/results','核验结果']],['争议中心',['/claims','争议复核'],['/history','处理历史'],['/recovery','回执与核销']],['报表',['/analysis','数据分析']]];
+const icons=['M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z','M2 6h12v11H2zM14 10h4l4 4v3h-8M5 17v3h3v-3m8 0v3h3v-3','M5 3h14v18H5zM8 8h8M8 12h8M8 16h5','M2 9l10-6 10 6v12H2zM7 21V11h10v10M7 16h10','M12 16V3m-5 5 5-5 5 5M4 14v7h16v-7','M5 3h14v18H5zM8 8h8M8 12h8M8 16h5','M3 6h4m4 0h10M3 12h4m4 0h10M3 18h4m4 0h10','M5 3h14v18H5zM8 12l3 3 6-7','M3 3h18v14H9l-6 4zM12 6v5m0 2v1','M12 3a9 9 0 1 0 .01 0M12 7v6l4 2','M3 21V3m0 18h18M8 17V9m5 8V4m5 13v-6','M3 12h18M12 3v18'];
+function shell(w){
+ nav.push(['协作',['/organizations','企业与成员']]);
+ if(w.admin)nav.push(['平台',['/admin','系统管理']]);
+ let i=0;
+ $('nav').innerHTML=nav.map(([group,...items])=>'<small>'+group+'</small>'+items.map(([path,name])=>{
+ if(path===route){$('h1').textContent=route==='/'?'运费核验工作台':name;document.title=name+' · 运费核验';$('#crumb').textContent=group+'　/　'+name}
+ return '<a href="'+path+'" class="'+(route===path?'active':'')+'"><svg viewBox="0 0 24 24"><path d="'+(icons[i++]||icons[0])+'"/></svg>'+name+'</a>'
+ }).join('')).join('');
+ $('nav .active')?.scrollIntoView({block:'nearest',inline:'nearest'});
+ $('#account').textContent=w.spaceName+' · '+w.username;
+}
+function upload(w){
+ $('#extractPanel').hidden=!w.write;
+ $('#upsPanel').hidden=!w.manage;
+ root.innerHTML=(w.manage?box('中美小包 · 导入新版本','<p>支持 UTF-8 CSV 和单工作表 XLSX。运单号请用文本格式。金额按分填写，尺寸用厘米，重量用克。基础费填写 BASE，偏远费填写 REMOTE。跨期补收用 SUPPLEMENT:原行号，冲销用 CREDIT:原行号并填负数，同一批需含原收费行。</p><div class="actions">'+['rates','warehouse','bills'].map((x,i)=>link('/templates/'+x,['费率模板','运单模板','账单模板'][i],'btn quiet')).join('')+'</div><form id="bundle"><div class="filters">'+input('name','版本名称')+input('carrier','承运商编号')+input('contract','合同编号')+input('divisor','体积除数','number',5000)+'</div><datalist id="carriers">'+w.carriers.map(c=>'<option value="'+esc(c.code)+'">'+esc(c.name)+'</option>').join('')+'</datalist>'+'<label>费率表（留空则使用已发布合同）<input name="rates" type="file"></label>'+input('warehouse','运单表','file')+input('bills','账单表','file')+'<p id="preview" role="status"></p><button>预览并校验</button></form>')+
+ box('其他导入方式','<div class="actions">'+samples()+'</div><details><summary>上传完整数据集 JSON</summary><form action="/datasets/import" method="post" enctype="multipart/form-data">'+hidden('_csrf',csrf)+input('file','数据集','file')+'<button>上传数据集</button></form></details>'):'')+
+ box('提取历史',table('原件|校验状态|时间',(w.extractions||[]).map(x=>[link('/extractions/'+x.id,x.filename),status(x.status),when(x.created_at)])));
+ if(!w.manage)return;
+ const f=$('#bundle');let hash='';
+ f.elements.carrier.setAttribute('list','carriers');
+ f.oninput=()=>{hash='';$('#preview').textContent='';$('#bundle button').textContent='预览并校验'};
+ f.onsubmit=async e=>{
+ e.preventDefault();const data=new FormData(f);data.set('confirmation',hash);
+ try{const r=await api('/parcel/import',{method:'POST',headers:{'X-CSRF-TOKEN':csrf},body:data});
+ if(r.id){location.href='/tasks?dataset='+r.id;return}
+ hash=r.hash;$('#preview').textContent=r.preview;$('#bundle button').textContent='确认导入';
+ }catch(e){warn(e)}
+ };
+}
+function samples(){return ['PARCEL','UPS'].map((k,i)=>post('/datasets/sample',hidden('kind',k),i?'导入 UPS 合成样例':'导入中美小包合成样例')).join('')}
+function jobs(w,runs){
+ return table('数据版本|启动时间|任务状态|已处理|操作',runs.map(r=>[esc(r.name),when(r.created_at),status(r.status),r.completed_count+' 票',
+ r.status==='COMPLETED'?link('/results?run='+r.id,'查看结果'):r.status==='FAILED'?esc(r.error)+(w.manage?post('/runs/'+r.id+'/restart','','恢复此批次'):''):'正在处理…']));
+}
+function tasks(w){
+ const running=w.runs.some(x=>['STARTING','RUNNING'].includes(x.status));
+ root.innerHTML=(w.write?box('创建对账任务',w.datasets.length?post('/runs','<label>选择数据版本'+select('datasetId',w.datasets.map(d=>[d.id,d.name+' · '+when(d.created_at)]),params.get('dataset'))+'</label>','运行对账',false):'请先导入数据'):'')+
+ (w.manage?'<div class="actions">'+samples()+link('/upload','导入自己的数据','btn')+'</div>':'')+
+ box('任务记录',jobs(w,w.runs.slice(0,30)))+(w.manage?box('定时任务 · 数据版本','<p>全局调度启用后，仅处理已选版本。</p>'+table('版本|当前选择|操作',w.datasets.map(d=>[esc(d.name),d.scheduled?'已选择':'未选择',post('/schedule',hidden('datasetId',d.id)+hidden('enabled',!d.scheduled),d.scheduled?'移除':'加入日批')]))):'');
+ if(running)setTimeout(()=>location.reload(),1700)
+}
+
+function records(w){
+ const data=w.data;
+ if(!data)return '<p>请先导入数据。</p>';
+ const ups=data.kind==='UPS',contract=data.contract;
+ if(route==='/rates')return ups?paged('承运商|服务|区域|计费区间（磅）|基础费（美元）|生效日期',data.seeds.carrier_rate_card.map(x=>[x.carrier_code,x.service_level,x.zone,x.weight_tier_min_lbs+'–'+x.weight_tier_max_lbs,x.contract_base_rate_usd,x.effective_date].map(esc))):
+ '<p>'+esc(contract.contractId)+' · '+esc(contract.carrierId)+' · 体积除数 '+esc(contract.volumetricDivisorCm3PerKg)+' · 人民币</p>'+paged('版本|生效日期|结束日期|首重|续重|偏远费',contract.rates.map(x=>[x.rateId,x.from,x.through,(x.firstGrams||500)+' 克 / '+money((x.firstCents??x.first500gCents)/100),(x.stepGrams||500)+' 克 / '+money((x.stepCents??x.eachExtra500gCents)/100),money(x.remoteFeeCents/100)].map(esc)));
+ if(route==='/warehouse')return paged('运单号|日期|实重|长 × 宽 × 高|状态',(ups?data.tables.raw_wms_package_scans:data.shipments).map(x=>(ups?[x.tracking_id,x.scan_timestamp,x.actual_scale_weight+' 磅',[x.package_length_in,x.package_width_in,x.package_height_in].join(' × ')+' 英寸','已扫描']:[x.trackingId,x.shipDate,x.scaleGrams+' 克',[x.lengthCm,x.widthCm,x.heightCm].join(' × ')+' 厘米',x.status==='HANDED_OVER'?'已交运':'已取消']).map(esc)));
+ return paged('账单号|运单号|来源或费目|计费重量|金额',ups?[...data.tables.raw_edi_ups_invoices,...data.tables.raw_portal_extracted_invoices].map(x=>[x.carrier_invoice_id||x.invoice_number,x.tracking_id,x.carrier_invoice_id?'电子账单':'门户提取',x.billed_weight+' 磅',money(x.total_billed_amount??x.grand_total)+' 美元'].map(esc)):
+ data.statements.flatMap(st=>st.lines.map(x=>[x.statementId,x.trackingId,x.chargeCode==='BASE'?'基础费':x.chargeCode==='REMOTE'?'偏远费':x.chargeCode,x.reportedGrams+' 克',money(x.amountCents/100)+' 元'].map(esc))));
+}
+function filters(states){
+ const pick=(key,title,choices)=>'<label>'+title+select(key,[['','全部'],...choices],params.get(key))+'</label>';
+ const field=(key,title,type='text')=>'<label>'+title+'<input type="'+type+'" name="'+key+'" value="'+esc(params.get(key))+'"></label>';
+ const dates=new Date(),iso=d=>d.toISOString().slice(0,10);
+ return '<form class="filters">'+hidden('run',params.get('run')||current)+(params.get('scope')==='proof'?hidden('scope','proof'):'')+field('q','运单号')+field('invoice','发票或账单号')+
+ pick('status','核验结果',[['CLEAN','正常'],['ANOMALY_DETECTED','发现异常'],['UNMATCHED_SHIPMENT','未知运单'],['AWAITING_INVOICE','等待账单'],['UNRATEABLE_NO_TARIFF_MATCH','费率缺失']])+
+ pick('channel','渠道',[['UPS_EDI','电子账单'],['PORTAL_PDF_AI','门户提取'],['CARRIER_STATEMENT','承运商账单']])+
+ pick('urgency','申诉时效',['有效期内','即将到期','已过期','已登记','待核实'].map(x=>[x,x]))+pick('state','复核状态',states.map(x=>[x,x]))+
+ field('from','开始日期','date')+field('to','结束日期','date')+'<button>筛选</button>'+link('?run='+current,'重置')+'</form><div class="actions">'+[7,30,0].map(n=>{const d=new Date(dates);d.setUTCDate(n?d.getUTCDate()-n+1:1);return link('?run='+current+'&from='+iso(d)+'&to='+iso(dates),n?'近 '+n+' 天':'本月')}).join('')+'</div>';
+}
+function bars(rows,key,values){
+ const count=new Map();
+ for(const x of rows)for(const v of values(x))if(v)count.set(v,(count.get(v)||0)+1);
+ const max=Math.max(...count.values(),1);
+ return [...count].sort(([a],[b])=>a.localeCompare(b)).map(([v,n])=>'<a class="bar" href="/results?run='+current+'&'+key+'='+enc(v)+(key==='from'?'&to='+enc(v):'')+'"><span>'+esc(v)+'</span><i><b style="width:'+100*n/max+'%"></b></i><strong>'+n+'</strong></a>').join('')||'<p>暂无数据</p>';
+}
+let current;
+function countedBars(counts,key){
+ const max=Math.max(...counts.map(x=>Number(x.count)),1);
+ return counts.map(x=>'<a class="bar" href="/results?run='+current+'&'+key+'='+enc(x.value)+(key==='from'?'&to='+enc(x.value):'')+'"><span>'+esc(x.value)+'</span><i><b style="width:'+100*Number(x.count)/max+'%"></b></i><strong>'+esc(x.count)+'</strong></a>').join('')||'<p>暂无数据</p>';
+}
+function resultPager(headers,rows,total,page){
+ const url=n=>{const q=new URLSearchParams(params);q.set('run',current);q.set('page',n);return '?'+q};
+ return table(headers,rows)+'<div class="actions pager">共 '+total+' 条　 第 '+page+' 页 '+(page>1?link(url(page-1),'上一页','btn quiet'):'')+(page*20<total?link(url(page+1),'下一页','btn quiet'):'')+'</div>';
+}
+async function results(w){
+ const runs=w.runs.filter(x=>x.status==='COMPLETED');
+ current=params.get('run')||runs[0]?.id;
+ if(!current){
+ root.innerHTML='<section class="hero"><h2>开始第一次运费核验</h2><p>导入合成样例或自己的费率、运单和账单，再运行对账。</p><div class="actions">'+(w.manage?samples()+link('/upload','导入我的数据','btn'):'')+link('/tasks','查看任务','btn')+'</div></section>'+box('最近任务',jobs(w,w.runs.slice(0,4)));return}
+ $('#actions').innerHTML=select('run',runs.map(r=>[r.id,r.name+' · '+when(r.created_at)]),current);
+ $('#actions select').onchange=e=>location.href='?run='+e.target.value;
+ const query=new URLSearchParams(params);query.delete('page');query.delete('run');
+ const claims=route==='/claims',charts=route==='/'||route==='/analysis';
+ const summary=await api('/api/queue/'+current+'/summary?'+query+'&charts='+charts);
+ if(claims)query.set('scope','pending');
+ const usd=summary.currencies.some(x=>x.currency==='USD');
+ const path='/results?run='+current;
+ const amounts=summary.currencies.map(x=>money(x.pending_amount)+' '+(x.currency==='USD'?'美元':x.currency==='CNY'?'元':x.currency)).join(' / ')||'暂无数据';
+ const kpi='<div class="metrics">'+[[path,'核验运单',summary.total+' 票'],['/claims?run='+current,'可复核运单',summary.pending+' 票'],['/claims?run='+current,'待复核争议金额',amounts]].map(([url,label,v])=>'<article>'+link(url,label)+'<strong>'+esc(v)+'</strong></article>').join('')+'</div>';
+ const plots=charts?'<div class="two-col">'+box('异常原因分布',countedBars(summary.reasons,'reason'))+box('每日异常运单量',countedBars(summary.dates,'from'))+'</div>':'';
+ if(route==='/'){root.innerHTML=kpi+'<section class="actions">'+link(path,'查看核验结果','btn')+link('/tasks','创建对账任务','btn quiet')+(w.manage?link('/upload','导入新账单','btn quiet'):'')+'</section>'+plots+box('最近任务',jobs(w,w.runs.slice(0,5)));return}
+ if(route==='/analysis'){root.innerHTML=kpi+plots+box('按承运商查看运单',countedBars(summary.carriers,'carrier'))+box('全批渠道诊断与标准分','<pre>'+esc(summary.statistics)+'</pre>');return}
+ const total=Number(claims?summary.pending:summary.total),page=Math.min(Math.max(1,Math.floor(Number(params.get('page')))||1),Math.ceil(total/20)||1);
+ const response=await api('/api/queue/'+current+'/page?'+query+'&limit=20&offset='+((page-1)*20));
+ const shown=response.rows,bulk=shown.filter(x=>x.bulk);
+ const exports='<div class="actions">'+link('/export/'+current+'?'+query,'导出筛选结果','btn quiet')+(usd?link('/export/'+current+'?'+query+'&eligible=true','导出 UPS 待提交清单','btn quiet'):'')+(w.approve&&!w.space.startsWith('org:')&&bulk.length?'<button id="bulk">预览批量审批（本页 '+bulk.length+'）</button>':'')+'</div>';
+ const tabs='<div class="actions">'+link('/claims?run='+current,'全部待审')+link(path+'&state='+enc('复核中'),'复核中')+link(path+'&scope=proof','待补凭证')+link(path+'&state='+enc('已登记提交'),'已登记')+'</div>';
+ root.innerHTML=box('筛选条件',tabs+filters(summary.states))+kpi+box(claims?'待复核明细':'核验明细',exports+'<div id="preview"></div>'+resultPager('运单号|账单号|合同应收|账单收费|可争议|处理状态|时效|异常原因',shown.map(x=>[link('/shipments/'+current+'/'+enc(x.trackingId),x.trackingId),esc(x.invoice),money(x.expected),money(x.billed),money(x.recoverable),status(x.state),esc(x.urgency),esc(x.reasons)]),total,page));
+ root.querySelectorAll('a[href^="/shipments/"]').forEach(a=>a.addEventListener('click',()=>{
+ const dest=new URL(location.href);dest.searchParams.set('run',current);
+ sessionStorage.setItem('back:'+a.pathname,dest.pathname+dest.search)
+ }));
+ if($('#bulk'))$('#bulk').onclick=()=>{
+ $('#preview').innerHTML='<p class="notice">以下记录每票至少 15 美元。请核实凭证与申诉期限，确认仅在系统内登记。</p><form id="confirm">'+bulk.map((x,i)=>'<label><input style="display:inline;min-width:auto" type="checkbox" checked value="'+i+'"> '+esc(x.trackingId)+' · '+money(x.recoverable)+' 美元 · '+esc(x.urgency)+' · '+esc(x.reasons)+'</label>').join('')+'<button>确认批量登记</button></form>';
+ $('#confirm').onsubmit=async e=>{
+ e.preventDefault();const selected=[...e.target.querySelectorAll(':checked')].map(i=>bulk[i.value]);
+ if(!selected.length)return warn(Error('请至少选择一票'));
+ const button=e.target.querySelector('button');button.disabled=true;
+ try{const response=await api('/bulk/'+current+'?'+query,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-TOKEN':csrf},body:JSON.stringify(Object.fromEntries(selected.map(x=>[x.trackingId,x.revision])))});
+ await results(w);warn(Error(Object.entries(response).map(([k,v])=>k+' '+v).join('，')))}catch(err){button.disabled=false;warn(err)}
+ };
+ };
+}
+async function init(){
+ const source=['/rates','/warehouse','/bills'].includes(route);
+ const w=await api('/api/workspace');shell(w);
+ if(source){
+ const id=params.get('dataset')||w.datasets[0]?.id;
+ if(id){w.data=(await api('/api/workspace?dataset='+enc(id))).data;
+ $('#actions').innerHTML=select('dataset',w.datasets.map(d=>[d.id,d.name+' · '+when(d.created_at)]),id);
+ $('#actions select').onchange=e=>location.href='?dataset='+e.target.value}
+ root.innerHTML=box('数据版本明细',(w.manage?link('/upload','导入新版本','btn quiet'):'')+records(w));return}
+ if(route==='/recovery')return recovery(w);
+ if(route==='/tariffs')return tariffs(w);
+ if(route==='/organizations')return organizations(w);
+ if(route==='/upload')return upload(w);
+ if(route==='/tasks')return tasks(w);
+ if(route==='/carriers'){root.innerHTML=(w.manage?box('新增或更新承运商',post('/carriers',input('code','承运商编号')+input('name','名称'),'保存',false)):'')+box('承运商名录',table('编号|名称',w.carriers.map(c=>[esc(c.code),esc(c.name)])));return}
+ if(route==='/history'){root.innerHTML=box('争议处理记录',paged('运单号|状态|更新时间|函件',w.cases.map(c=>[link('/shipments/'+c.run_id+'/'+enc(c.tracking_id),c.tracking_id),status(c.status),when(c.updated_at),c.drafted?link('/cases/'+c.id+'/download','下载函件'):'待编辑'])));return}
+ if(route==='/admin'){
+ root.innerHTML=box('平台用户',table('用户名|角色|状态|操作',w.users.map(u=>[esc(u.username),labels[u.role],u.enabled?'正常':'停用',u.role==='ADMIN'?'—':post('/admin/user',hidden('username',u.username)+hidden('enabled',!u.enabled)+hidden('role',u.role),u.enabled?'停用':'启用')+(['VIEWER','REVIEWER'].includes(u.role)?post('/admin/user',hidden('username',u.username)+hidden('enabled',u.enabled)+hidden('role',u.role==='VIEWER'?'REVIEWER':'VIEWER'),u.role==='VIEWER'?'授权审核':'改为只读'):'')])))+
+ box('服务状态','模型调用'+(w.model?'已配置':'未配置')+'　'+link('http://127.0.0.1:16686','链路追踪')+'　'+link('http://127.0.0.1:9090','运行指标'))+
+ box('团队审计记录',paged('时间|操作人|事件|对象',w.events.map(e=>[when(e.created_at),esc(e.actor),esc(e.action),esc(e.resource_id)])));return}
+ await results(w)
+}
+init().catch(e=>{root.textContent='';warn(e)});
+async function organizations(w){
+ const data=await api('/api/organizations');
+ const roles={MANAGER:'企业管理员',LOGISTICS:'物流经办',REVIEWER:'财务审核',CASHIER:'核销人员',VIEWER:'只读成员'};
+ const choices=Object.entries(roles).slice(1);
+ const spaces=[{space:'',name:'默认空间',role:''},...data.spaces];
+ const current=data.current.startsWith('org:')?data.current:'';
+ root.innerHTML=box('当前空间 · '+esc(w.spaceName),table('工作空间|我的角色|操作',spaces.map(x=>[esc(x.name),roles[x.role]||'原账号角色',x.space===current?'使用中':post('/api/organizations/switch',hidden('space',x.space),'切换')]))+
+ '<p>切换后只显示所选空间的数据。企业管理员邀请物流、审核和核销人员分工处理，个人空间可单人完成。</p>')+
+ (data.members.length?box('邀请已注册用户',post('/api/organizations/invite',input('username','成员账号')+select('role',choices),'生成邀请码',false)+'<p id="invite" role="status"></p>')+
+ box('成员管理',table('账号|角色|操作',data.members.map(m=>[esc(m.username),roles[m.role],m.role==='MANAGER'?'—':post('/api/organizations/remove',hidden('username',m.username),'移除')]))):'')+
+ box('加入企业',post('/api/organizations/join',input('code','一次性邀请码'),'加入并切换',false))+
+ box('创建企业',post('/api/organizations/create',input('name','企业名称'),'创建并切换',false));
+ for(const form of root.querySelectorAll('form'))form.onsubmit=async e=>{
+  e.preventDefault();
+  if(form.action.endsWith('/remove')&&!confirm('移除后该成员将失去本企业的访问权限，确认移除？'))return;
+  const button=form.querySelector('button');button.disabled=true;
+  try{
+   const r=await api(form.action,{method:'POST',body:new FormData(form)});
+   if(r.code){$('#invite').textContent='请私下转交给受邀人，24 小时内有效。邀请码 '+r.code;return}
+   if(r.space)await api('/api/organizations/switch',{method:'POST',body:new URLSearchParams({_csrf:csrf,space:r.space})});
+   location.replace('/organizations')
+  }catch(err){warn(err)}finally{button.disabled=false}
+ }
+}
+async function tariffs(w){
+ const versions=await api('/api/tariffs');
+ const fields=[['divisor','体积除数',5000],['firstGrams','首重（克）',500],['firstCents','首重价格（分）',2800],['stepGrams','续重（克）',100],['stepCents','续重价格（分）',400],['remoteFeeCents','偏远费（分）',0],['peakBps','旺季费（基点，800 为 8%）',0]];
+ root.innerHTML=box('中美小包合同 · 人民币','<p>起止日均含当天，按交运日期匹配。续重向上取整，旺季费仅对基础运费计算，四舍五入到分。发布后保留原版本。</p>'+
+ table('承运商 / 合同|起止日期|体积除数|首重|续重|旺季费|偏远费|状态',versions.map(v=>{
+ const x=JSON.parse(v.terms);
+  return [esc(x.carrier)+' / '+esc(x.contract)+(v.source_filename?' · '+link('/api/tariffs/candidates/'+enc(v.candidate_id)+'/source','查看合同 PDF'):''),esc(x.from)+' 至 '+esc(x.through),x.divisor,x.firstGrams+' 克 / '+money(x.firstCents/100),x.stepGrams+' 克 / '+money(x.stepCents/100),x.peakBps/100+'%',money(x.remoteFeeCents/100),
+ (v.published_at?'已发布':w.publish?'<button data-release="'+esc(v.id)+'">确认发布</button>':'待发布')+
+ (v.evidence_required?'<br><button data-evidence="'+esc(v.id)+'">'+(v.published_at?'查看字段依据':v.evidence_reviewed?'查看复核记录':'复核字段证据')+'</button>':'')]
+ })))+(w.manage||w.publish?box('新增费率草稿','<form id="tariff" class="filters">'+input('carrier','承运商编号')+input('contract','合同编号')+input('from','起始日期','date')+input('through','截止日期','date')+fields.map(([k,n,v])=>input(k,n,'number',v)).join('')+'<button>保存草稿</button></form>'):'');
+ if($('#tariff')){
+ const panel=document.createElement('section');
+  panel.innerHTML='<h2>上传合同 PDF</h2><p>上传文本或扫描 PDF（最多 2 MiB、30 页）。本地受限进程逐页解析，扫描/混合页执行OCR。请对照页图核对费率；处理最多需10分钟，完成前请勿重复上传。</p><form id="contractPdf"><input type="file" name="file" accept="application/pdf,.pdf" required><button>上传并'+(w.model?'提取候选值':'关联草稿')+'</button></form><p id="sourceStatus" role="status"></p>'+(w.model?'<h3>或粘贴合同条款</h3><textarea id="termsText" maxlength="6000" rows="5" placeholder="粘贴合同中的中美线路计费条款"></textarea><button id="suggest">提取并填写草稿</button>':'<p>模型未配置，请上传原件后手工填写草稿。</p>')+'<div id="quotes"></div>';
+ $('#tariff').parentNode.before(panel);
+  const fillCandidate=async r=>{
+    const form=$('#tariff');form.dataset.candidate=r.id;
+    const rows=[];
+    for(const field of form.elements)if(field.name){
+      const entry=r.fields[field.name];if(entry)field.value=entry.value;
+      rows.push([esc(field.labels[0].textContent),esc(entry?.value||''),esc(entry?.quote||'请手工确认')]);
+    }
+    $('#quotes').innerHTML=r.fields&&Object.keys(r.fields).length?table('字段|候选值|原文',rows):'';
+    form.querySelector('button').disabled=r.processingStatus==='FAILED';
+    $('#sourceStatus').innerHTML=(r.sourceUrl?'已关联合同原件 · '+link(r.sourceUrl,'查看 PDF'):'已提取粘贴的条款')+(r.warning?' · '+esc(r.warning):'');
+    $('#candidatePages')?.remove();
+    if(r.pagesUrl){
+      const pages=await api(r.pagesUrl);
+      if(pages.length){
+        const view=document.createElement('div');view.id='candidatePages';
+        view.innerHTML='<h3>原件页图与本地识别文字</h3><p>点击文字定位，对照页图填写右侧费率，保存前逐项核对。</p>'+pages.map(p=>{
+          const anchors=JSON.parse(p.anchors),number=p.page_number;
+          return '<section class="document-page"><h4>第 '+number+' 页 · '+(p.method==='OCR'?'本地OCR，需人工核对':'PDF文本')+'</h4><div class="page-canvas"><img loading="lazy" alt="合同第 '+number+' 页" src="/api/tariffs/candidates/'+enc(r.id)+'/pages/'+number+'/image"><svg viewBox="0 0 '+Number(p.width)+' '+Number(p.height)+'" aria-hidden="true">'+anchors.map(a=>'<rect id="anchor-'+esc(a.id)+'" x="'+Number(a.x)+'" y="'+Number(a.y)+'" width="'+Number(a.width)+'" height="'+Number(a.height)+'"/>').join('')+'</svg></div><details><summary>查看文字与定位</summary><div class="page-anchors">'+anchors.map(a=>'<button type="button" data-anchor="'+esc(a.id)+'">'+esc(a.text)+'</button>').join(' ')+'</div></details></section>';
+        }).join('');
+        const parent=form.parentNode;parent.classList.add('contract-review');parent.prepend(view);
+        view.querySelectorAll('[data-anchor]').forEach(button=>button.onclick=()=>{
+          view.querySelectorAll('rect.active').forEach(rect=>rect.classList.remove('active'));
+          const target=view.querySelector('#anchor-'+CSS.escape(button.dataset.anchor));
+          target.classList.add('active');target.scrollIntoView({block:'center',behavior:'instant'});
+        });
+      }
+    }
+  };
+  $('#contractPdf').onsubmit=async e=>{
+    e.preventDefault();const button=e.target.querySelector('button');button.disabled=true;
+    try{const data=new FormData(e.target);data.set('_csrf',csrf);await fillCandidate(await api('/api/tariffs/extract-file',{method:'POST',body:data}));}
+    catch(err){warn(err)}finally{button.disabled=false}
+  };
+ if(w.model)$('#suggest').onclick=async()=>{
+ $('#suggest').disabled=true;
+ try{
+ const r=await api('/api/tariffs/extract',{method:'POST',body:new URLSearchParams({_csrf:csrf,text:$('#termsText').value})});
+  await fillCandidate(r);
+ }catch(e){warn(e)}finally{$('#suggest').disabled=false}
+ };
+ }
+ const send=async(path,data)=>{
+ try{await api('/api/tariffs'+path,{method:'POST',headers:{'X-CSRF-TOKEN':csrf,'Content-Type':'application/json'},body:JSON.stringify(data)});await tariffs(w);$('#message').hidden=true}catch(e){warn(e)}
+ };
+ if($('#tariff'))$('#tariff').onsubmit=e=>{
+ e.preventDefault();const data=Object.fromEntries(new FormData(e.target));
+ if(e.target.dataset.candidate)data.candidate_id=e.target.dataset.candidate;
+ for(const [k] of fields){const key=k.replace(/[A-Z]/g,l=>'_'+l.toLowerCase());data[key]=Number(data[k]);if(key!==k)delete data[k]}return send('',data)
+ };
+ for(const btn of root.querySelectorAll('[data-release]'))btn.onclick=()=>send('/'+btn.dataset.release+'/publish',{});
+ for(const btn of root.querySelectorAll('[data-evidence]'))btn.onclick=()=>contractEvidence(btn.dataset.evidence,w).catch(warn);
+}
+async function contractEvidence(id,w){
+ const data=await api('/api/tariffs/'+enc(id)+'/evidence'),terms=JSON.parse(data.terms),pages=data.pages;
+ $('#contractEvidence')?.remove();
+ const panel=document.createElement('section');panel.id='contractEvidence';
+ const labels={carrier:'承运商',contract:'合同号',from:'起始日期',through:'截止日期',divisor:'体积除数',firstGrams:'首重（克）',stepGrams:'续重（克）',firstCents:'首重价格（分）',stepCents:'续重价格（分）',remoteFeeCents:'偏远费（分）',peakBps:'旺季费（基点）'};
+ const prior=data.reviews.length?JSON.parse(data.reviews.at(-1).items):[];
+ const selections=new Map(data.fields.map(field=>[field,prior.find(x=>x.field===field)||{field,mode:'SOURCE',page:pages[0]?.page_number,anchors:[],reason:''}]));
+ // Stored records contain resolved anchor objects; requests only accept server-owned IDs.
+ for(const value of selections.values())value.anchors=value.anchors.map(a=>typeof a==='string'?a:a.id);
+ const readonly=!!data.published_at,canReview=w.reviewContract&&!readonly;
+ panel.innerHTML='<h2>逐项核对字段证据</h2><p>先选择右侧字段，再点击左侧文字添加引用。原文支持须有明确单位且数值一致；原文缺失、OCR错误或人工更正请改选人工补录，填写依据。所有字段仍需人工对照原件确认。</p>'+
+ '<div class="evidence-layout"><div class="evidence-pages">'+pages.map(p=>'<section class="document-page"><h3>第 '+p.page_number+' 页</h3><div class="page-canvas"><img alt="字段复核原件第 '+p.page_number+' 页" src="/api/tariffs/candidates/'+enc(data.candidate_id)+'/pages/'+p.page_number+'/image"><svg viewBox="0 0 '+Number(p.width)+' '+Number(p.height)+'" aria-hidden="true">'+JSON.parse(p.anchors).map(a=>'<rect data-box="'+esc(a.id)+'" x="'+Number(a.x)+'" y="'+Number(a.y)+'" width="'+Number(a.width)+'" height="'+Number(a.height)+'"/>').join('')+'</svg></div><div class="page-anchors">'+JSON.parse(p.anchors).map(a=>'<button type="button" data-page="'+p.page_number+'" data-reference="'+esc(a.id)+'">'+esc(a.text)+'</button>').join(' ')+'</div></section>').join('')+'</div>'+
+ '<form id="evidenceForm"><p id="activeEvidence" role="status"></p>'+data.fields.map(field=>'<fieldset data-evidence-field="'+field+'"><legend>'+esc(labels[field])+'：'+esc(terms[field])+'</legend><button type="button" data-choose="'+field+'">为此字段选择文字</button><label>依据类型<select data-mode><option value="SOURCE">原文支持</option><option value="MANUAL">人工补录或更正</option></select></label><label>原件页码<select data-page-select>'+pages.map(p=>'<option value="'+p.page_number+'">第 '+p.page_number+' 页</option>').join('')+'</select></label><p data-excerpt></p><button type="button" data-clear>清除所选引用</button><label>人工补录依据<textarea data-reason rows="2" maxlength="500" placeholder="原文缺失、OCR更正或补录的具体依据（8至500字）"></textarea></label></fieldset>').join('')+
+ '<label><input type="checkbox" name="confirmed" required>我已对照原件逐项核对，人工补录依据真实完整</label><button type="submit">保存字段复核</button></form></div><div id="evidenceHistory"></div>';
+ root.append(panel);const form=panel.querySelector('form');let active=data.fields[0];
+ const draw=()=>{
+  panel.querySelector('#activeEvidence').textContent='当前定位字段：'+labels[active];
+  for(const field of data.fields){
+   const box=form.querySelector('[data-evidence-field="'+field+'"]'),entry=selections.get(field);
+   box.classList.toggle('selected-field',field===active);
+   box.querySelector('[data-mode]').value=entry.mode;box.querySelector('[data-page-select]').value=entry.page;
+   box.querySelector('[data-reason]').value=entry.reason;
+   const page=pages.find(p=>p.page_number===entry.page),anchors=page?JSON.parse(page.anchors):[];
+   box.querySelector('[data-excerpt]').textContent=entry.anchors.map(a=>anchors.find(x=>x.id===a)?.text||'').join(' ')||'尚未选择文字';
+  }
+  const selected=selections.get(active);panel.querySelectorAll('[data-box]').forEach(r=>r.classList.toggle('active',selected.anchors.includes(r.dataset.box)));
+ };
+ for(const field of data.fields){
+  const box=form.querySelector('[data-evidence-field="'+field+'"]'),entry=selections.get(field);
+  box.querySelector('[data-choose]').onclick=()=>{active=field;draw()};
+  box.querySelector('[data-mode]').onchange=e=>{entry.mode=e.target.value;draw()};
+  box.querySelector('[data-page-select]').onchange=e=>{entry.page=Number(e.target.value);entry.anchors=[];draw()};
+  box.querySelector('[data-reason]').oninput=e=>{entry.reason=e.target.value};
+  box.querySelector('[data-clear]').onclick=()=>{entry.anchors=[];draw()};
+ }
+ panel.querySelectorAll('[data-reference]').forEach(btn=>btn.onclick=()=>{
+  const entry=selections.get(active),page=Number(btn.dataset.page);if(entry.page!==page){entry.page=page;entry.anchors=[];}
+  if(!entry.anchors.includes(btn.dataset.reference))entry.anchors.push(btn.dataset.reference);draw();
+  panel.querySelector('[data-box="'+CSS.escape(btn.dataset.reference)+'"]')?.scrollIntoView({block:'center',behavior:'instant'});
+ });
+ form.onsubmit=async e=>{
+  e.preventDefault();const button=form.querySelector('[type=submit]');button.disabled=true;
+  try{
+   await api('/api/tariffs/'+enc(id)+'/evidence',{method:'POST',headers:{'X-CSRF-TOKEN':csrf,'Content-Type':'application/json'},body:JSON.stringify({terms_hash:data.termsHash,items:[...selections.values()],confirmed:form.elements.confirmed.checked})});
+   await tariffs(w);$('#message').hidden=true;
+  }catch(error){warn(error)}finally{button.disabled=false}
+ };
+ panel.querySelector('#evidenceHistory').innerHTML='<h3>已保存复核记录</h3>'+(data.reviews.length?data.reviews.map(r=>'<details><summary>'+esc(r.reviewer)+' · '+esc(r.created_at)+'</summary>'+table('字段|确认值|依据类型|页码|原文|补录依据',JSON.parse(r.items).map(x=>[esc(labels[x.field]),esc(x.value),x.mode==='SOURCE'?'原文支持':'人工补录',x.page,esc(x.quote),esc(x.reason)]))+'</details>').join(''):'<p>尚无复核记录。</p>');
+ draw();if(!canReview)form.querySelectorAll('input,select,textarea,button').forEach(e=>e.disabled=true);
+ panel.scrollIntoView({block:'start'});
+}
+async function recovery(w){
+ const data=await api('/api/recovery');
+ const labels='币种|申诉|待回执|已认可|已驳回|净到账|待核销';
+ const summary=table(labels,data.totals.map(r=>[esc(r.currency),...[r.requested,r.pending,r.accepted,r.rejected,r.paid,r.remaining].map(money)]));
+ const form=(r,operation,title,entry)=>'<form class="filters" data-case="'+esc(r.id)+'" data-op="'+operation+'">'+hidden('currency',r.currency)+
+ (entry?hidden('reverse',entry.id)+hidden('amount',entry.amount):'<label>'+title+'金额（'+esc(r.currency)+'）<input name="amount" type="number" step="0.01" min="'+(operation==='payment'?'0.01':'0')+'" max="'+(operation==='payment'?r.remaining:r.requested)+'" required></label>')+
+ input('reference',entry?'冲正流水号':operation==='payment'?'到账流水号':'回执编号')+input('note',entry?'冲正原因':'凭证说明')+'<button>'+title+'</button></form>';
+ root.innerHTML=box('按币种汇总',summary+'<p>依据外部凭证人工登记。最终回执未认可部分计作驳回，每笔到账流水只能关联一个案件。合成数据仅用于演练。</p>')+
+ box('已登记案件',data.cases.map(r=>{
+ const entries=data.entries.filter(e=>e.case_id===r.id);
+ const state=r.accepted==null?'待回执':r.accepted===0?'已驳回':r.remaining>0?'待核销':'已结清';
+ return '<details class="settlement"><summary>'+esc(r.tracking_id)+' · '+state+' · 申诉 '+money(r.requested)+' '+esc(r.currency)+' · 待核销 '+(r.remaining==null?'待确认':money(r.remaining))+'</summary>'+
+ link('/shipments/'+r.run_id+'/'+enc(r.tracking_id),'查看申诉依据')+
+ (r.accepted==null?(w.approve?form(r,'decision','登记最终认可'):'等待财务确认'):'<p>回执 '+esc(r.reference)+' · '+esc(r.reason)+' · 认可 '+money(r.accepted)+' · 驳回 '+money(r.rejected)+' · 净到账 '+money(r.paid)+'</p>')+
+ (r.remaining>0&&w.cashier?form(r,'payment','登记到账')+
+ '<details><summary>导入本案退款明细</summary><p>UTF-8 CSV 表头为 币种,流水号,金额元,凭证说明。最多 200 条，整批校验通过后入账。重复流水不会增加余额。</p>'+link('/api/recovery/template','下载退款模板')+'<form data-case="'+esc(r.id)+'" data-op="payments/import">'+input('file','退款明细 CSV','file')+'<button>校验并导入</button></form></details>':'')+
+ (entries.length?table('流水|金额|登记人|凭证|操作',entries.map(e=>[esc(e.reference),money(e.amount),esc(e.actor),esc(e.note),e.reversed?'已冲正':e.amount<0?'冲正记录':w.cashier?'<details><summary>冲正</summary>'+form(r,'payment','确认冲正',e)+'</details>':'—'])):'')+'</details>'
+ }).join('')||'<p>还没有登记提交的案件，请先完成争议复核。</p>');
+ root.querySelectorAll('form[data-case]').forEach(f=>f.onsubmit=async e=>{
+ e.preventDefault();const button=f.querySelector('button');button.disabled=true;
+ try{
+ const response=await api('/api/recovery/'+f.dataset.case+'/'+f.dataset.op,{method:'POST',headers:{'X-CSRF-TOKEN':csrf},body:new FormData(f)});
+ const details=f.closest('.settlement'),index=[...root.querySelectorAll('.settlement')].indexOf(details);
+ await recovery(w);const updated=root.querySelectorAll('.settlement')[index];if(updated)updated.open=true;
+ $('#message').hidden=false;$('#message').textContent=response.accepted!=null?'导入成功，新增 '+response.accepted+' 条，重复 '+response.duplicates+' 条':response.duplicate?'已登记过此凭证，余额未重复计算':'已登记，请核对余额'
+ }catch(err){warn(err)}finally{button.disabled=false}
+ });
+}

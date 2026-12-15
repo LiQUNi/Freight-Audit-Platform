@@ -1,0 +1,57 @@
+{
+  "files": [
+    {
+      "path": "tools/ocr/leptonica-1.87.0.dll",
+      "bytes": 5450752,
+      "sha256": "0016D1F720962F703F036B5C216F02675E5163D2C055278AD6ADBCFB0CA653EB"
+    },
+    {
+      "path": "tools/ocr/tesseract.exe",
+      "bytes": 67584,
+      "sha256": "42E96818B5CED7365EE22735867D6EA81169C2A45A2C96E29937C97084E01768"
+    },
+    {
+      "path": "tools/ocr/tesseract55.dll",
+      "bytes": 2978304,
+      "sha256": "3B9321C4E95A8D4D5747C525F18C499CF73B8B19E7C285B8A6E97FC132F1CCBD"
+    },
+    {
+      "path": "tools/ocr/licenses/leptonica.txt",
+      "bytes": 1521,
+      "sha256": "87829ABB5BBB00B55A107365DA89E9A33F86C4250169E5A1E5588505BE7D5806"
+    },
+    {
+      "path": "tools/ocr/licenses/tesseract.txt",
+      "bytes": 11358,
+      "sha256": "CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30"
+    },
+    {
+      "path": "tools/tessdata/chi_sim.traineddata",
+      "bytes": 2469067,
+      "sha256": "486251AA9FD3E972B6B99AE100A0DF3EBA0FC54B5F8AB5ACB696252FB773026A"
+    },
+    {
+      "path": "tools/tessdata/eng.traineddata",
+      "bytes": 4113088,
+      "sha256": "7D4322BD2A7749724879683FC3912CB542F19906C83BCC1A52132556427170B2"
+    }
+  ],
+  "windows": {
+    "leptonicaVersion": "1.87.0",
+    "archiveSha256": "A4818A9A865D5ADB93D3CA00DC66409CB48045F41169947C2B89A5C666D158E3",
+    "engineVersion": "5.5.5-17-gfe4a1",
+    "url": "https://api.nuget.org/v3-flatcontainer/tesseractocr/5.5.8/tesseractocr.5.5.8.nupkg",
+    "packageVersion": "5.5.8",
+    "package": "TesseractOCR"
+  },
+  "tessdata": {
+    "repository": "https://github.com/tesseract-ocr/tessdata_fast",
+    "languages": [
+      "chi_sim",
+      "eng"
+    ],
+    "revision": "923915d4ced2a7235221788285785a29c4a42d4a"
+  },
+  "schema": 1,
+  "quality": "setup smoke only; not holdout evaluation"
+}
