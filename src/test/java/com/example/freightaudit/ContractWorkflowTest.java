@@ -29,7 +29,7 @@ class ContractWorkflowTest {
                 var admin=new JdbcTemplate(owner);String password=UUID.randomUUID().toString();
                 admin.execute("create role workflow_runtime login password '"+password+"' nosuperuser nobypassrls");
                 admin.execute("grant usage on schema public to workflow_runtime");
-                admin.execute("grant select,insert,update,delete on tariff_version,tariff_candidate,tariff_candidate_page,tariff_field_review,source_document,audit_event to workflow_runtime");
+                admin.execute("grant select,insert,update,delete on tariff_version,tariff_candidate,tariff_candidate_page,tariff_field_review,source_document,audit_event,tariff_rate_attachment,tariff_rate_row,tariff_rate_mapping to workflow_runtime");
                 admin.execute("grant usage,select on all sequences in schema public to workflow_runtime");
                 admin.execute("grant execute on all functions in schema public to workflow_runtime");
                 for(String user:List.of("boss","buyer","checker","keeper"))

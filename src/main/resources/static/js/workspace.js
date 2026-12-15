@@ -637,6 +637,7 @@ async function tariffs(w){
  if(w.publish&&v.status==='IN_REVIEW'&&v.reviewed_at)ops.push('<button data-release="'+esc(v.id)+'">发布</button>');
  if(w.publish&&v.status==='PUBLISHED')ops.push('<button data-withdraw="'+esc(v.id)+'">撤回</button>');
  if(v.evidence_required)ops.push('<button data-evidence="'+esc(v.id)+'">'+(v.published_at?'查看字段依据':v.evidence_reviewed?'查看复核记录':'复核字段证据')+'</button>');
+ if((w.manage||w.reviewContract)&&['DRAFT','RETURNED','IN_REVIEW','PUBLISHED','WITHDRAWN'].includes(v.status))ops.push('<button data-rates="'+esc(v.id)+'">费率附件</button>');
  if(v.previous_terms)ops.push('<button data-diff="'+esc(v.id)+'">查看差异</button>');
  const remote=(x.remoteAuthorized===undefined?x.remoteFeeCents>0:x.remoteAuthorized);
  return [esc(x.carrier)+' / '+esc(x.contract)+(v.source_filename?' · '+link('/api/tariffs/candidates/'+enc(v.candidate_id)+'/source','查看合同原件'):''),esc(x.route||'CN-US')+' / '+esc(x.service||'STANDARD_PARCEL'),
@@ -645,7 +646,7 @@ async function tariffs(w){
   remote?money((x.remoteFeeCents||0)/100):'不授权',
   x.peakBps?(x.peakBps/100+'% · '+(x.peakBase==='WEIGHT_PLUS_AUTHORIZED_REMOTE'?'含偏远':'仅基础')+' · '+(x.peakBillingMode==='SEPARATE_LINE'?'单列':'并入')):'0%',
   '第 '+(v.revision_no||1)+' 版',contractStatusLabel(v.status)+(v.reviewed_at?'<br><small>已复核</small>':'')+(v.return_reason?'<br><small>退回：'+esc(v.return_reason)+'</small>':''),'<div style="display:flex;flex-wrap:wrap;gap:4px;min-width:270px">'+(ops.join('')||'—')+'</div>']
- })),'1200px')+(canDraft?box(contractSource?'更正合同草稿（新修订）':'新增合同草稿',contractForm(contractDraft,contractSource)):'')+'<div id="contractDiff"></div>';
+ })),'1200px')+(canDraft?box(contractSource?'更正合同草稿（新修订）':'新增合同草稿',contractForm(contractDraft,contractSource)):'')+'<div id="rateAttachments"></div><div id="contractDiff"></div>';
  if($('#tariff')){
  const panel=document.createElement('section');
   panel.innerHTML='<h2>上传合同原件</h2><p>支持文本或扫描 PDF（最多 30 页）、DOCX（正文、表格、嵌图）以及 1 至 10 张按顺序的 PNG/JPEG 图片（单张 ≤10 MiB、整组 ≤50 MiB），PDF/DOCX 单文件不超过 20 MiB。上传后进入持久任务队列，由本地受限进程逐项解析；可关闭页面稍后回到本页查看。处理完成的原件用于填写费率并逐项复核。</p><form id="contractPdf"><input type="file" name="file" accept="application/pdf,.pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.png,.jpg,.jpeg,image/png,image/jpeg" multiple required><button>上传并处理</button></form><p id="sourceStatus" role="status"></p><p id="uploadProgress" role="status" hidden></p><div id="uploadTasks"></div>'+(w.model?'<h3>或粘贴合同条款</h3><textarea id="termsText" maxlength="6000" rows="5" placeholder="粘贴合同中的中美线路计费条款"></textarea><button id="suggest">提取并填写草稿</button>':'<p>模型未配置，请上传原件后手工填写草稿。</p>')+'<div id="quotes"></div>';
@@ -780,6 +781,7 @@ async function tariffs(w){
  for(const btn of root.querySelectorAll('[data-revise]'))btn.onclick=()=>{const v=versions.find(x=>x.id===btn.dataset.revise);contractDraft=JSON.parse(v.terms);contractSource=v.id;tariffs(w).then(()=>$('#tariff')?.scrollIntoView({block:'start'}))};
  for(const btn of root.querySelectorAll('[data-diff]'))btn.onclick=()=>showContractDiff(versions.find(x=>x.id===btn.dataset.diff));
  for(const btn of root.querySelectorAll('[data-evidence]'))btn.onclick=()=>contractEvidence(btn.dataset.evidence,w).catch(warn);
+ for(const btn of root.querySelectorAll('[data-rates]'))btn.onclick=()=>rateAttachments(btn.dataset.rates,w,versions).catch(warn);
 }
 async function contractEvidence(id,w){
  const data=await api('/api/tariffs/'+enc(id)+'/evidence'),terms=JSON.parse(data.terms);
@@ -842,6 +844,121 @@ async function contractEvidence(id,w){
  panel.querySelector('#evidenceHistory').innerHTML='<h3>已保存复核记录</h3>'+(data.reviews.length?data.reviews.map(r=>'<details><summary>'+esc(r.reviewer)+' · '+esc(r.created_at)+'</summary>'+table('字段|确认值|依据类型|位置|原文|补录依据',JSON.parse(r.items).map(x=>[esc(labels[x.field]),esc(x.value),x.mode==='SOURCE'?'原文支持':'人工补录',x.block??x.page,esc(x.quote),esc(x.reason)]))+'</details>').join(''):'<p>尚无复核记录。</p>');
  draw();if(!canReview)form.querySelectorAll('input,select,textarea,button').forEach(e=>e.disabled=true);
  panel.scrollIntoView({block:'start'});
+}
+const rateFieldLabels={divisor:'体积除数',firstGrams:'首重克数',firstCents:'首重价格（分）',stepGrams:'续重克数',stepCents:'续重价格（分）',remoteFeeCents:'偏远费（分）',peakBps:'旺季费率（基点）'};
+function rateValueText(field,value){
+ const n=Number(value);
+ if(value==null||value===''||!Number.isFinite(n))return '—';
+ if(['firstCents','stepCents','remoteFeeCents'].includes(field))return money(n/100)+' 元';
+ if(['firstGrams','stepGrams'].includes(field))return n+' 克';
+ if(field==='peakBps')return (n/100)+'%';
+ return String(n);
+}
+async function rateAttachments(version,w,versions){
+ const v=versions.find(x=>x.id===version);if(!v)return;
+ const terms=JSON.parse(v.terms);
+ const editable=w.manage&&['DRAFT','RETURNED','IN_REVIEW'].includes(v.status);
+ $('#rateAttachments')?.remove();
+ const panel=document.createElement('section');panel.id='rateAttachments';
+ panel.innerHTML='<h2>费率附件 · 第 '+(v.revision_no||1)+' 版</h2>'+
+  '<p>把承运商费率 Excel 附在本合同版本上：逐表预览，点选单元格映射7项费率。附件费率与合同参数不一致或缺少确认时，复核和发布都会被阻止。仅接受 .xlsx（≤20 MiB）；含宏、外链、嵌入对象或公式单元格的工作簿会被拒绝。</p>'+
+  (editable?'<form id="rateUpload" class="actions"><input type="file" name="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required><button>上传并解析</button></form>':'')+
+  '<p id="rateStatus" role="status"></p><div id="rateList"></div><div id="rateGrid"></div><div id="rateMapBar"></div><div id="rateMappings"></div>';
+ root.append(panel);
+ const statusEl=panel.querySelector('#rateStatus'),listEl=panel.querySelector('#rateList'),gridEl=panel.querySelector('#rateGrid'),mapEl=panel.querySelector('#rateMappings'),barEl=panel.querySelector('#rateMapBar');
+ let attachment=null,sheet=1,offset=0,selected=null;
+ const setStatus=text=>{statusEl.textContent=text};
+ // The mapping toolbar stays outside the re-rendered grid so a chosen field is
+ // never lost while the shelf rows are being refreshed.
+ if(editable)barEl.innerHTML='<div class="filters"><label>映射为'+select('rateField',Object.entries(rateFieldLabels))+'</label><button type="button" id="rateMap">确认所选单元格</button></div>';
+ const mapButton=barEl.querySelector('#rateMap');
+ if(mapButton)mapButton.onclick=async()=>{
+  if(!selected){setStatus('请先点击一个单元格');return}
+  const field=barEl.querySelector('[name=rateField]').value;
+  mapButton.disabled=true;
+  try{
+   const r=await api('/api/tariffs/attachments/'+enc(attachment.id)+'/mapping',{method:'POST',headers:{'X-CSRF-TOKEN':csrf,'Content-Type':'application/json'},
+    body:JSON.stringify({field,sheet,row:selected.row,col:selected.col})});
+   setStatus('已确认 '+rateFieldLabels[field]+' = '+rateValueText(field,r.value)+'（原单元格：'+r.raw+'）'+(r.conflict?'；与合同参数不一致，请核对':''));
+   await load();
+  }catch(e){warn(e)}finally{mapButton.disabled=false}
+ };
+ const drawMappings=()=>{
+  if(!attachment){mapEl.innerHTML='';return}
+  const maps=attachment.mappings||[];
+  const remoteAuthorized=terms.remoteAuthorized===undefined?Number(terms.remoteFeeCents)>0:terms.remoteAuthorized===true;
+  const required=Object.keys(rateFieldLabels).filter(f=>f!=='remoteFeeCents'||remoteAuthorized);
+  const missing=required.filter(f=>!maps.some(m=>m.field===f));
+  const consistent=m=>Number(m.value_text)===Number(terms[m.field]??0);
+  mapEl.innerHTML='<h3>已确认费率 · '+esc(attachment.filename)+'</h3>'+
+   (maps.length?table('字段|附件值|原单元格|合同参数|状态|操作',maps.map(m=>[
+    esc(rateFieldLabels[m.field]||m.field),esc(rateValueText(m.field,m.value_text)),
+    '第 '+esc(m.sheet_index)+' 表 第 '+esc(m.row_no)+' 行第 '+esc(m.col_no)+' 列',
+    esc(rateValueText(m.field,terms[m.field]??0)),consistent(m)?'一致':'<span class="status warn">冲突</span>',
+    editable?'<button type="button" data-rate-clear="'+esc(m.field)+'">清除</button>':'—'])):'<p>尚未确认任何费率单元格。</p>')+
+   (missing.length?'<p class="notice">尚未确认：'+missing.map(f=>esc(rateFieldLabels[f])).join('、')+'；全部确认且与合同一致后才能复核和发布。</p>':'')+
+   (attachment.usable?'':'<p class="notice">'+esc(attachment.warning||'附件未解析成功')+'</p>');
+  for(const btn of mapEl.querySelectorAll('[data-rate-clear]'))btn.onclick=async()=>{
+   btn.disabled=true;
+   try{
+    const res=await fetch('/api/tariffs/attachments/'+enc(attachment.id)+'/mapping/'+enc(btn.dataset.rateClear),{method:'DELETE',headers:{'X-CSRF-TOKEN':csrf}});
+    if(!res.ok)throw Error((await res.json().catch(()=>({}))).detail||'无法清除该映射');
+    await load();
+   }catch(e){warn(e)}finally{btn.disabled=false}
+  };
+ };
+ const loadRows=async()=>{
+  if(!attachment){gridEl.innerHTML='';return}
+  const data=await api('/api/tariffs/attachments/'+enc(attachment.id)+'/rows?sheet='+sheet+'&offset='+offset+'&limit=50');
+  const rows=data.rows||[];
+  const width=Math.max(4,...rows.map(r=>{const cells=JSON.parse(r.cells||'[]');return cells.length?Math.max(...cells.map(c=>Number(c[0]))):0}));
+  gridEl.innerHTML='<h3>工作表预览</h3><p>'+((data.sheets||[]).map(s=>'<button type="button" data-rate-sheet="'+esc(s.index)+'" class="'+(Number(s.index)===Number(sheet)?'':'quiet')+'">'+esc(s.name)+'（'+esc(s.rows)+' 行）</button>').join(' '))+'</p>'+
+   '<p>第 '+esc(sheet)+' 表共 '+esc(data.total)+' 行'+(editable?'；点击单元格，再选择费率字段确认。':'')+'</p>'+
+   table('行|'+Array.from({length:width},(_,i)=>'列'+(i+1)).join('|'),rows.map(r=>{
+    const cells=JSON.parse(r.cells||'[]'),byColumn=new Map(cells.map(c=>[Number(c[0]),String(c[1])]));
+    return [String(r.row_no),...Array.from({length:width},(_,i)=>{
+     const column=i+1,text=byColumn.get(column);
+     return text==null?'':editable?'<button type="button" class="rate-cell" data-rate-row="'+esc(r.row_no)+'" data-rate-col="'+column+'">'+esc(text)+'</button>':esc(text);
+    })];
+   }))+
+   '<div class="actions pager">'+(offset>0?'<button type="button" id="ratePrev">上一页</button>':'')+(offset+50<Number(data.total)?'<button type="button" id="rateNext">下一页</button>':'')+'</div>';
+  for(const btn of gridEl.querySelectorAll('[data-rate-sheet]'))btn.onclick=()=>{sheet=Number(btn.dataset.rateSheet);offset=0;selected=null;loadRows()};
+  if($('#ratePrev'))$('#ratePrev').onclick=()=>{offset=Math.max(0,offset-50);selected=null;loadRows()};
+  if($('#rateNext'))$('#rateNext').onclick=()=>{offset+=50;selected=null;loadRows()};
+  for(const cell of gridEl.querySelectorAll('[data-rate-row]'))cell.onclick=()=>{
+   gridEl.querySelectorAll('.rate-cell.active').forEach(x=>x.classList.remove('active'));
+   cell.classList.add('active');
+   selected={row:Number(cell.dataset.rateRow),col:Number(cell.dataset.rateCol)};
+   setStatus('已选择 第 '+selected.row+' 行第 '+selected.col+' 列：'+cell.textContent+'；请选择费率字段后确认。');
+  };
+ };
+ const load=async()=>{
+  const list=await api('/api/tariffs/'+enc(version)+'/attachments');
+  const keep=attachment?list.find(a=>a.id===attachment.id):null;
+  attachment=keep||list[0]||null;
+  listEl.innerHTML=list.length?table('文件|大小|工作表|有效行|状态|操作',list.map(a=>[
+   esc(a.filename),Math.max(1,Math.round(Number(a.byte_size||0)/1024))+' KiB',
+   (a.sheets||[]).map(s=>esc(s.name)+'（'+esc(s.rows)+' 行）').join('、')||'—',
+   esc(a.row_count),a.usable?'已解析':esc(a.warning||a.diagnostic||'未完成'),
+   '<button type="button" data-rate-open="'+esc(a.id)+'">查看行列</button>'])):'<p>尚未上传费率附件。</p>';
+  for(const btn of listEl.querySelectorAll('[data-rate-open]'))btn.onclick=()=>{
+   attachment=list.find(a=>a.id===btn.dataset.rateOpen)||null;sheet=1;offset=0;selected=null;drawMappings();loadRows().catch(warn);
+  };
+  drawMappings();
+  await loadRows();
+ };
+ const form=panel.querySelector('#rateUpload');
+ if(form)form.onsubmit=async e=>{
+  e.preventDefault();const button=form.querySelector('button');button.disabled=true;setStatus('正在解析费率附件…');
+  try{
+   const data=new FormData(form);data.set('_csrf',csrf);
+   const r=await api('/api/tariffs/'+enc(version)+'/attachments',{method:'POST',body:data});
+   setStatus(r.usable?'已解析 '+r.row_count+' 行，请选择单元格映射费率。':'附件未通过检查：'+esc(r.warning||''));
+   attachment=r;await load();
+  }catch(err){warn(err);setStatus('')}finally{button.disabled=false}
+ };
+ panel.scrollIntoView({block:'start'});
+ await load();
 }
 async function recovery(w){
  const data=await api('/api/recovery');

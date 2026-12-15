@@ -47,7 +47,7 @@ class DocumentTaskTest {
         String role=prefix+"_runtime",password=UUID.randomUUID().toString();
         admin.execute("create role "+role+" login password '"+password+"' nosuperuser nobypassrls");
         admin.execute("grant usage on schema public to "+role);
-        admin.execute("grant select,insert,update,delete on tariff_version,tariff_candidate,tariff_candidate_page,tariff_candidate_block,tariff_field_review,source_document,audit_event,document_task,extraction,document_task_image,bill_candidate,bill_candidate_line,dataset,audit_run,parcel_input_revision,parcel_shipment,parcel_shipment_revision,carrier_statement,charge_line,charge_revision,input_charge,charge_adjustment,expected_charge,charge_assessment,charge_finding,charge_duplicate_review to "+role);
+        admin.execute("grant select,insert,update,delete on tariff_version,tariff_candidate,tariff_candidate_page,tariff_candidate_block,tariff_field_review,source_document,audit_event,document_task,extraction,document_task_image,bill_candidate,bill_candidate_line,tariff_rate_attachment,tariff_rate_row,tariff_rate_mapping,dataset,audit_run,parcel_input_revision,parcel_shipment,parcel_shipment_revision,carrier_statement,charge_line,charge_revision,input_charge,charge_adjustment,expected_charge,charge_assessment,charge_finding,charge_duplicate_review to "+role);
         admin.execute("grant usage,select on all sequences in schema public to "+role);
         admin.execute("grant execute on all functions in schema public to "+role);
         for(String user:users)admin.update("insert into app_user(username,password_hash,role,space) values(?, 'unused','OWNER',?)",user,"user:"+user);

@@ -101,8 +101,9 @@ public class ContractRepository {
             requireRole(tenant,"当前角色不能复核合同","OWNER","REVIEWER","ADMIN");
             var row=lock(tenant,id);
             if(!IN_REVIEW.equals(row.get("status")))throw new IllegalArgumentException("只有待审核的合同可以复核");
-            ContractTerms.require(parse(row.get("terms").toString()));
+            var terms=ContractTerms.require(parse(row.get("terms").toString()));
             requireEvidence(tenant,id,row);
+            TariffRateAttachmentRepository.requireConsistent(jdbc,tenant,id,terms);
             int changed=jdbc.update("update tariff_version set reviewed_by=?,reviewed_at=now() where space=? and id=? and status='IN_REVIEW' and reviewed_at is null",
                 tenant.actor(),tenant.tenant(),id);
             if(changed!=1)throw new ConcurrentModificationException("合同已复核或状态已变化，请刷新后重试");
@@ -134,8 +135,9 @@ public class ContractRepository {
             if(rows.isEmpty())throw new IllegalArgumentException("发布失败，请核实生效区间及当前版本状态");
             var row=rows.getFirst();
             if(!IN_REVIEW.equals(row.get("status")))throw new IllegalArgumentException("只有待审核的合同可以发布，请先送审");
-            ContractTerms.require(parse(row.get("terms").toString()));
+            var terms=ContractTerms.require(parse(row.get("terms").toString()));
             requireEvidence(tenant,id,row);
+            TariffRateAttachmentRepository.requireConsistent(jdbc,tenant,id,terms);
             if(row.get("reviewed_at")==null)throw new IllegalArgumentException("请先完成当前修订的复核");
             int changed=jdbc.update("""
                 update tariff_version v set status='PUBLISHED',published_at=now(),published_by=?

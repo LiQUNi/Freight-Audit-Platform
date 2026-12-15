@@ -41,6 +41,8 @@ td{vertical-align:middle;white-space:nowrap}th,td{padding:12px}th{font-size:13px
 .page-canvas rect{fill:transparent;stroke:transparent}.page-canvas rect.active{fill:#f4c54255;stroke:#b77900;stroke-width:3}
 .page-anchors{line-height:1.8;overflow-wrap:anywhere}.page-anchors button{display:inline;padding:.2rem .4rem;margin:.1rem;background:#eef2f6;color:#26384b;white-space:normal;overflow-wrap:anywhere}
 @media(max-width:760px){.contract-review{grid-template-columns:minmax(0,1fr)}.contract-review>form{position:static;grid-column:1;grid-row:3}#candidatePages{max-height:50vh}}
+.rate-cell{padding:.15rem .35rem;margin:0;background:#f2f7f7;border:1px solid #d7e5e3;color:#1d3c3a;font-size:13px;white-space:nowrap}
+.rate-cell.active{background:#10695f;border-color:#10695f;color:white}
 .evidence-layout{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:1rem;align-items:start}
 .evidence-pages{max-height:80vh;overflow:auto;position:sticky;top:1rem;min-width:0}
 #evidenceForm{min-width:0}#evidenceForm fieldset{min-width:0;margin:0 0 1rem;padding:1rem;border:1px solid #cbd5df;border-radius:8px}

@@ -24,7 +24,7 @@ class ContractRepositoryTest {
                 String password=UUID.randomUUID().toString();
                 admin.execute("create role contract_runtime login password '"+password+"' nosuperuser nobypassrls");
                 admin.execute("grant usage on schema public to contract_runtime");
-                admin.execute("grant select,insert,update on tariff_version,tariff_candidate,source_document,audit_event to contract_runtime");
+                admin.execute("grant select,insert,update on tariff_version,tariff_candidate,source_document,audit_event,tariff_rate_attachment,tariff_rate_row,tariff_rate_mapping to contract_runtime");
                 admin.execute("grant select on tariff_field_review to contract_runtime");
                 admin.execute("grant usage,select on all sequences in schema public to contract_runtime");
                 admin.execute("grant execute on all functions in schema public to contract_runtime");

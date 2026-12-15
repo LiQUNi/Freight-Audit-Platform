@@ -29,6 +29,43 @@ public class DocumentParser {
         public String text(){return String.join("\n",blocks.stream().map(ParsedBlock::text).toList());}
         @Override public synchronized void close(){if(closed)return;closed=true;try{clean(directory);}finally{slot.release();}}
     }
+    public record ParsedSheet(int index,String name,int rows){}
+    public record ParsedCell(int column,String text,String type){}
+    @FunctionalInterface public interface RowConsumer {void accept(int sheetIndex,int rowNo,List<ParsedCell> cells) throws IOException;}
+    /** Rate workbook rows stream from rows.jsonl; only the sheet index stays in memory. */
+    public static final class ParsedXlsx implements AutoCloseable {
+        public final String status,reason;public final List<ParsedSheet> sheets;public final int rows;public final Map<String,String> metrics;
+        private final Path directory;private final Semaphore slot;private boolean closed;
+        ParsedXlsx(String status,String reason,List<ParsedSheet> sheets,int rows,Map<String,String> metrics,Path directory,Semaphore slot){this.status=status;this.reason=reason;this.sheets=sheets;this.rows=rows;this.metrics=metrics;this.directory=directory;this.slot=slot;}
+        public void forEachRow(RowConsumer consumer) throws IOException {
+            if(!"READY".equals(status))throw new IOException("费率附件尚未解析成功");
+            Path file=directory.resolve("rows.jsonl");
+            if(!Files.isRegularFile(file)||Files.size(file)>64L*1024*1024)throw new IOException("费率行数据无效");
+            int total=0;
+            try(var lines=Files.newBufferedReader(file,java.nio.charset.StandardCharsets.UTF_8)){
+                String line;
+                while((line=lines.readLine())!=null){
+                    if(line.isBlank())continue;
+                    var node=com.example.freightaudit.Json.parse(line);
+                    int sheet=node.path("s").asInt(),row=node.path("r").asInt(),previous=0;
+                    if(sheet<1||sheet>10||row<1||row>1_000_000)throw new IOException("费率行标识无效");
+                    var cells=node.path("cells");
+                    if(!cells.isArray()||cells.isEmpty()||cells.size()>32)throw new IOException("费率行单元格无效");
+                    var parsed=new ArrayList<ParsedCell>();
+                    for(var cell:cells){
+                        if(!cell.isArray()||cell.size()!=3)throw new IOException("费率单元格结构无效");
+                        int column=cell.get(0).asInt();String text=cell.get(1).asText(),type=cell.get(2).asText();
+                        if(column<=previous||column>32||text.isBlank()||text.length()>8192||!Set.of("t","n").contains(type))
+                            throw new IOException("费率单元格内容无效");
+                        previous=column;parsed.add(new ParsedCell(column,text,type));
+                    }
+                    if(++total>100_000)throw new IOException("费率行数超限");
+                    consumer.accept(sheet,row,List.copyOf(parsed));
+                }
+            }
+        }
+        @Override public synchronized void close(){if(closed)return;closed=true;try{clean(directory);}finally{slot.release();}}
+    }
     /** Streams one part into the sandbox directory without buffering the whole group in the heap. */
     @FunctionalInterface public interface PartWriter {void write(Path directory) throws IOException;}
 
@@ -105,6 +142,32 @@ public class DocumentParser {
             }
             run.metrics.put("inheritedSecrets","0");run.metrics.put("javaMaxHeapBytes","201326592");
             run.handOff();return new Parsed("READY","",List.copyOf(pages),run.metrics,run.directory,slot);
+        }finally{run.close();}
+    }
+
+    /** Rate workbook: the bounded worker writes rows.jsonl, the caller consumes them in batches. */
+    public ParsedXlsx parseXlsx(byte[] bytes,IntConsumer progress) throws IOException {
+        return parseXlsx(directory->Files.write(directory.resolve("input.xlsx"),bytes,StandardOpenOption.CREATE_NEW),progress);
+    }
+    public ParsedXlsx parseXlsx(PartWriter writer,IntConsumer progress) throws IOException {
+        var run=execute("input.xlsx",writer,XlsxDocumentWorker.class,512,progress);
+        try{
+            if(!run.exited||run.result==null){run.handOff();return new ParsedXlsx("FAILED",run.exited?"WORKER_FAILED":"TIME_LIMIT",List.of(),0,run.metrics,run.directory,slot);}
+            var json=run.result;
+            if(!s(json,"status").equals("READY")||run.exitCode!=0){run.handOff();return new ParsedXlsx("FAILED",safeReason(s(json,"reason")),List.of(),0,run.metrics,run.directory,slot);}
+            if(json.path("inheritedSecrets").asInt(-1)!=0)throw new IOException("文档处理进程环境验证失败");
+            var sheets=new ArrayList<ParsedSheet>();int rows=json.path("rows").asInt();
+            if(!json.path("sheets").isArray()||json.path("sheets").isEmpty()||json.path("sheets").size()>10||rows<1||rows>100_000)
+                throw new IOException("费率附件解析结果结构无效");
+            for(var sheet:json.path("sheets")){
+                int index=sheet.path("index").asInt(),count=sheet.path("rows").asInt();String name=s(sheet,"name");
+                if(index!=sheets.size()+1||name.isBlank()||name.length()>80||count<0)throw new IOException("费率工作表标识无效");
+                sheets.add(new ParsedSheet(index,name,count));
+            }
+            Path file=run.directory.resolve("rows.jsonl");
+            if(!Files.isRegularFile(file)||Files.size(file)>64L*1024*1024)throw new IOException("费率行数据无效");
+            run.metrics.put("inheritedSecrets","0");run.metrics.put("javaMaxHeapBytes","536870912");
+            run.handOff();return new ParsedXlsx("READY","",List.copyOf(sheets),rows,run.metrics,run.directory,slot);
         }finally{run.close();}
     }
 
