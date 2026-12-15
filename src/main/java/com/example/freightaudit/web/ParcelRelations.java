@@ -64,4 +64,15 @@ public class ParcelRelations {
     Map<String,Object> recalculate(@PathVariable UUID id){
         return service.recalculate(id);
     }
+
+    @GetMapping("/api/relations/runs/{run}")
+    Map<String,Object> run(@PathVariable UUID run){return service.runStatus(run);}
+
+    @PostMapping("/api/relations/runs/{run}/resume")
+    @PreAuthorize("hasAnyRole('OWNER','ADMIN','LOGISTICS')")
+    Map<String,Object> resume(@PathVariable UUID run){return service.resume(run);}
+
+    @PostMapping("/api/relations/runs/{run}/cancel")
+    @PreAuthorize("hasAnyRole('OWNER','ADMIN','LOGISTICS')")
+    Map<String,Object> cancel(@PathVariable UUID run){return service.cancel(run);}
 }

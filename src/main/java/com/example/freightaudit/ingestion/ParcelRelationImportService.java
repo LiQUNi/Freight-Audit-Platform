@@ -26,14 +26,18 @@ import org.springframework.web.multipart.MultipartFile;
 public class ParcelRelationImportService {
     public static final String WAREHOUSE_HEADER="运单号,交运日期,实重克,长厘米,宽厘米,高厘米,允许偏远费,已取消";
     public static final String BILLS_HEADER="账单号,行号,运单号,费目,计费克,收费分";
+    /** D09: fixed chunk size; a chunk is one transaction that also advances the checkpoint. */
+    public static final int CHUNK=500, LEASE_SECONDS=600;
+    public static final String IMPLEMENTATION="parcel-relations-chunked-1";
     private static final long MAX_BYTES=50L*1024*1024;
     private static final int MAX_ROWS=100000, PAGE=200;
     private static final Set<String> FEES=Set.of("BASE","REMOTE","PEAK");
 
     private final ParcelRelationRepository relations;
     private final TenantAccess access;
-    public ParcelRelationImportService(ParcelRelationRepository relations,TenantAccess access){
-        this.relations=relations;this.access=access;
+    private final AlertRepository alerts;
+    public ParcelRelationImportService(ParcelRelationRepository relations,TenantAccess access,AlertRepository alerts){
+        this.relations=relations;this.access=access;this.alerts=alerts;
     }
 
     private record Version(UUID id,LocalDate from,LocalDate through,ContractTerms terms) {}
@@ -124,7 +128,7 @@ public class ParcelRelationImportService {
         if(name==null||name.isBlank()||name.length()>160)throw new IllegalArgumentException("请填写160字以内的版本名称");
         if(confirmation==null||confirmation.isBlank())throw new IllegalArgumentException("请先预览并核对来源行");
         var tenant=access.current();
-        return relations.inWrite(tenant,()->{
+        var prepared=relations.inWrite(tenant,()->{
             var contracts=versions(tenant,carrier,contract);
             if(contracts.usable().isEmpty()&&contracts.skipped()==0)
                 throw new IllegalArgumentException("未找到该承运商与合同编号的已发布合同，请先在合同发布页面完成发布");
@@ -137,9 +141,12 @@ public class ParcelRelationImportService {
             String hash=HexFormat.of().formatHex(digest.digest());
             if(!confirmation.equals(hash))throw new IllegalArgumentException("内容已变更，请重新预览后再确认");
             UUID existing=relations.existingDataset(tenant,hash);
-            if(existing!=null){
-                UUID input=relations.inputForDataset(tenant,existing);
-                if(input!=null)return Map.of("id",input,"duplicate",true);
+            UUID input=existing==null?null:relations.inputForDataset(tenant,existing);
+            if(input!=null){
+                var head=relations.input(tenant,input);
+                if("PUBLISHED".equals(head.get("status")))return new Prepared(input,null,true);
+                UUID run=prepareRun(tenant,input);
+                return new Prepared(input,run,false);
             }
             String warehouseSha=sha256(warehouse),billsSha=sha256(bills);
             var manifest=MAPPER.createObjectNode().put("carrier",carrier).put("contract",contract).put("hash",hash);
@@ -147,21 +154,169 @@ public class ParcelRelationImportService {
             manifest.putObject("bills").put("sha256",billsSha).put("charges",counters[1])
                 .put("statements",counters[2]).put("adjustments",counters[3]);
             UUID dataset=relations.dataset(tenant,UUID.randomUUID(),name,hash,write(manifest),tenant.actor());
-            UUID input=relations.inputForDataset(tenant,dataset);
-            if(input==null)input=relations.insertInput(tenant,dataset,carrier,contract,tenant.actor());
-            UUID run=relations.run(tenant,dataset,input,tenant.actor(),LocalDate.now(Clock.systemUTC()));
+            UUID created=relations.inputForDataset(tenant,dataset);
+            if(created==null)created=relations.insertInput(tenant,dataset,carrier,contract,tenant.actor());
             UUID warehouseDoc=sourceDocument(tenant,"WAREHOUSE",warehouseSha,warehouse);
             UUID billsDoc=sourceDocument(tenant,"INVOICE",billsSha,bills);
-            insertWarehouse(tenant,carrier,input,warehouseDoc,warehouse);
-            insertBills(tenant,carrier,input,run,billsDoc,bills);
-            rateAll(tenant,run,input);
-            var totals=relations.totals(tenant,input,run);
-            relations.completeRun(tenant,run,((Number)totals.get("shipments")).intValue(),totals);
-            relations.publishInput(tenant,input);
-            relations.event(tenant,"PARCEL_RELATION_IMPORT",input.toString(),Map.of("dataset",dataset.toString(),
-                "run",run.toString(),"shipments",totals.get("shipments"),"charges",totals.get("charges"),
-                "expectedTotal",totals.get("expected_total"),"eligibleTotal",totals.get("eligible_total")));
-            return Map.of("id",input,"run",run,"duplicate",false);
+            insertWarehouse(tenant,carrier,created,warehouseDoc,warehouse);
+            UUID run=prepareRun(tenant,created);
+            insertBills(tenant,carrier,created,run,billsDoc,bills);
+            return new Prepared(created,run,false);
+        });
+        if(prepared.duplicate())return Map.of("id",prepared.input(),"duplicate",true);
+        // The import transaction holds the confirmed source rows; rating runs in
+        // separate chunk transactions after it, so a failure never publishes half a batch.
+        executeRun(tenant,prepared.input(),prepared.run());
+        return Map.of("id",prepared.input(),"run",prepared.run(),"duplicate",false);
+    }
+    private record Prepared(UUID input,UUID run,boolean duplicate) {}
+
+    /* ---------- chunked run lifecycle (D09) ---------- */
+
+    /** Creates or joins a queued run with the fixed input/contract/implementation digest. */
+    UUID prepareRun(TenantContext tenant,UUID input){
+        var head=relations.input(tenant,input);
+        UUID dataset=(UUID)head.get("dataset_id");
+        var contracts=versions(tenant,String.valueOf(head.get("carrier")),String.valueOf(head.get("contract_number")));
+        String inputDigest=inputDigest(String.valueOf(head.get("sha256")),String.valueOf(head.get("carrier")),
+            String.valueOf(head.get("contract_number")),contracts.usable());
+        int total=relations.shipmentCount(tenant,input);
+        return relations.startRun(tenant,dataset,input,tenant.actor(),LocalDate.now(Clock.systemUTC()),
+            inputDigest,IMPLEMENTATION,total);
+    }
+    /**
+     * Runs or resumes the chunks of one run. Each chunk commits its assessments and the
+     * checkpoint together; only the generation that owns the lease can commit.
+     */
+    void executeRun(TenantContext tenant,UUID input,UUID run){
+        var claim=relations.claim(tenant,run,executor(),LEASE_SECONDS);
+        if(claim==null){
+            var current=relations.run(tenant,run);
+            String status=current==null?"":String.valueOf(current.get("status"));
+            if("COMPLETED".equals(status)||"CANCELLED".equals(status))
+                throw new IllegalArgumentException("该批次已结束，不能继续执行");
+            throw new IllegalStateException("该批次正在由其他执行者处理，请稍后刷新；释放租约后可继续");
+        }
+        long token=((Number)claim.get("token")).longValue();
+        int offset=((Number)claim.get("offset")).intValue(),total=((Number)claim.get("total")).intValue();
+        try{
+            while(true){
+                final int from=offset;
+                var step=relations.inWrite(tenant,()->{
+                    var locked=relations.lockRun(tenant,run);
+                    if(!String.valueOf(token).equals(String.valueOf(locked.get("fencing_token")))
+                        ||!"RUNNING".equals(String.valueOf(locked.get("status"))))
+                        throw new FencingLost();
+                    if(Boolean.TRUE.equals(locked.get("cancel_requested"))){
+                        relations.cancelConfirmed(tenant,run,token,"用户取消，未发布半批结果");
+                        relations.event(tenant,"PARCEL_RELATION_RUN_CANCELLED",run.toString(),
+                            Map.of("input",input.toString(),"offset",from));
+                        return new Step(true,from,true);
+                    }
+                    int rated=rateChunk(tenant,run,input,from,CHUNK);
+                    int next=from+rated;
+                    boolean done=rated<CHUNK||next>=total;
+                    if(relations.commitChunk(tenant,run,token,next,next,LEASE_SECONDS)!=1)throw new FencingLost();
+                    return new Step(false,next,done);
+                });
+                if(step.cancelled())return;
+                offset=step.offset();
+                if(step.done())break;
+            }
+            final int finalOffset=offset;
+            relations.inWrite(tenant,()->{
+                var locked=relations.lockRun(tenant,run);
+                if(Boolean.TRUE.equals(locked.get("cancel_requested"))){
+                    relations.cancelConfirmed(tenant,run,token,"用户取消，未发布半批结果");
+                    relations.event(tenant,"PARCEL_RELATION_RUN_CANCELLED",run.toString(),
+                        Map.of("input",input.toString(),"offset",finalOffset));
+                    return null;
+                }
+                var totals=new LinkedHashMap<>(relations.totals(tenant,input,run));
+                totals.put("resultDigest",relations.resultDigest(tenant,run));
+                totals.put("inputDigest",locked.get("input_digest"));
+                totals.put("implementation",IMPLEMENTATION);
+                int completed=((Number)totals.get("shipments")).intValue();
+                if(relations.completeRun(tenant,run,token,input,completed,totals)!=1)throw new FencingLost();
+                relations.event(tenant,"PARCEL_RELATION_RUN_COMPLETED",run.toString(),Map.of("input",input.toString(),
+                    "shipments",completed,"expectedTotal",totals.get("expected_total"),
+                    "eligibleTotal",totals.get("eligible_total"),"resultDigest",totals.get("resultDigest")));
+                if(alerts!=null)alerts.resolveByBusiness(tenant,input.toString(),"RUN_");
+                return null;
+            });
+        }catch(FencingLost lost){
+            throw new IllegalStateException("该批次的执行权已被其他执行者接管，本次未写入任何结果，请刷新后查看");
+        }catch(RuntimeException failure){
+            String reason=classify(failure);
+            int[] marked=new int[1];
+            relations.inWrite(tenant,()->{
+                marked[0]=relations.failRun(tenant,run,token,reason);
+                if(marked[0]==1)
+                    relations.event(tenant,"PARCEL_RELATION_RUN_FAILED",run.toString(),
+                        Map.of("input",input.toString(),"reason",reason));
+                return null;
+            });
+            if(marked[0]==1&&alerts!=null)
+                alerts.raise(tenant,"RUN",input.toString(),"RUN_FAILED","CRITICAL",reason,
+                    Map.of("run",run.toString(),"checkpoint",offset));
+            throw failure instanceof IllegalStateException state?state:new IllegalStateException(reason,failure);
+        }
+    }
+    private record Step(boolean cancelled,int offset,boolean done) {}
+    private static final class FencingLost extends RuntimeException {
+        FencingLost(){super("执行权已失效",null,false,false);}
+    }
+    private static String executor(){
+        return "run-"+ProcessHandle.current().pid()+"-"+UUID.randomUUID().toString().substring(0,8);
+    }
+    private static String classify(RuntimeException failure){
+        if(failure instanceof IllegalArgumentException)return "数据不符合复算要求："+failure.getMessage();
+        if(failure instanceof FencingLost)return "执行权已失效";
+        return "复算执行失败："+failure.getClass().getSimpleName();
+    }
+    /** Continues a queued, interrupted or failed run from its durable checkpoint. */
+    public Map<String,Object> resume(UUID run){
+        var tenant=access.current();
+        var resume=relations.inWrite(tenant,()->{
+            var head=relations.run(tenant,run);
+            if(head==null)throw new IllegalArgumentException("批次不存在");
+            UUID input=(UUID)head.get("input_revision_id");
+            if(!IMPLEMENTATION.equals(String.valueOf(head.get("implementation_id"))))
+                throw new IllegalArgumentException("实现版本已变化，不能沿用旧检查点；请重新复算");
+            var contracts=versions(tenant,String.valueOf(head.get("carrier")),String.valueOf(head.get("contract_number")));
+            String expected=inputDigest(String.valueOf(head.get("dataset_sha")),String.valueOf(head.get("carrier")),
+                String.valueOf(head.get("contract_number")),contracts.usable());
+            if(!expected.equals(String.valueOf(head.get("input_digest"))))
+                throw new IllegalArgumentException("输入或合同版本已变化，不能沿用旧检查点；请重新复算");
+            return new Resume(run,input);
+        });
+        executeRun(tenant,resume.input(),resume.run());
+        return Map.of("id",resume.input(),"run",resume.run(),"status","COMPLETED");
+    }
+    private record Resume(UUID run,UUID input) {}
+    /** Requests cancellation; a running batch flips to CANCELLED only after its chunk closes. */
+    public Map<String,Object> cancel(UUID run){
+        var tenant=access.current();
+        var result=relations.inWrite(tenant,()->{
+            var state=relations.cancelRun(tenant,run);
+            relations.event(tenant,"PARCEL_RELATION_RUN_CANCEL_REQUEST",run.toString(),Map.of("state",state.get("state")));
+            return state;
+        });
+        return result;
+    }
+    /** Latest run state for the input page; results stay unpublished until COMPLETED. */
+    public Map<String,Object> runStatus(UUID run){
+        var tenant=access.current();
+        return relations.inRead(tenant,()->{
+            var head=relations.run(tenant,run);
+            if(head==null)throw new IllegalArgumentException("批次不存在");
+            var out=new LinkedHashMap<String,Object>();
+            out.put("id",head.get("id"));out.put("status",head.get("status"));
+            out.put("offset",head.get("chunk_offset"));out.put("total",head.get("total_units"));
+            out.put("error",head.get("error"));out.put("cancelRequested",head.get("cancel_requested"));
+            out.put("leaseOwner",head.get("lease_owner"));out.put("leaseExpiresAt",head.get("lease_expires_at"));
+            out.put("input",head.get("input_revision_id"));
+            return out;
         });
     }
 
@@ -355,25 +510,25 @@ public class ParcelRelationImportService {
 
     /* ---------- deterministic recalculation ---------- */
 
-    void rateAll(TenantContext tenant,UUID run,UUID input){
-        int offset=0;
-        while(true){
-            var rows=relations.shipmentPage(tenant,input,offset,PAGE);
-            if(rows.isEmpty())break;
-            var shipments=rows.stream().map(row->(UUID)row.get("shipment_id")).toList();
-            var charges=relations.obligationCharges(tenant,input,shipments);
-            var adjustmentRows=relations.adjustmentsForShipments(tenant,shipments);
-            var lineIds=charges.stream().map(c->(UUID)c.get("charge_line_id")).distinct().toList();
-            var reviews=new HashMap<UUID,Map<String,Object>>();
-            for(var review:relations.duplicateReviews(tenant,lineIds))
-                reviews.put((UUID)review.get("charge_line_id"),review);
-            var byShipment=new HashMap<UUID,List<Map<String,Object>>>();
-            for(var charge:charges)byShipment.computeIfAbsent((UUID)charge.get("shipment_id"),key->new ArrayList<>()).add(charge);
-            for(var row:rows)rateShipment(tenant,run,row,byShipment.getOrDefault((UUID)row.get("shipment_id"),List.of()),
-                adjustmentRows,reviews);
-            if(rows.size()<PAGE)break;
-            offset+=PAGE;
-        }
+    /**
+     * One bounded chunk of shipments. The caller owns the transaction, the lease and the
+     * checkpoint update, so a chunk either commits together with its checkpoint or not at all.
+     */
+    int rateChunk(TenantContext tenant,UUID run,UUID input,int offset,int limit){
+        var rows=relations.shipmentPage(tenant,input,offset,limit);
+        if(rows.isEmpty())return 0;
+        var shipments=rows.stream().map(row->(UUID)row.get("shipment_id")).toList();
+        var charges=relations.obligationCharges(tenant,input,shipments);
+        var adjustmentRows=relations.adjustmentsForShipments(tenant,shipments);
+        var lineIds=charges.stream().map(c->(UUID)c.get("charge_line_id")).distinct().toList();
+        var reviews=new HashMap<UUID,Map<String,Object>>();
+        for(var review:relations.duplicateReviews(tenant,lineIds))
+            reviews.put((UUID)review.get("charge_line_id"),review);
+        var byShipment=new HashMap<UUID,List<Map<String,Object>>>();
+        for(var charge:charges)byShipment.computeIfAbsent((UUID)charge.get("shipment_id"),key->new ArrayList<>()).add(charge);
+        for(var row:rows)rateShipment(tenant,run,row,byShipment.getOrDefault((UUID)row.get("shipment_id"),List.of()),
+            adjustmentRows,reviews);
+        return rows.size();
     }
 
     private void rateShipment(TenantContext tenant,UUID run,Map<String,Object> row,List<Map<String,Object>> charges,
@@ -580,7 +735,7 @@ public class ParcelRelationImportService {
         var tenant=access.current();
         return relations.inRead(tenant,()->{
             var head=relations.input(tenant,input);
-            UUID run=head.get("run_id")==null?null:(UUID)head.get("run_id");
+            UUID run=head.get("published_run_id")==null?null:(UUID)head.get("published_run_id");
             var contracts=new ArrayList<Map<String,Object>>();
             for(var row:relations.usedContracts(tenant,input)){
                 var version=new LinkedHashMap<String,Object>(row);
@@ -589,7 +744,7 @@ public class ParcelRelationImportService {
                 contracts.add(version);
             }
             var totals=run==null?new LinkedHashMap<String,Object>():new LinkedHashMap<>(relations.totals(tenant,input,run));
-            var rows=relations.shipmentPage(tenant,input,offset,limit);
+            var rows=run==null?List.<Map<String,Object>>of():relations.shipmentPage(tenant,input,offset,limit);
             var revisions=rows.stream().map(row->(UUID)row.get("revision_id")).toList();
             var shipments=rows.stream().map(row->(UUID)row.get("shipment_id")).toList();
             var expected=relations.expectedFor(tenant,run,revisions);
@@ -695,7 +850,15 @@ public class ParcelRelationImportService {
                         .peek(a->a.put("findings",unmatchedFindings.getOrDefault((UUID)a.get("id"),List.of()))).toList());
             }
             var out=new LinkedHashMap<String,Object>();
+            var latest=new LinkedHashMap<String,Object>();
+            latest.put("id",head.get("run_id"));latest.put("status",head.get("run_status"));
+            latest.put("offset",head.get("run_offset"));latest.put("total",head.get("run_total"));
+            latest.put("error",head.get("run_error"));latest.put("cancelRequested",head.get("run_cancel_requested"));
+            latest.put("generation",head.get("run_generation"));latest.put("startedAt",head.get("run_started_at"));
+            latest.put("finishedAt",head.get("run_finished_at"));latest.put("leaseOwner",head.get("run_lease_owner"));
+            latest.put("leaseExpiresAt",head.get("run_lease_expires_at"));
             out.put("input",head);out.put("contracts",contracts);out.put("totals",totals);
+            out.put("published",run!=null);out.put("run",latest);
             out.put("rows",outRows);out.put("unmatched",unmatched);
             out.put("adjustments",adjustmentList);out.put("duplicates",duplicates);
             out.put("offset",offset);out.put("limit",limit);
@@ -709,7 +872,7 @@ public class ParcelRelationImportService {
     public Map<String,Object> confirmAdjustment(UUID id,UUID targetRevision,String reason){
         if(reason!=null&&reason.length()>500)throw new IllegalArgumentException("处理说明不能超过500字");
         var tenant=access.current();
-        return relations.inWrite(tenant,()->{
+        var confirmed=relations.inWrite(tenant,()->{
             var current=relations.adjustment(tenant,id);
             if("CONFIRMED".equals(current.get("state")))throw new IllegalArgumentException("该补收/冲销已确认关联，不能重复处理");
             if("REJECTED".equals(current.get("state")))throw new IllegalArgumentException("该补收/冲销已排除，不能再次确认");
@@ -736,27 +899,34 @@ public class ParcelRelationImportService {
             if(changed!=1)throw new ConcurrentModificationException("该补收/冲销已被其他操作处理，请刷新");
             relations.event(tenant,"ADJUSTMENT_CONFIRMED",id.toString(),Map.of("target",latest.get("id").toString(),
                 "shipment",targetShipment.toString(),"net",net.toPlainString()));
-            var runs=recalculate(tenant,relations.inputsForShipment(tenant,List.of(sourceShipment)));
-            return Map.of("id",id,"state","CONFIRMED","net",net,"runs",runs);
+            return new Change(Map.of("id",id,"state","CONFIRMED","net",net),
+                relations.inputsForShipment(tenant,List.of(sourceShipment)));
         });
+        var runs=recalculate(tenant,confirmed.inputs());
+        var out=new LinkedHashMap<>(confirmed.result());out.put("runs",runs);
+        return out;
     }
+    private record Change(Map<String,Object> result,List<UUID> inputs) {}
 
     public Map<String,Object> rejectAdjustment(UUID id,String reason){
         if(reason==null||reason.isBlank())throw new IllegalArgumentException("请填写排除理由");
         if(reason.length()>500)throw new IllegalArgumentException("处理说明不能超过500字");
         var tenant=access.current();
-        return relations.inWrite(tenant,()->{
+        var changed=relations.inWrite(tenant,()->{
             var current=relations.adjustment(tenant,id);
-            if("REJECTED".equals(current.get("state")))return Map.of("id",id,"state","REJECTED","runs",List.of());
+            if("REJECTED".equals(current.get("state")))return new Change(Map.of("id",id,"state","REJECTED"),List.of());
             if("CONFIRMED".equals(current.get("state")))throw new IllegalArgumentException("该调整已确认关联，不能排除");
             UUID shipment=(UUID)current.get("source_shipment");
             relations.lockAdjustment(tenant,id);
-            int changed=relations.rejectAdjustment(tenant,id,reason,tenant.actor());
-            if(changed!=1)throw new ConcurrentModificationException("该调整已被其他操作处理，请刷新");
+            int updated=relations.rejectAdjustment(tenant,id,reason,tenant.actor());
+            if(updated!=1)throw new ConcurrentModificationException("该调整已被其他操作处理，请刷新");
             relations.event(tenant,"ADJUSTMENT_REJECTED",id.toString(),Map.of("reason",reason));
-            var runs=shipment==null?List.<UUID>of():recalculate(tenant,relations.inputsForShipment(tenant,List.of(shipment)));
-            return Map.of("id",id,"state","REJECTED","runs",runs);
+            return new Change(Map.of("id",id,"state","REJECTED"),
+                shipment==null?List.<UUID>of():relations.inputsForShipment(tenant,List.of(shipment)));
         });
+        var runs=recalculate(tenant,changed.inputs());
+        var out=new LinkedHashMap<>(changed.result());out.put("runs",runs);
+        return out;
     }
 
     public Map<String,Object> reviewDuplicate(UUID chargeRevisionId,String decision,UUID canonicalLineId,String reason){
@@ -765,7 +935,7 @@ public class ParcelRelationImportService {
         if(reason==null||reason.isBlank())throw new IllegalArgumentException("请填写复核理由");
         if(reason.length()>500)throw new IllegalArgumentException("复核理由不能超过500字");
         var tenant=access.current();
-        return relations.inWrite(tenant,()->{
+        var changed=relations.inWrite(tenant,()->{
             var revision=relations.revision(tenant,chargeRevisionId);
             if(revision==null)throw new IllegalArgumentException("收费行不存在");
             if(!"ORIGINAL".equals(revision.get("line_kind")))throw new IllegalArgumentException("只有原始收费行需要重复复核");
@@ -784,24 +954,24 @@ public class ParcelRelationImportService {
                 if(!String.valueOf(existing.get("state")).equals(decision)
                     ||!canonical.equals(existing.get("canonical_line_id")))
                     throw new ConcurrentModificationException("该收费行已复核，请刷新后查看结论");
-                return Map.of("id",line,"state",decision,"runs",List.of());
+                return new Change(Map.of("id",line,"state",decision),List.of());
             }
             int inserted=relations.insertDuplicateReview(tenant,line,canonical,decision,reason,tenant.actor());
             if(inserted!=1)throw new ConcurrentModificationException("该收费行已被其他操作复核，请刷新");
             relations.event(tenant,"CONFIRMED".equals(decision)?"DUPLICATE_CONFIRMED":"DUPLICATE_REJECTED",
                 line.toString(),Map.of("canonical",canonical.toString(),"reason",reason));
-            var runs=recalculate(tenant,relations.inputsForShipment(tenant,List.of(shipment)));
-            return Map.of("id",line,"state",decision,"runs",runs);
+            return new Change(Map.of("id",line,"state",decision),relations.inputsForShipment(tenant,List.of(shipment)));
         });
+        var runs=recalculate(tenant,changed.inputs());
+        var out=new LinkedHashMap<>(changed.result());out.put("runs",runs);
+        return out;
     }
 
     public Map<String,Object> recalculate(UUID input){
         var tenant=access.current();
-        return relations.inWrite(tenant,()->{
-            var head=relations.input(tenant,input);
-            if(!"PUBLISHED".equals(head.get("status")))throw new IllegalArgumentException("只有已发布的输入才能重新复算");
-            return Map.of("id",input,"runs",recalculate(tenant,List.of(input)));
-        });
+        var head=relations.inRead(tenant,()->relations.input(tenant,input));
+        if(!"PUBLISHED".equals(head.get("status")))throw new IllegalArgumentException("只有已发布的输入才能重新复算");
+        return Map.of("id",input,"runs",recalculate(tenant,List.of(input)));
     }
 
     private Map<String,Object> resolveTarget(TenantContext tenant,Map<String,Object> adjustment,UUID targetRevision){
@@ -823,14 +993,14 @@ public class ParcelRelationImportService {
     private List<UUID> recalculate(TenantContext tenant,List<UUID> inputs){
         var runs=new ArrayList<UUID>();
         for(UUID input:new LinkedHashSet<>(inputs)){
-            var head=relations.input(tenant,input);
+            var head=relations.inRead(tenant,()->relations.input(tenant,input));
             if(!"PUBLISHED".equals(head.get("status")))continue;
-            UUID dataset=(UUID)head.get("dataset_id");
-            UUID run=relations.run(tenant,dataset,input,tenant.actor(),LocalDate.now(Clock.systemUTC()));
-            rateAll(tenant,run,input);
-            var totals=relations.totals(tenant,input,run);
-            relations.completeRun(tenant,run,((Number)totals.get("shipments")).intValue(),totals);
-            relations.event(tenant,"PARCEL_RELATION_RECALCULATE",input.toString(),Map.of("run",run.toString(),"trigger","D03"));
+            UUID run=relations.inWrite(tenant,()->prepareRun(tenant,input));
+            executeRun(tenant,input,run);
+            relations.inWrite(tenant,()->{
+                relations.event(tenant,"PARCEL_RELATION_RECALCULATE",input.toString(),Map.of("run",run.toString(),"trigger","D03"));
+                return null;
+            });
             runs.add(run);
         }
         return runs;
@@ -846,6 +1016,15 @@ public class ParcelRelationImportService {
         var digest=sha();
         digest.update(("relations\n"+carrier+"\n"+contract+"\n").getBytes(StandardCharsets.UTF_8));
         return digest;
+    }
+    /** Fixed identity of one run: file content, selected contract versions, rule and implementation. */
+    static String inputDigest(String datasetSha,String carrier,String contract,List<Version> versions){
+        var text=new StringBuilder("relations-run\n").append(datasetSha).append('\n').append(carrier).append('\n')
+            .append(contract).append('\n').append(ParcelRelationRepository.RULE_VERSION).append('\n')
+            .append(IMPLEMENTATION).append('\n');
+        versions.stream().sorted(Comparator.comparing(version->version.id().toString())).forEach(version->
+            text.append(version.id()).append(':').append(version.from()).append(':').append(version.through()).append('\n'));
+        return HexFormat.of().formatHex(sha().digest(text.toString().getBytes(StandardCharsets.UTF_8)));
     }
     private static void digest(MessageDigest digest,String kind,CSVRecord record){
         var line=new StringBuilder(kind).append('\u0001');

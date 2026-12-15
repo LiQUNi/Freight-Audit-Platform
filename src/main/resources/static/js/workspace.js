@@ -3,7 +3,7 @@ const $=s=>document.querySelector(s), root=$('#root'), route=location.pathname, 
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const enc=encodeURIComponent, money=x=>x==null?'待核实':Number(x).toFixed(2);
 const when=x=>new Date(x).toLocaleString('zh-CN',{hour12:false});
-const labels={COMPLETED:'已完成',FAILED:'失败',RUNNING:'处理中',STARTING:'启动中',QUEUED:'排队中',READY:'已完成',CANCELLED:'已取消',DISPUTE_SENT:'已登记提交',PENDING_REVIEW:'待复核',RETURNED:'已退回',DRAFT:'草稿',APPROVED:'已批准',REGISTERED:'已登记',IN_PROGRESS:'处理中',CLOSED:'已结案',VALIDATED:'校验通过',QUARANTINED:'已隔离',EXTRACTING:'提取中',OWNER:'空间所有者',VIEWER:'只读',ADMIN:'管理员',REVIEWER:'审核员'};
+const labels={COMPLETED:'已完成',FAILED:'失败',RUNNING:'处理中',STARTING:'启动中',QUEUED:'排队中',READY:'已完成',CANCELLED:'已取消',INTERRUPTED:'已中断',OPEN:'待处理',ACKNOWLEDGED:'已确认',RESOLVED:'已恢复',DISPUTE_SENT:'已登记提交',PENDING_REVIEW:'待复核',RETURNED:'已退回',DRAFT:'草稿',APPROVED:'已批准',REGISTERED:'已登记',IN_PROGRESS:'处理中',CLOSED:'已结案',VALIDATED:'校验通过',QUARANTINED:'已隔离',EXTRACTING:'提取中',OWNER:'空间所有者',VIEWER:'只读',ADMIN:'管理员',REVIEWER:'审核员'};
 const status=x=>'<span class="status '+(['失败','待复核','发现异常','已隔离','待核实'].includes(labels[x]||x)?'warn':'')+'">'+esc(labels[x]||x)+'</span>';
 const link=(url,label,style='')=>'<a class="'+style+'" href="'+esc(url)+'">'+esc(label)+'</a>';
 const input=(name,label,type='text',value='')=>'<label>'+label+'<input name="'+name+'" type="'+type+'" value="'+esc(value)+'" required></label>';
@@ -34,7 +34,7 @@ async function send(url,fields){
  return api(url,{method:'POST',headers:{'X-CSRF-TOKEN':csrf,'Content-Type':'application/x-www-form-urlencoded'},body});
 }
 function warn(e){$('#message').hidden=false;$('#message').textContent=e.message;window.scrollTo(0,0)}
-const nav=[['工作概览',['/','工作台']],['基础数据',['/carriers','承运商'],['/tariffs','合同发布'],['/rates','合同费率'],['/warehouse','仓库运单']],['账单中心',['/upload','导入与提取'],['/bills','账单明细']],['核验中心',['/tasks','对账任务'],['/results','核验结果'],['/relations','新关系复算']],['争议中心',['/cases','案件与核销'],['/claims','争议复核'],['/history','处理历史'],['/recovery','回执与核销']],['报表',['/analysis','数据分析']]];
+const nav=[['工作概览',['/','工作台']],['基础数据',['/carriers','承运商'],['/tariffs','合同发布'],['/rates','合同费率'],['/warehouse','仓库运单']],['账单中心',['/upload','导入与提取'],['/bills','账单明细']],['核验中心',['/tasks','对账任务'],['/results','核验结果'],['/relations','新关系复算']],['争议中心',['/cases','案件与核销'],['/claims','争议复核'],['/history','处理历史'],['/recovery','回执与核销']],['运维',['/alerts','告警中心'],['/traces','业务追踪']],['报表',['/analysis','数据分析']]];
 const icons=['M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z','M2 6h12v11H2zM14 10h4l4 4v3h-8M5 17v3h3v-3m8 0v3h3v-3','M5 3h14v18H5zM8 8h8M8 12h8M8 16h5','M2 9l10-6 10 6v12H2zM7 21V11h10v10M7 16h10','M12 16V3m-5 5 5-5 5 5M4 14v7h16v-7','M5 3h14v18H5zM8 8h8M8 12h8M8 16h5','M3 6h4m4 0h10M3 12h4m4 0h10M3 18h4m4 0h10','M5 3h14v18H5zM8 12l3 3 6-7','M3 3h18v14H9l-6 4zM12 6v5m0 2v1','M12 3a9 9 0 1 0 .01 0M12 7v6l4 2','M3 21V3m0 18h18M8 17V9m5 8V4m5 13v-6','M3 12h18M12 3v18'];
 function shell(w){
  nav.push(['协作',['/organizations','企业与成员']]);
@@ -150,6 +150,14 @@ async function relationDetail(id,canWrite){
  const data=await api('/api/relations/'+enc(id)+'?offset='+offset+'&limit='+limit);
  const eligible=await api('/api/cases/eligible?input='+enc(id));
  const t=data.totals||{};
+ const run=data.run||{};
+ const runProgress=run.id?('检查点 '+Number(run.offset||0)+' / '+Number(run.total||0)+' 票'):'尚无批次';
+ const runPanel='<p class="run-state">批次 '+status(run.status||'QUEUED')+' · '+esc(runProgress)+
+  (run.cancelRequested?' · <span class="status warn">已请求取消，等待当前分块提交</span>':'')+
+  (run.error?' · '+esc(run.error):'')+
+  (data.published?' · 结果已原子发布':' · <span class="status warn">本版本尚未发布，页面不显示半批结果</span>')+'</p>'+
+  (canWrite&&run.id&&['QUEUED','FAILED','INTERRUPTED'].includes(run.status)?'<div class="actions"><button type="button" id="relation-resume">继续复算</button></div>':'')+
+  (canWrite&&run.id&&['QUEUED','RUNNING','FAILED','INTERRUPTED'].includes(run.status)?'<div class="actions"><button type="button" class="quiet" id="relation-cancel">取消批次</button></div>':'');
  const metrics=[['运单',t.shipments||0],['合同应收合计',money(t.expected_total)+' 元'],['账单原始合计',money(t.billed_total)+' 元'],
   ['调整后净计费',money(t.net_billed_total)+' 元'],['多收合计',money(t.over_total)+' 元'],
   ['可申诉',(t.eligible_count||0)+' 条 / '+money(t.eligible_total)+' 元'],
@@ -172,10 +180,22 @@ async function relationDetail(id,canWrite){
   (offset+limit<Number(data.total||0)?link('?input='+enc(id)+'&offset='+(offset+limit),'下一页','btn quiet'):'')+'</div>';
  const unmatched=(data.unmatched||[]).length?box('未匹配运单的收费行',table('账单号|行号|费目|金额|结论',
   (data.unmatched||[]).map(c=>[esc(c.statement_number),esc(c.external_line_id),esc(c.fee_code),money(c.original_amount)+' 元',(c.assessments||[]).map(assessmentLine).join('<br>')]))):'';
- $('#relation-detail').innerHTML=box('本次复算 · '+esc(data.input.name||''),kpi+versions+recalc+
+ $('#relation-detail').innerHTML=box('本次复算 · '+esc(data.input.name||''),runPanel+kpi+versions+recalc+
   table('运单号|交运日|合同版本|计费重|合同应收|账单原始与结论|计算说明',rows,'1100px')+pager)+
   adjustmentPanel(data.adjustments)+duplicatePanel(data.duplicates)+unmatched+casePanel(eligible,canWrite);
  if(!canWrite)return;
+ const resumeButton=$('#relation-resume');
+ if(resumeButton)resumeButton.onclick=async()=>{
+  resumeButton.disabled=true;
+  try{await send('/api/relations/runs/'+enc(run.id)+'/resume',{});location.reload();}
+  catch(err){warn(err);resumeButton.disabled=false}
+ };
+ const cancelBatch=$('#relation-cancel');
+ if(cancelBatch)cancelBatch.onclick=async()=>{
+  cancelBatch.disabled=true;
+  try{await send('/api/relations/runs/'+enc(run.id)+'/cancel',{});location.reload();}
+  catch(err){warn(err);cancelBatch.disabled=false}
+ };
  document.querySelectorAll('#relation-detail .case-form').forEach(form=>{
   form.onsubmit=async e=>{
    e.preventDefault();const data=new FormData(form),button=form.querySelector('button');button.disabled=true;
@@ -227,9 +247,11 @@ async function relations(w){
    input('warehouse','运单表（CSV/XLSX）','file')+input('bills','账单表（CSV/XLSX）','file')+'</div>'+
    '<p id="relation-preview" role="status"></p><div class="actions"><button id="relation-submit">预览并校验</button></div></form>'
    :'<p class="notice">还没有已发布合同。请先到 '+link('/tariffs','合同发布')+' 完成送审、复核和发布，再按合同复算。</p>')):'';
- const history=box('复算记录',table('版本|承运商 / 合同|运单|收费|状态|操作',list.map(x=>[
+ const history=box('复算记录',table('版本|承运商 / 合同|运单|收费|批次状态|进度|操作',list.map(x=>[
   esc(x.name),esc(x.carrier)+' / '+esc(x.contract_number),esc(String(x.shipments))+' 票',esc(String(x.charges))+' 条',
-  status(x.run_status||x.status),link('/relations?input='+x.id,'查看复算')])));
+  status(x.run_status||x.status)+(x.run_error?'<br><small>'+esc(x.run_error)+'</small>':''),
+  x.run_status?esc(String(x.chunk_offset||0)+' / '+String(x.total_units||0)):'—',
+  link('/relations?input='+x.id,'查看复算')],'980px')));
  root.innerHTML=form+history+'<div id="bill-panel"></div><div id="relation-detail"></div>';
  if($('#relation-form')){
   const element=$('#relation-form');let hash='';
@@ -390,6 +412,51 @@ function caseAction(id,op,version,fields,label,quiet){
  return '<form class="filters case-action" data-id="'+esc(id)+'" data-op="'+esc(op)+'"'+(version!=null?' data-version="'+esc(version)+'"':'')+'>'+
   (version!=null?hidden('version',version):'')+fields+'<button class="'+(quiet?'quiet':'')+'">'+label+'</button></form>';
 }
+async function alertsPage(w){
+ const state=params.get('state')||'';
+ const data=await api('/api/alerts'+(state?'?state='+enc(state):''));
+ const summary=data.summary||{};
+ const filters=[['','全部'],['OPEN','待处理'],['ACKNOWLEDGED','已确认'],['RESOLVED','已恢复']]
+  .map(([value,name])=>link('/alerts'+(value?'?state='+value:''),name,(state===value?'btn':'btn quiet'))).join(' ');
+ const rows=data.alerts.map(a=>[
+  when(a.last_seen_at),esc(a.severity),esc(a.business_type),esc(a.business_id),
+  esc(a.code)+' · '+esc(a.message),status(a.state)+' ×'+esc(String(a.occurrences)),
+  a.state!=='RESOLVED'
+   ?(a.state==='OPEN'&&(w.write||w.manage)?'<button type="button" data-ack="'+esc(a.id)+'">确认</button> ':'')+
+    (w.manage?'<button type="button" data-resolve="'+esc(a.id)+'">恢复</button>':'')
+   :esc(a.resolved_by||''),
+  link('/traces?business='+encodeURIComponent(a.business_id),'追踪')]);
+ root.innerHTML=box('告警中心','<p>告警来自真实的导入、复算、文档提取与核销失败。确认表示已知悉，恢复表示已处理；同一业务对象重试成功后，待处理告警会自动恢复。</p>'+
+  '<p>待处理 '+esc(String(summary.open||0))+' · 已确认 '+esc(String(summary.acknowledged||0))+' · 已恢复 '+esc(String(summary.resolved||0))+'</p>'+
+  '<p class="actions">'+filters+'</p>'+table('最近出现|级别|类型|业务编号|告警|状态|操作|追踪',rows,'1180px'));
+ root.querySelectorAll('[data-ack]').forEach(button=>button.onclick=async()=>{
+  button.disabled=true;
+  try{await send('/api/alerts/'+enc(button.dataset.ack)+'/ack',{});location.reload()}
+  catch(err){warn(err);button.disabled=false}
+ });
+ root.querySelectorAll('[data-resolve]').forEach(button=>button.onclick=async()=>{
+  button.disabled=true;
+  try{await send('/api/alerts/'+enc(button.dataset.resolve)+'/resolve',{note:'页面确认已恢复'});location.reload()}
+  catch(err){warn(err);button.disabled=false}
+ });
+}
+async function tracesPage(w){
+ const business=params.get('business')||'';
+ const data=business?await api('/api/traces?business='+encodeURIComponent(business)):null;
+ const events=data?data.events:[],alerts=data?data.alerts:[];
+ const eventRows=events.map(e=>[when(e.created_at),esc(e.action),esc(e.resource_id),
+  '<code>'+esc(JSON.stringify(e.detail||{}))+'</code>',link('/traces?business='+encodeURIComponent(e.resource_id),'以此编号追踪')]);
+ const alertRows=alerts.map(a=>[esc(a.code)+' · '+esc(a.message),status(a.state),when(a.last_seen_at),
+  link('/alerts',where(a.state))]);
+ root.innerHTML=box('业务追踪','<p>输入运单输入、复算批次、文档任务、案件或运单编号，查看该业务对象的事件与告警。追踪记录来自审计事件，不依赖外部追踪服务的服务列表。</p>'+
+  '<form id="trace-form">'+input('business','业务编号',business)+'<button>查询</button></form>'+
+  (data?'<p>'+esc(data.business)+' · '+events.length+' 个事件 · '+alerts.length+' 条告警</p>'+
+   table('时间|操作|资源编号|事件内容|操作',eventRows,'1100px')+
+   table('告警|状态|最近出现|操作',alertRows,'900px'):''));
+ const form=$('#trace-form');
+ if(form)form.onsubmit=e=>{e.preventDefault();const value=new FormData(form).get('business');location.href='/traces'+(value?'?business='+encodeURIComponent(value):'')};
+}
+function where(state){return state==='OPEN'?'待处理':state==='ACKNOWLEDGED'?'已确认':'已恢复'}
 async function casesPage(w){
  const list=await api('/api/cases');
  const id=params.get('case');
@@ -547,6 +614,8 @@ async function init(){
  $('#actions select').onchange=e=>location.href='?dataset='+e.target.value}
  root.innerHTML=box('数据版本明细',(w.manage?link('/upload','导入新版本','btn quiet'):'')+records(w));return}
  if(route==='/relations')return relations(w);
+ if(route==='/alerts')return alertsPage(w);
+ if(route==='/traces')return tracesPage(w);
  if(route==='/cases')return casesPage(w);
  if(route==='/recovery')return recovery(w);
  if(route==='/tariffs')return tariffs(w);

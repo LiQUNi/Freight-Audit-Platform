@@ -38,8 +38,10 @@ class CaseWorkflowTest {
                 try(var runtime=pool(pg,"case_runtime",password);var scoped=new TenantDataSource(runtime)){
                     var jdbc=new JdbcTemplate(scoped);
                     var access=new TenantAccess(jdbc);
+                    var alerts=new com.example.freightaudit.security.AlertRepository(jdbc,
+                        new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
                     var cases=new CaseApplicationService(new CaseRepository(jdbc,
-                        new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access)),access);
+                        new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access)),access,alerts);
                     assertEquals(0,jdbc.queryForObject("select count(*) from pg_class where relowner=(select oid from pg_roles where rolname=current_user)",Integer.class));
 
                     /* Personal owner: one allocation, full settlement, reversal reopens. */
@@ -64,6 +66,16 @@ class CaseWorkflowTest {
                     assertThrows(IllegalArgumentException.class,()->cases.close(caseId,4,""));
                     cases.payment(caseId,"PAY-3",money("3.00"),"第二笔到账");
                     assertThrows(IllegalArgumentException.class,()->cases.payment(caseId,"PAY-4",money("0.01"),"超额"));
+                    // D10: the refused write-off is durable and traceable by its case id.
+                    assertEquals(1,jdbc.queryForObject("""
+                        select count(*) from audit_alert where space='user:alice' and business_id=? and code='SETTLEMENT_REJECTED'
+                        """,Integer.class,caseId.toString()));
+                    assertTrue(jdbc.queryForObject("""
+                        select occurrences from audit_alert where space='user:alice' and business_id=? and code='SETTLEMENT_REJECTED'
+                        """,Integer.class,caseId.toString())>=2,"close and over-limit rejections accumulate on one alert");
+                    assertEquals("payment",jdbc.queryForObject("""
+                        select detail->>'operation' from audit_alert where space='user:alice' and business_id=? and code='SETTLEMENT_REJECTED'
+                        """,String.class,caseId.toString()));
                     cases.close(caseId,4,"全部收齐");
                     assertEquals("CLOSED",cases.detail(caseId).get("status"));
                     assertEquals("REGISTERED",admin.queryForObject("select state from case_allocation where case_id=?",String.class,caseId));

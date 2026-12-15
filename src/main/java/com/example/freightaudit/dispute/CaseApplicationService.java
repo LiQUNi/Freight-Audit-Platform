@@ -12,8 +12,14 @@ import org.springframework.stereotype.Service;
 public class CaseApplicationService {
     private final CaseRepository repository;
     private final TenantAccess access;
+    private final com.example.freightaudit.security.AlertRepository alerts;
     public CaseApplicationService(CaseRepository repository,TenantAccess access){
-        this.repository=repository;this.access=access;
+        this(repository,access,null);
+    }
+    @org.springframework.beans.factory.annotation.Autowired
+    public CaseApplicationService(CaseRepository repository,TenantAccess access,
+            com.example.freightaudit.security.AlertRepository alerts){
+        this.repository=repository;this.access=access;this.alerts=alerts;
     }
 
     public List<Map<String,Object>> cases(){return repository.cases(access.current());}
@@ -77,7 +83,12 @@ public class CaseApplicationService {
 
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','CASHIER')")
     public Map<String,Object> payment(UUID id,String reference,BigDecimal amount,String note){
-        return repository.payment(access.current(),id,reference,amount,note);
+        try{
+            return repository.payment(access.current(),id,reference,amount,note);
+        }catch(IllegalArgumentException rejected){
+            reject(id,"payment",rejected);
+            throw rejected;
+        }
     }
 
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','CASHIER')")
@@ -87,7 +98,22 @@ public class CaseApplicationService {
 
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','REVIEWER')")
     public Map<String,Object> close(UUID id,long version,String reason){
-        repository.close(access.current(),id,version,reason);return Map.of("ok",true);
+        try{
+            repository.close(access.current(),id,version,reason);return Map.of("ok",true);
+        }catch(IllegalArgumentException rejected){
+            reject(id,"close",rejected);
+            throw rejected;
+        }
+    }
+    /** D10: a settlement rejection is durable and traceable, not only a toast message. */
+    private void reject(UUID id,String operation,IllegalArgumentException rejected){
+        if(alerts==null)return;
+        try{
+            alerts.raise(access.current(),"CASE",id.toString(),"SETTLEMENT_REJECTED","WARNING",
+                "核销被拒绝："+rejected.getMessage(),Map.of("operation",operation));
+        }catch(Exception ignored){
+            // The original business rejection stays authoritative.
+        }
     }
 
     private static Map<String,Boolean> actions(TenantContext tenant,String role,Map<String,Object> detail){

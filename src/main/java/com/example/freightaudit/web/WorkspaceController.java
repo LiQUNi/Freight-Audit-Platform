@@ -13,7 +13,7 @@ public class WorkspaceController {
     private final WorkspaceApplicationService service;
     public WorkspaceController(WorkspaceApplicationService service){this.service=service;}
 
-    @GetMapping({"/","/carriers","/rates","/warehouse","/bills","/upload","/tasks","/results","/claims","/history","/analysis","/admin","/organizations","/tariffs","/recovery","/relations","/cases"})
+    @GetMapping({"/","/carriers","/rates","/warehouse","/bills","/upload","/tasks","/results","/claims","/history","/analysis","/admin","/organizations","/tariffs","/recovery","/relations","/cases","/alerts","/traces"})
     String home(HttpServletRequest req,Model model,@RequestParam(required=false) UUID run){ var home=service.home(req.getRequestURI(),run);
         model.addAttribute("modelAvailable",home.modelAvailable());model.addAttribute("nerAvailable",home.nerAvailable());
         model.addAttribute("datasets",home.datasets());return "index"; }

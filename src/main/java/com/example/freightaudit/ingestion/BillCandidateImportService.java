@@ -173,7 +173,7 @@ public class BillCandidateImportService {
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','MANAGER','LOGISTICS')")
     public Map<String,Object> confirm(UUID bill){
         var tenant=access.current();
-        return relations.inWrite(tenant,()->{
+        var prepared=relations.inWrite(tenant,()->{
             var header=bills.header(tenant,bill);
             if(!"READY".equals(header.get("status")))throw new IllegalArgumentException("该账单候选已确认，请查看对应复算输入");
             var lines=bills.lines(tenant,bill);
@@ -192,7 +192,7 @@ public class BillCandidateImportService {
             if(input==null)input=relations.insertInput(tenant,dataset,carrier,contract,tenant.actor());
             int copied=relations.copyShipmentRevisions(tenant,sourceInput,input);
             if(copied==0)throw new IllegalArgumentException("原交运输入没有可复用的交运记录，请先重新导入仓库表");
-            UUID run=relations.run(tenant,dataset,input,tenant.actor(),LocalDate.now(Clock.systemUTC()));
+            UUID run=importer.prepareRun(tenant,input);
             UUID stmt=relations.statement(tenant,carrier,statement);
             for(var line:lines){
                 var row=new ParcelRelationImportService.BillRow(line.number(),statement,line.externalLineId(),line.trackingRaw(),
@@ -200,16 +200,13 @@ public class BillCandidateImportService {
                     BigDecimal.valueOf(line.amountCents()).movePointLeft(2),!line.kind().equals("ORIGINAL"));
                 importer.importBillRow(tenant,carrier,input,run,document,row,stmt,"账单候选");
             }
-            importer.rateAll(tenant,run,input);
-            var totals=relations.totals(tenant,input,run);
-            relations.completeRun(tenant,run,((Number)totals.get("shipments")).intValue(),totals);
-            relations.publishInput(tenant,input);
             bills.confirmed(tenant,bill,input);
             relations.event(tenant,"BILL_CANDIDATE_CONFIRMED",bill.toString(),Map.of("input",input.toString(),
-                "run",run.toString(),"lines",lines.size(),"shipments",copied,
-                "expectedTotal",totals.get("expected_total"),"eligibleTotal",totals.get("eligible_total")));
-            return Map.of("bill",bill,"id",input,"run",run,"lines",lines.size(),"shipments",copied);
+                "run",run.toString(),"lines",lines.size(),"shipments",copied));
+            return new LinkedHashMap<String,Object>(Map.of("bill",bill,"id",input,"run",run,"lines",lines.size(),"shipments",copied));
         });
+        importer.executeRun(tenant,(UUID)prepared.get("id"),(UUID)prepared.get("run"));
+        return prepared;
     }
 
     /* ---------- helpers ---------- */

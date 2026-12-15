@@ -47,7 +47,7 @@ class DocumentTaskTest {
         String role=prefix+"_runtime",password=UUID.randomUUID().toString();
         admin.execute("create role "+role+" login password '"+password+"' nosuperuser nobypassrls");
         admin.execute("grant usage on schema public to "+role);
-        admin.execute("grant select,insert,update,delete on tariff_version,tariff_candidate,tariff_candidate_page,tariff_candidate_block,tariff_field_review,source_document,audit_event,document_task,extraction,document_task_image,bill_candidate,bill_candidate_line,tariff_rate_attachment,tariff_rate_row,tariff_rate_mapping,dataset,audit_run,parcel_input_revision,parcel_shipment,parcel_shipment_revision,carrier_statement,charge_line,charge_revision,input_charge,charge_adjustment,expected_charge,charge_assessment,charge_finding,charge_duplicate_review to "+role);
+        admin.execute("grant select,insert,update,delete on tariff_version,tariff_candidate,tariff_candidate_page,tariff_candidate_block,tariff_field_review,source_document,audit_event,audit_alert,document_task,extraction,document_task_image,bill_candidate,bill_candidate_line,tariff_rate_attachment,tariff_rate_row,tariff_rate_mapping,dataset,audit_run,parcel_input_revision,parcel_shipment,parcel_shipment_revision,carrier_statement,charge_line,charge_revision,input_charge,charge_adjustment,expected_charge,charge_assessment,charge_finding,charge_duplicate_review to "+role);
         admin.execute("grant usage,select on all sequences in schema public to "+role);
         admin.execute("grant execute on all functions in schema public to "+role);
         for(String user:users)admin.update("insert into app_user(username,password_hash,role,space) values(?, 'unused','OWNER',?)",user,"user:"+user);
@@ -58,9 +58,11 @@ class DocumentTaskTest {
         var parser=new DocumentParser();var uploads=new DocumentTaskService(tasks,access);
         var relations=new com.example.freightaudit.reconciliation.ParcelRelationRepository(jdbc,tx);
         var bills=new com.example.freightaudit.reconciliation.BillCandidateRepository(jdbc,tx);
-        var importer=new com.example.freightaudit.ingestion.ParcelRelationImportService(relations,access);
+        var importer=new com.example.freightaudit.ingestion.ParcelRelationImportService(relations,access,
+            new com.example.freightaudit.security.AlertRepository(jdbc,new io.micrometer.core.instrument.simple.SimpleMeterRegistry()));
         var billUploads=new com.example.freightaudit.ingestion.BillCandidateImportService(relations,bills,tasks,uploads,importer,access);
-        var worker=new DocumentTaskWorker(tasks,contracts,parser,bills,access,jdbc,true);
+        var worker=new DocumentTaskWorker(tasks,contracts,parser,bills,access,jdbc,
+            new com.example.freightaudit.security.AlertRepository(jdbc,new io.micrometer.core.instrument.simple.SimpleMeterRegistry()),true);
         return new Scope(role,owner,access,jdbc,tx,contracts,tasks,uploads,parser,worker,new SourceDocuments(jdbc,tx),relations,bills,importer,billUploads);
     }
     static TenantContext login(TenantAccess access,String user){

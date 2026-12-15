@@ -24,6 +24,7 @@ public class DocumentTaskWorker {
     private final com.example.freightaudit.reconciliation.BillCandidateRepository bills;
     private final TenantAccess access;
     private final JdbcTemplate jdbc;
+    private final com.example.freightaudit.security.AlertRepository alerts;
     private final boolean enabled;
     private final String instance=UUID.randomUUID().toString();
     private final ExecutorService executor=Executors.newSingleThreadExecutor(runnable->{
@@ -34,8 +35,11 @@ public class DocumentTaskWorker {
     private final AtomicReference<Thread> runningThread=new AtomicReference<>();
     public DocumentTaskWorker(DocumentTaskRepository tasks,ContractRepository contracts,DocumentParser parser,
             com.example.freightaudit.reconciliation.BillCandidateRepository bills,
-            TenantAccess access,JdbcTemplate jdbc,@Value("${audit.document.worker.enabled:true}") boolean enabled){
-        this.tasks=tasks;this.contracts=contracts;this.parser=parser;this.bills=bills;this.access=access;this.jdbc=jdbc;this.enabled=enabled;
+            TenantAccess access,JdbcTemplate jdbc,
+            com.example.freightaudit.security.AlertRepository alerts,
+            @Value("${audit.document.worker.enabled:true}") boolean enabled){
+        this.tasks=tasks;this.contracts=contracts;this.parser=parser;this.bills=bills;this.access=access;this.jdbc=jdbc;
+        this.alerts=alerts;this.enabled=enabled;
     }
     @jakarta.annotation.PreDestroy void shutdown(){executor.shutdownNow();}
 
@@ -163,7 +167,34 @@ public class DocumentTaskWorker {
             }catch(Exception second){
                 log.error("文档任务{}失败状态未写入：{}",id,second.toString());
             }finally{if(interrupted)Thread.currentThread().interrupt();}
-        }finally{runningThread.compareAndSet(thread,null);}
+        }finally{
+            recordAlert(tenant,id);
+            runningThread.compareAndSet(thread,null);
+        }
+    }
+    /** D10: a failed receipt raises one inbox alert; a later success resolves it. */
+    private void recordAlert(TenantContext tenant,UUID id){
+        if(alerts==null)return;
+        try{
+            com.example.freightaudit.security.TenantDataSource.inWorker(tenant.tenant(),()->{
+                var rows=jdbc.queryForList("select status,diagnostic,kind,filename from document_task where space=? and id=?",
+                    tenant.tenant(),id);
+                if(rows.isEmpty())return null;
+                var task=rows.getFirst();
+                String status=String.valueOf(task.get("status"));
+                if("FAILED".equals(status)){
+                    String code=String.valueOf(task.getOrDefault("diagnostic","TASK_FAILED"));
+                    alerts.raise(tenant,"DOCUMENT_TASK",id.toString(),code,"WARNING",
+                        "文档任务失败："+code,Map.of("kind",String.valueOf(task.getOrDefault("kind","")),
+                            "filename",String.valueOf(task.getOrDefault("filename",""))));
+                }else if("READY".equals(status)){
+                    alerts.resolveByBusiness(tenant,id.toString(),"");
+                }
+                return null;
+            });
+        }catch(Exception ignored){
+            log.debug("文档任务{}告警状态未同步：{}",id,ignored.toString());
+        }
     }
     private String contextText(TenantContext tenant,UUID id,String key){
         return Objects.toString(tasks.context(tenant,id).get(key),"");

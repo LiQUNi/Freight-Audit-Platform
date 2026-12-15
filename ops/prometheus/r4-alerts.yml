@@ -1,0 +1,12 @@
+groups:
+  - name: r4-business-alerts
+    rules:
+      - alert: R4BusinessFailure
+        expr: sum by (type, code) (increase(audit_business_alerts_total{severity=~"WARNING|CRITICAL"}[2m])) > 0
+        for: 20s
+        labels:
+          severity: warning
+          scope: r4
+        annotations:
+          summary: "业务失败告警 {{ $labels.type }} / {{ $labels.code }}"
+          description: "R4 业务失败在告警中心登记后由该指标触发；告警恢复后指标停止增长，规则自动清除。"
