@@ -441,6 +441,25 @@ public class ParcelRelationRepository {
             """,id,tenant.tenant(),dataset,carrier,contract,actor);
         return id;
     }
+    /** The most recent published input for the same carrier/contract supplies the shipment facts of a bill-only input. */
+    public UUID latestInput(TenantContext tenant,String carrier,String contract){
+        var rows=jdbc.queryForList("""
+            select id from parcel_input_revision where space=? and carrier=? and contract_number=? and status='PUBLISHED'
+            order by published_at desc,id desc limit 1
+            """,UUID.class,tenant.tenant(),carrier,contract);
+        return rows.isEmpty()?null:rows.getFirst();
+    }
+    /** Copies confirmed shipment facts to a new input revision; the source input is never modified. */
+    public int copyShipmentRevisions(TenantContext tenant,UUID sourceInput,UUID targetInput){
+        return jdbc.update("""
+            insert into parcel_shipment_revision(id,space,input_revision_id,shipment_id,original_tracking,ship_date,
+             scale_grams,length_cm,width_cm,height_cm,mass_unit,dimension_unit,remote_authorized,status,
+             source_document_id,source_anchor,origin,tariff_version_id)
+            select gen_random_uuid(),space,?,shipment_id,original_tracking,ship_date,scale_grams,length_cm,width_cm,
+             height_cm,mass_unit,dimension_unit,remote_authorized,status,source_document_id,source_anchor,origin,tariff_version_id
+            from parcel_shipment_revision where space=? and input_revision_id=?
+            """,targetInput,tenant.tenant(),sourceInput);
+    }
     public UUID sourceDocument(TenantContext tenant,String kind,String sha,String media,String filename,long size,String actor,InputStream content){
         var rows=jdbc.queryForList("select id from source_document where space=? and kind=? and sha256=? and content is not null",
             UUID.class,tenant.tenant(),kind,sha);

@@ -195,7 +195,9 @@ public class ContractRepository {
             String kind=(String)row.get("source_kind");
             var items="DOCX".equals(kind)
                 ?ContractFieldEvidence.validateBlocks(parse(row.get("terms").toString()),request.items(),blocks(tenant,candidate))
-                :ContractFieldEvidence.validate(parse(row.get("terms").toString()),request.items(),pages(tenant,candidate));
+                :"IMAGE".equals(kind)
+                    ?ContractFieldEvidence.validateImages(parse(row.get("terms").toString()),request.items(),pages(tenant,candidate))
+                    :ContractFieldEvidence.validate(parse(row.get("terms").toString()),request.items(),pages(tenant,candidate));
             UUID id=UUID.randomUUID();
             jdbc.update("insert into tariff_field_review(id,space,version_id,candidate_id,terms_snapshot,source_hash,items,reviewer,source_kind) values(?,?,?,?,?::jsonb,?,?::jsonb,?,?)",
                 id,tenant.tenant(),version,candidate,row.get("terms"),row.get("source_hash"),write(items),tenant.actor(),kind);
@@ -250,22 +252,27 @@ public class ContractRepository {
     }
     /** DOCX candidates expose paragraph/table-cell/image blocks instead of fabricated pages. */
     public UUID candidatePdfTask(TenantContext tenant,String hash,String source,String filename,DocumentParser.Parsed parsed){
-        return transactions.write(tenant,()->{
-            UUID id=candidateRow(tenant,hash,source,filename,"PDF");
-            for(var page:parsed.pages){
-                try(var image=Files.newInputStream(page.image())){
-                    long size=Files.size(page.image());
-                    jdbc.update(connection->{
-                        var statement=connection.prepareStatement("insert into tariff_candidate_page(space,candidate_id,page_number,width,height,method,text_content,anchors,image) values(?,?,?,?,?,?,?,?::jsonb,?)");
-                        statement.setString(1,tenant.tenant());statement.setObject(2,id);statement.setInt(3,page.number());
-                        statement.setInt(4,page.width());statement.setInt(5,page.height());statement.setString(6,page.method());
-                        statement.setString(7,page.text());statement.setString(8,page.anchors());statement.setBinaryStream(9,image,size);return statement;
-                    });
-                }catch(IOException e){throw new UncheckedIOException(e);}
-            }
-            event(tenant,"TARIFF_EXTRACT",id,Map.of("fields",0,"parseStatus",parsed.status,"pages",parsed.pages.size(),"sourceKind","PDF"));
-            return id;
-        });
+        return transactions.write(tenant,()->candidatePages(tenant,hash,source,filename,"PDF",parsed.pages));
+    }
+    /** An ordered image group keeps its OCR pages exactly like a rendered PDF. */
+    public UUID candidateImageTask(TenantContext tenant,String hash,String source,String filename,DocumentParser.Parsed parsed){
+        return transactions.write(tenant,()->candidatePages(tenant,hash,source,filename,"IMAGE",parsed.pages));
+    }
+    private UUID candidatePages(TenantContext tenant,String hash,String source,String filename,String kind,List<DocumentParser.ParsedPage> pages){
+        UUID id=candidateRow(tenant,hash,source,filename,kind);
+        for(var page:pages){
+            try(var image=Files.newInputStream(page.image())){
+                long size=Files.size(page.image());
+                jdbc.update(connection->{
+                    var statement=connection.prepareStatement("insert into tariff_candidate_page(space,candidate_id,page_number,width,height,method,text_content,anchors,image) values(?,?,?,?,?,?,?,?::jsonb,?)");
+                    statement.setString(1,tenant.tenant());statement.setObject(2,id);statement.setInt(3,page.number());
+                    statement.setInt(4,page.width());statement.setInt(5,page.height());statement.setString(6,page.method());
+                    statement.setString(7,page.text());statement.setString(8,page.anchors());statement.setBinaryStream(9,image,size);return statement;
+                });
+            }catch(IOException e){throw new UncheckedIOException(e);}
+        }
+        event(tenant,"TARIFF_EXTRACT",id,Map.of("fields",0,"parseStatus","READY","pages",pages.size(),"sourceKind",kind));
+        return id;
     }
     public UUID candidateDocxTask(TenantContext tenant,String hash,String source,String filename,DocumentParser.ParsedDocx parsed){
         return transactions.write(tenant,()->{

@@ -37,13 +37,17 @@ class DocumentTaskTest {
         c.setMaximumPoolSize(3);c.setMinimumIdle(0);return new HikariDataSource(c);
     }
     static record Scope(String role,HikariDataSource owner,TenantAccess access,JdbcTemplate jdbc,TenantTransactions tx,
-        ContractRepository contracts,DocumentTaskRepository tasks,DocumentParser parser,DocumentTaskWorker worker,SourceDocuments documents){}
+        ContractRepository contracts,DocumentTaskRepository tasks,DocumentTaskService uploads,DocumentParser parser,
+        DocumentTaskWorker worker,SourceDocuments documents,com.example.freightaudit.reconciliation.ParcelRelationRepository relations,
+        com.example.freightaudit.reconciliation.BillCandidateRepository bills,
+        com.example.freightaudit.ingestion.ParcelRelationImportService importer,
+        com.example.freightaudit.ingestion.BillCandidateImportService billUploads){}
     static Scope scope(String prefix,String... users) throws Exception {
         HikariDataSource owner=pool(pg.getUsername(),pg.getPassword());var admin=new JdbcTemplate(owner);
         String role=prefix+"_runtime",password=UUID.randomUUID().toString();
         admin.execute("create role "+role+" login password '"+password+"' nosuperuser nobypassrls");
         admin.execute("grant usage on schema public to "+role);
-        admin.execute("grant select,insert,update,delete on tariff_version,tariff_candidate,tariff_candidate_page,tariff_candidate_block,tariff_field_review,source_document,audit_event,document_task,extraction to "+role);
+        admin.execute("grant select,insert,update,delete on tariff_version,tariff_candidate,tariff_candidate_page,tariff_candidate_block,tariff_field_review,source_document,audit_event,document_task,extraction,document_task_image,bill_candidate,bill_candidate_line,dataset,audit_run,parcel_input_revision,parcel_shipment,parcel_shipment_revision,carrier_statement,charge_line,charge_revision,input_charge,charge_adjustment,expected_charge,charge_assessment,charge_finding,charge_duplicate_review to "+role);
         admin.execute("grant usage,select on all sequences in schema public to "+role);
         admin.execute("grant execute on all functions in schema public to "+role);
         for(String user:users)admin.update("insert into app_user(username,password_hash,role,space) values(?, 'unused','OWNER',?)",user,"user:"+user);
@@ -51,8 +55,13 @@ class DocumentTaskTest {
         var jdbc=new JdbcTemplate(scoped);var access=new TenantAccess(jdbc);
         var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access);
         var contracts=new ContractRepository(jdbc,tx);var tasks=new DocumentTaskRepository(jdbc,tx);
-        var parser=new DocumentParser();var worker=new DocumentTaskWorker(tasks,contracts,parser,access,jdbc,true);
-        return new Scope(role,owner,access,jdbc,tx,contracts,tasks,parser,worker,new SourceDocuments(jdbc,tx));
+        var parser=new DocumentParser();var uploads=new DocumentTaskService(tasks,access);
+        var relations=new com.example.freightaudit.reconciliation.ParcelRelationRepository(jdbc,tx);
+        var bills=new com.example.freightaudit.reconciliation.BillCandidateRepository(jdbc,tx);
+        var importer=new com.example.freightaudit.ingestion.ParcelRelationImportService(relations,access);
+        var billUploads=new com.example.freightaudit.ingestion.BillCandidateImportService(relations,bills,tasks,uploads,importer,access);
+        var worker=new DocumentTaskWorker(tasks,contracts,parser,bills,access,jdbc,true);
+        return new Scope(role,owner,access,jdbc,tx,contracts,tasks,uploads,parser,worker,new SourceDocuments(jdbc,tx),relations,bills,importer,billUploads);
     }
     static TenantContext login(TenantAccess access,String user){
         SecurityContextHolder.getContext().setAuthentication(UsernamePasswordAuthenticationToken.authenticated(user,null,List.of()));
@@ -216,6 +225,99 @@ class DocumentTaskTest {
             assertEquals("ENTRY_LIMIT",docxFailure(scope.parser(),rebuild(docx,zip->{for(int i=0;i<2100;i++)put(zip,"word/media/dummy-"+i+".bin","x".getBytes());})));
         }finally{SecurityContextHolder.clearContext();scope.owner().close();}
     }
+    static byte[] png(String text) throws Exception {
+        var image=new java.awt.image.BufferedImage(900,260,java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var graphics=image.createGraphics();graphics.setColor(java.awt.Color.WHITE);graphics.fillRect(0,0,900,260);
+        graphics.setColor(java.awt.Color.BLACK);graphics.setFont(new java.awt.Font("Arial",java.awt.Font.PLAIN,60));
+        graphics.drawString(text,40,150);graphics.dispose();
+        var out=new ByteArrayOutputStream();javax.imageio.ImageIO.write(image,"png",out);image.flush();return out.toByteArray();
+    }
+    static ContractTerms terms(UUID candidate){
+        return new ContractTerms("CN","IMG-2026",ContractTerms.ROUTE,ContractTerms.SERVICE,ContractTerms.CURRENCY,
+            LocalDate.of(2026,1,1),LocalDate.of(2026,12,31),5000,ContractTerms.DIMENSION_UNIT,ContractTerms.WEIGHT_UNIT,
+            500,100,2800,400,true,"合同约定偏远地区在交运时已确认授权方可收取",1200,0,
+            ContractTerms.PEAK_WEIGHT_SUBTOTAL,ContractTerms.PEAK_BUNDLED,ContractTerms.ROUNDING,candidate);
+    }
+
+    @Test void imageContractAndBillCandidateFlow() throws Exception {
+        var scope=scope("d07","d07_alice","d07_bob");
+        try{
+            var admin=new JdbcTemplate(scope.owner());var alice=login(scope.access(),"d07_alice");
+            var one=new org.springframework.mock.web.MockMultipartFile("file","contract-1.png","image/png",png("CONTRACT FIRST 28.00"));
+            var two=new org.springframework.mock.web.MockMultipartFile("file","contract-2.png","image/png",png("REMOTE 12.00"));
+            var receipt=scope.uploads().receiveImages(DocumentTaskRepository.IMAGE,List.of(one,two),Map.of());
+            var same=scope.uploads().receiveImages(DocumentTaskRepository.IMAGE,List.of(one,two),Map.of());
+            assertEquals(receipt.get("taskId"),same.get("taskId"),"the same ordered image group is received once");
+            assertThrows(IllegalArgumentException.class,()->scope.uploads().receiveImages(DocumentTaskRepository.IMAGE,
+                List.of(new org.springframework.mock.web.MockMultipartFile("file","fake.png","image/png","not an image".getBytes())),Map.of()));
+            assertTrue(scope.worker().processOne());
+            UUID imageTask=(UUID)receipt.get("taskId");
+            var done=scope.tasks().task(alice,imageTask);
+            assertEquals("READY",done.status(),done.diagnostic());
+            var pages=scope.contracts().pages(alice,done.candidateId());
+            assertEquals(2,pages.size());
+            assertEquals("IMAGE",admin.queryForObject("select source_kind from tariff_candidate where id=?",String.class,done.candidateId()));
+            assertEquals(2,admin.queryForObject("select count(*) from document_task_image where task_id=?",Integer.class,imageTask));
+            assertEquals(2,admin.queryForObject("select count(*) from source_document where space='user:d07_alice' and kind='CONTRACT'",Integer.class));
+            var terms=terms(done.candidateId());
+            UUID version=scope.contracts().draft(alice,UUID.randomUUID(),terms,write(terms.toJson()));
+            var details=scope.contracts().reviewDetails(alice,version);
+            assertEquals("IMAGE",details.get("sourceKind"));
+            var manual=ContractFieldEvidence.FIELDS.stream()
+                .map(f->new ContractFieldEvidence.Item(f,"MANUAL",1,List.of(),"对照图片合同原件逐项人工核对并记录本次依据")).toList();
+            var forged=new ArrayList<>(manual);
+            forged.set(0,new ContractFieldEvidence.Item("carrier","MANUAL",9,List.of(),"伪造页码不应被接受"));
+            assertThrows(IllegalArgumentException.class,()->scope.contracts().review(alice,version,
+                new ContractFieldEvidence.Review(details.get("termsHash").toString(),forged,true)));
+            UUID review=scope.contracts().review(alice,version,new ContractFieldEvidence.Review(details.get("termsHash").toString(),manual,true));
+            assertEquals("IMAGE",admin.queryForObject("select source_kind from tariff_field_review where id=?",String.class,review));
+            assertEquals("IMAGE",parse(admin.queryForObject("select items::text from tariff_field_review where id=?",String.class,review)).get(0).path("source").asText());
+            scope.contracts().submit(alice,version);scope.contracts().approve(alice,version);scope.contracts().publish(alice,version);
+            assertEquals("PUBLISHED",admin.queryForObject("select status from tariff_version where id=?",String.class,version));
+            var warehouse=new org.springframework.mock.web.MockMultipartFile("warehouse","warehouse.csv","text/csv",
+                "运单号,交运日期,实重克,长厘米,宽厘米,高厘米,允许偏远费,已取消\n1Z999,2026-03-02,500,10,10,10,是,否\n"
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var emptyBills=new org.springframework.mock.web.MockMultipartFile("bills","bills.csv","text/csv",
+                "账单号,行号,运单号,费目,计费克,收费分\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var preview=scope.importer().preview("CN","IMG-2026",warehouse,emptyBills);
+            var imported=scope.importer().confirm("图片合同运单","CN","IMG-2026",warehouse,emptyBills,preview.get("hash").toString());
+            assertNotNull(imported.get("id"));
+            // A bill original is reviewed into typed lines, then confirmed into charge facts.
+            var billImage=new org.springframework.mock.web.MockMultipartFile("file","bill-1.png","image/png",png("BILL TOTAL 42.00"));
+            var uploaded=scope.billUploads().upload("CN","IMG-2026","S-001",List.of(billImage));
+            UUID billTask=(UUID)uploaded.get("taskId");
+            assertTrue(scope.worker().processOne());
+            var billRow=scope.bills().byTask(alice,billTask);
+            assertNotNull(billRow,billRow==null?String.valueOf(uploaded.get("diagnostic")):"");
+            UUID bill=(UUID)billRow.get("id");
+            var detail=scope.bills().detail(alice,bill);
+            assertFalse(((List<?>)detail.get("pages")).isEmpty());
+            assertThrows(IllegalArgumentException.class,()->scope.billUploads().saveLines(bill,
+                new com.example.freightaudit.ingestion.BillCandidateImportService.LinesRequest(List.of(
+                    new com.example.freightaudit.ingestion.BillCandidateImportService.LineInput(1,"1","1Z999","BASE","ORIGINAL","",500,3000,1,List.of("p1-w999"),"")))));
+            var saved=scope.billUploads().saveLines(bill,new com.example.freightaudit.ingestion.BillCandidateImportService.LinesRequest(List.of(
+                new com.example.freightaudit.ingestion.BillCandidateImportService.LineInput(1,"1","1Z999","BASE","ORIGINAL","",500,3000,1,List.of(),"人工录入：账单图片基础费 30.00 元"),
+                new com.example.freightaudit.ingestion.BillCandidateImportService.LineInput(2,"2","1Z999","REMOTE","ORIGINAL","",500,1200,1,List.of(),"人工录入：账单图片偏远费 12.00 元"))));
+            assertEquals(2,((List<?>)saved.get("lines")).size());
+            var confirmed=scope.billUploads().confirm(bill);
+            UUID input=(UUID)confirmed.get("id");
+            assertEquals("PUBLISHED",admin.queryForObject("select status from parcel_input_revision where id=?",String.class,input));
+            assertEquals(1,admin.queryForObject("select count(*) from parcel_shipment_revision where input_revision_id=?",Integer.class,input));
+            assertEquals(2,admin.queryForObject("select count(*) from charge_revision where space='user:d07_alice'",Integer.class));
+            var eligible=admin.queryForList("select net_billed,difference from charge_assessment where space='user:d07_alice' and eligibility='ELIGIBLE'");
+            assertEquals(1,eligible.size(),admin.queryForList("select r.fee_code,a.calculation_state,a.quality,a.conclusion,a.eligibility,a.net_billed,a.difference from charge_assessment a join charge_revision r on r.space=a.space and r.id=a.charge_revision_id where a.space='user:d07_alice'").toString());
+            assertEquals(0,new java.math.BigDecimal("30.00").compareTo((java.math.BigDecimal)eligible.getFirst().get("net_billed")));
+            assertEquals(0,new java.math.BigDecimal("2.00").compareTo((java.math.BigDecimal)eligible.getFirst().get("difference")));
+            assertEquals("CONFIRMED",admin.queryForObject("select status from bill_candidate where id=?",String.class,bill));
+            assertThrows(IllegalArgumentException.class,()->scope.billUploads().confirm(bill));
+            assertThrows(org.springframework.dao.DataAccessException.class,()->admin.update(
+                "update bill_candidate_line set amount_cents=1 where space='user:d07_alice' and bill_id=?",bill));
+            var bob=login(scope.access(),"d07_bob");
+            assertThrows(org.springframework.dao.EmptyResultDataAccessException.class,()->scope.bills().detail(bob,bill));
+            assertThrows(org.springframework.dao.EmptyResultDataAccessException.class,()->scope.tasks().task(bob,imageTask));
+        }finally{SecurityContextHolder.clearContext();scope.owner().close();}
+    }
+
     static String docxFailure(DocumentParser parser,byte[] bytes) throws Exception {
         try(var parsed=parser.parseDocx(bytes,null)){assertEquals("FAILED",parsed.status);return parsed.reason;}
     }

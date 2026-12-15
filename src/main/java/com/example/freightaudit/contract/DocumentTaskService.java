@@ -11,7 +11,7 @@ import org.springframework.stereotype.Service;
 /** Unified 20 MiB receipt: original bytes stream to source_document, parse runs in a persistent task. */
 @Service
 public class DocumentTaskService {
-    public static final long MAX_BYTES=20L*1024*1024;
+    public static final long MAX_BYTES=20L*1024*1024,MAX_PART_BYTES=10L*1024*1024,MAX_GROUP_BYTES=50L*1024*1024;
     private final DocumentTaskRepository tasks;
     private final TenantAccess access;
     public DocumentTaskService(DocumentTaskRepository tasks,TenantAccess access){this.tasks=tasks;this.access=access;}
@@ -20,11 +20,49 @@ public class DocumentTaskService {
 
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','MANAGER','LOGISTICS')")
     public Map<String,Object> receive(Upload upload) throws Exception {
+        return receive(upload,Map.of());
+    }
+    public Map<String,Object> receive(Upload upload,Map<String,Object> context) throws Exception {
         var tenant=access.current();
         try{
-            var receipt=tasks.receive(tenant,upload.kind(),upload.sha256(),upload.filename(),upload.mediaType(),upload.size(),Files.newInputStream(upload.content()));
+            var receipt=tasks.receive(tenant,upload.kind(),upload.sha256(),upload.filename(),upload.mediaType(),upload.size(),Files.newInputStream(upload.content()),context);
             return status(tenant,receipt.id());
         }finally{Files.deleteIfExists(upload.content());}
+    }
+    /**
+     * Ordered image group receipt: every part is stored once as its own original,
+     * the group keeps a stable identity so a retried upload stays idempotent.
+     */
+    @PreAuthorize("hasAnyRole('OWNER','ADMIN','MANAGER','LOGISTICS')")
+    public Map<String,Object> receiveImages(String kind,List<org.springframework.web.multipart.MultipartFile> files,
+            Map<String,Object> context) throws Exception {
+        var usable=files==null?List.<org.springframework.web.multipart.MultipartFile>of()
+            :files.stream().filter(file->file!=null&&!file.isEmpty()).toList();
+        if(usable.isEmpty())throw new IllegalArgumentException("请选择1至10张图片");
+        if(usable.size()>DocumentTaskRepository.MAX_IMAGES)throw new IllegalArgumentException("一次最多上传10张图片");
+        var tenant=access.current();
+        Path directory=Path.of("work/document-processing");Files.createDirectories(directory);
+        var temps=new ArrayList<Path>();
+        try{
+            long total=0;var parts=new ArrayList<DocumentTaskRepository.Part>();
+            var digest=MessageDigest.getInstance("SHA-256");
+            digest.update((kind+"\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            for(var file:usable){
+                if(file.getSize()>MAX_PART_BYTES)throw new IllegalArgumentException("单张图片限 10 MiB，请压缩后重新上传");
+                String media=imageMedia(head(file));
+                if(media==null)throw new IllegalArgumentException("仅支持 PNG 或 JPEG 图片，请转换后重新上传");
+                total+=file.getSize();
+                if(total>MAX_GROUP_BYTES)throw new IllegalArgumentException("图片组超过 50 MiB，请拆分后上传");
+                Path temp=Files.createTempFile(directory,"image-",".bin");
+                temps.add(temp);
+                try(var input=file.getInputStream();var output=Files.newOutputStream(temp)){input.transferTo(output);}
+                String sha=sha256(temp),name=safeName(file.getOriginalFilename());
+                digest.update((sha+"\n"+name+"\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                parts.add(new DocumentTaskRepository.Part(name,media,Files.size(temp),sha,temp));
+            }
+            var receipt=tasks.receiveImages(tenant,kind,HexFormat.of().formatHex(digest.digest()),parts,context);
+            return status(tenant,receipt.id());
+        }finally{for(Path temp:temps)Files.deleteIfExists(temp);}
     }
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','MANAGER','LOGISTICS','REVIEWER')")
     public Map<String,Object> status(UUID id){return status(access.current(),id);}
@@ -85,6 +123,24 @@ public class DocumentTaskService {
             case ""->"";
             default->"请检查文件是否损坏，或重新导出后上传。";
         };
+    }
+    public static byte[] head(org.springframework.web.multipart.MultipartFile file){
+        try(var input=file.getInputStream()){return input.readNBytes(8);}
+        catch(java.io.IOException e){throw new IllegalArgumentException("无法读取上传文件");}
+    }
+    public static boolean isPdf(byte[] head){
+        return head.length>=5&&head[0]=='%'&&head[1]=='P'&&head[2]=='D'&&head[3]=='F'&&head[4]=='-';
+    }
+    public static String imageMedia(byte[] head){
+        if(head.length>=8&&(head[0]&0xff)==0x89&&head[1]=='P'&&head[2]=='N'&&head[3]=='G')return "image/png";
+        if(head.length>=3&&(head[0]&0xff)==0xff&&(head[1]&0xff)==0xd8&&(head[2]&0xff)==0xff)return "image/jpeg";
+        return null;
+    }
+    public static String safeName(String original){
+        String name=Objects.toString(original,"document");
+        name=name.replace('\\','/');name=name.substring(name.lastIndexOf('/')+1).replaceAll("[\\r\\n\\x00]","_");
+        if(name.isBlank()||name.length()>180)name="document";
+        return name;
     }
     public static String sha256(Path file) throws Exception {
         try(var input=Files.newInputStream(file)){

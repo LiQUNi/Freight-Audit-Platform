@@ -21,6 +21,7 @@ public class DocumentTaskWorker {
     private final DocumentTaskRepository tasks;
     private final ContractRepository contracts;
     private final DocumentParser parser;
+    private final com.example.freightaudit.reconciliation.BillCandidateRepository bills;
     private final TenantAccess access;
     private final JdbcTemplate jdbc;
     private final boolean enabled;
@@ -32,8 +33,9 @@ public class DocumentTaskWorker {
     private final AtomicReference<UUID> running=new AtomicReference<>();
     private final AtomicReference<Thread> runningThread=new AtomicReference<>();
     public DocumentTaskWorker(DocumentTaskRepository tasks,ContractRepository contracts,DocumentParser parser,
+            com.example.freightaudit.reconciliation.BillCandidateRepository bills,
             TenantAccess access,JdbcTemplate jdbc,@Value("${audit.document.worker.enabled:true}") boolean enabled){
-        this.tasks=tasks;this.contracts=contracts;this.parser=parser;this.access=access;this.jdbc=jdbc;this.enabled=enabled;
+        this.tasks=tasks;this.contracts=contracts;this.parser=parser;this.bills=bills;this.access=access;this.jdbc=jdbc;this.enabled=enabled;
     }
     @jakarta.annotation.PreDestroy void shutdown(){executor.shutdownNow();}
 
@@ -87,28 +89,65 @@ public class DocumentTaskWorker {
         Thread thread=Thread.currentThread();runningThread.set(thread);
         try{
             var receipt=tasks.task(tenant,id);
-            byte[] bytes=tasks.sourceBytes(tenant,receipt.sourceDocumentId(),DocumentTaskService.MAX_BYTES);
+            byte[] bytes=null;
             IntConsumer progress=done->{
                 if(tasks.cancellationRequested(tenant,id))throw new Cancelled();
                 tasks.progress(tenant,id,done,0);
             };
-            if(DocumentTaskRepository.DOCX.equals(receipt.kind())){
-                try(var parsed=parser.parseDocx(bytes,progress)){
+            String kind=receipt.kind();
+            if(DocumentTaskRepository.IMAGE.equals(kind)||DocumentTaskRepository.BILL_IMAGE.equals(kind)){
+                var parts=tasks.imageParts(tenant,id);
+                try(var parsed=parser.parseImages(parts.size(),directory->{
+                    for(int index=0;index<parts.size();index++){
+                        String name=String.format(java.util.Locale.ROOT,"input-%03d.png",index+1);
+                        try(var output=java.nio.file.Files.newOutputStream(directory.resolve(name),java.nio.file.StandardOpenOption.CREATE_NEW)){
+                            tasks.copySource(tenant,parts.get(index),output);
+                        }
+                    }
+                },progress)){
                     if("READY".equals(parsed.status))tasks.finish(tenant,()->{
-                        UUID candidate=contracts.candidateDocxTask(tenant,receipt.sha256(),"",receipt.filename(),parsed);
-                        tasks.ready(tenant,id,candidate,parsed.blocks.size(),parsed.metrics);
+                        UUID candidate=DocumentTaskRepository.BILL_IMAGE.equals(kind)
+                            ?bills.candidateTask(tenant,id,receipt.sourceDocumentId(),receipt.sha256(),receipt.filename(),
+                                "IMAGE",contextText(tenant,id,"carrier"),contextText(tenant,id,"contract"),
+                                contextText(tenant,id,"statement"),parsed.pages).candidateId()
+                            :contracts.candidateImageTask(tenant,receipt.sha256(),"",receipt.filename(),parsed);
+                        tasks.ready(tenant,id,candidate,parsed.pages.size(),parsed.metrics);
+                        return null;
+                    });
+                    else tasks.fail(tenant,id,parsed.reason,parsed.metrics);
+                }
+            }else if(DocumentTaskRepository.BILL_PDF.equals(kind)){
+                bytes=tasks.sourceBytes(tenant,receipt.sourceDocumentId(),DocumentTaskService.MAX_BYTES);
+                try(var parsed=parser.parse(bytes,progress)){
+                    if("READY".equals(parsed.status))tasks.finish(tenant,()->{
+                        UUID candidate=bills.candidateTask(tenant,id,receipt.sourceDocumentId(),receipt.sha256(),receipt.filename(),
+                            "PDF",contextText(tenant,id,"carrier"),contextText(tenant,id,"contract"),
+                            contextText(tenant,id,"statement"),parsed.pages).candidateId();
+                        tasks.ready(tenant,id,candidate,parsed.pages.size(),parsed.metrics);
                         return null;
                     });
                     else tasks.fail(tenant,id,parsed.reason,parsed.metrics);
                 }
             }else{
-                try(var parsed=parser.parse(bytes,progress)){
-                    if("READY".equals(parsed.status))tasks.finish(tenant,()->{
-                        UUID candidate=contracts.candidatePdfTask(tenant,receipt.sha256(),"",receipt.filename(),parsed);
-                        tasks.ready(tenant,id,candidate,parsed.pages.size(),parsed.metrics);
-                        return null;
-                    });
-                    else tasks.fail(tenant,id,parsed.reason,parsed.metrics);
+                bytes=tasks.sourceBytes(tenant,receipt.sourceDocumentId(),DocumentTaskService.MAX_BYTES);
+                if(DocumentTaskRepository.DOCX.equals(kind)){
+                    try(var parsed=parser.parseDocx(bytes,progress)){
+                        if("READY".equals(parsed.status))tasks.finish(tenant,()->{
+                            UUID candidate=contracts.candidateDocxTask(tenant,receipt.sha256(),"",receipt.filename(),parsed);
+                            tasks.ready(tenant,id,candidate,parsed.blocks.size(),parsed.metrics);
+                            return null;
+                        });
+                        else tasks.fail(tenant,id,parsed.reason,parsed.metrics);
+                    }
+                }else{
+                    try(var parsed=parser.parse(bytes,progress)){
+                        if("READY".equals(parsed.status))tasks.finish(tenant,()->{
+                            UUID candidate=contracts.candidatePdfTask(tenant,receipt.sha256(),"",receipt.filename(),parsed);
+                            tasks.ready(tenant,id,candidate,parsed.pages.size(),parsed.metrics);
+                            return null;
+                        });
+                        else tasks.fail(tenant,id,parsed.reason,parsed.metrics);
+                    }
                 }
             }
         }catch(Cancelled cancelled){
@@ -125,6 +164,9 @@ public class DocumentTaskWorker {
                 log.error("文档任务{}失败状态未写入：{}",id,second.toString());
             }finally{if(interrupted)Thread.currentThread().interrupt();}
         }finally{runningThread.compareAndSet(thread,null);}
+    }
+    private String contextText(TenantContext tenant,UUID id,String key){
+        return Objects.toString(tasks.context(tenant,id).get(key),"");
     }
     private static String classify(Exception failure){
         if(failure instanceof IllegalStateException)return "PROCESSING_BUSY";

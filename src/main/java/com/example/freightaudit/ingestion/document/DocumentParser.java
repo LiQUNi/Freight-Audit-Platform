@@ -29,9 +29,12 @@ public class DocumentParser {
         public String text(){return String.join("\n",blocks.stream().map(ParsedBlock::text).toList());}
         @Override public synchronized void close(){if(closed)return;closed=true;try{clean(directory);}finally{slot.release();}}
     }
+    /** Streams one part into the sandbox directory without buffering the whole group in the heap. */
+    @FunctionalInterface public interface PartWriter {void write(Path directory) throws IOException;}
+
     public Parsed parse(byte[] bytes) throws IOException{return parse(bytes,null);}
     public Parsed parse(byte[] bytes,IntConsumer progress) throws IOException {
-        var run=execute("input.pdf",bytes,PdfDocumentWorker.class,192,progress);
+        var run=execute("input.pdf",directory->Files.write(directory.resolve("input.pdf"),bytes,StandardOpenOption.CREATE_NEW),PdfDocumentWorker.class,192,progress);
         try{
             if(!run.exited||run.result==null){run.handOff();return new Parsed("FAILED",run.exited?"WORKER_FAILED":"TIME_LIMIT",List.of(),run.metrics,run.directory,slot);}
             var json=run.result;
@@ -53,7 +56,7 @@ public class DocumentParser {
         }finally{run.close();}
     }
     public ParsedDocx parseDocx(byte[] bytes,IntConsumer progress) throws IOException {
-        var run=execute("input.docx",bytes,DocxDocumentWorker.class,256,progress);
+        var run=execute("input.docx",directory->Files.write(directory.resolve("input.docx"),bytes,StandardOpenOption.CREATE_NEW),DocxDocumentWorker.class,256,progress);
         try{
             if(!run.exited||run.result==null){run.handOff();return new ParsedDocx("FAILED",run.exited?"WORKER_FAILED":"TIME_LIMIT",List.of(),run.metrics,run.directory,slot);}
             var json=run.result;
@@ -80,6 +83,31 @@ public class DocumentParser {
             run.handOff();return new ParsedDocx("READY","",List.copyOf(blocks),run.metrics,run.directory,slot);
         }finally{run.close();}
     }
+    /** Ordered image parts (1..10) become OCR pages; each part is streamed to disk first. */
+    public Parsed parseImages(int count,PartWriter writer,IntConsumer progress) throws IOException {
+        if(count<1||count>10)throw new IllegalArgumentException("图片数量应为1至10张");
+        var run=execute(null,writer,ImageDocumentWorker.class,192,progress);
+        try{
+            if(!run.exited||run.result==null){run.handOff();return new Parsed("FAILED",run.exited?"WORKER_FAILED":"TIME_LIMIT",List.of(),run.metrics,run.directory,slot);}
+            var json=run.result;
+            if(!s(json,"status").equals("READY")||run.exitCode!=0){run.handOff();return new Parsed("FAILED",safeReason(s(json,"reason")),List.of(),run.metrics,run.directory,slot);}
+            if(json.path("inheritedSecrets").asInt(-1)!=0)throw new IOException("文档处理进程环境验证失败");
+            var pages=new ArrayList<ParsedPage>();int characters=0;
+            if(!json.path("pages").isArray()||json.path("pages").size()!=count)throw new IOException("图片处理结果页数无效");
+            for(var page:json.path("pages")){
+                int number=page.path("number").asInt(),width=page.path("width").asInt(),height=page.path("height").asInt();
+                String expected=String.format(Locale.ROOT,"page-%03d.png",pages.size()+1),text=s(page,"text");
+                if(number!=pages.size()+1||width<1||height<1||(long)width*height>12_000_000||!expected.equals(s(page,"image")))throw new IOException("图片处理页标识无效");
+                Path image=run.directory.resolve(expected);
+                if(!Files.isRegularFile(image)||Files.size(image)>48L*1024*1024)throw new IOException("页图无效或超限");
+                characters+=text.length();if(characters>2_000_000)throw new IOException("文字总量超限");
+                pages.add(new ParsedPage(number,width,height,s(page,"method"),text,write(page.path("anchors")),image));
+            }
+            run.metrics.put("inheritedSecrets","0");run.metrics.put("javaMaxHeapBytes","201326592");
+            run.handOff();return new Parsed("READY","",List.copyOf(pages),run.metrics,run.directory,slot);
+        }finally{run.close();}
+    }
+
     private static String safeReason(String reason){return reason.matches("[A-Z_]{1,50}")?reason:"WORKER_FAILED";}
 
     private final class SandboxRun implements AutoCloseable {
@@ -92,7 +120,7 @@ public class DocumentParser {
             try{clean(directory);}finally{if(!released){released=true;slot.release();}}
         }
     }
-    private SandboxRun execute(String name,byte[] bytes,Class<?> worker,int heapMegabytes,IntConsumer progress) throws IOException {
+    private SandboxRun execute(String inputName,PartWriter writer,Class<?> worker,int heapMegabytes,IntConsumer progress) throws IOException {
         if(!slot.tryAcquire())throw new IllegalStateException("文档解析正在占用本地处理槽，请稍后重试");
         Path directory=null;Process helper=null;boolean handedOff=false;
         try{
@@ -104,15 +132,15 @@ public class DocumentParser {
                 throw new IllegalStateException("文档隔离组件未安装或源码已变化，请先运行Setup-OcrWindows.ps1");
             verifyOcr(project);
             Path work=project.resolve("work/document-processing");Files.createDirectories(work);
-            directory=Files.createTempDirectory(work,name.replace('.','-')+"-").toAbsolutePath();
-            Files.write(directory.resolve(name),bytes,StandardOpenOption.CREATE_NEW);
+            directory=Files.createTempDirectory(work,"document-").toAbsolutePath();
+            writer.write(directory);
             var command=new ArrayList<String>(List.of(sandbox.toString(),directory.toString(),Path.of(System.getProperty("java.home"),"bin/java.exe").toString(),
                 "-Xms16m","-Xmx"+heapMegabytes+"m","-XX:MaxMetaspaceSize=96m","-XX:ReservedCodeCacheSize=32m","-Xss512k","-XX:ActiveProcessorCount=2","-XX:+UseSerialGC","-Djava.awt.headless=true","-Djava.io.tmpdir="+directory));
             String classpath=Arrays.stream(System.getProperty("java.class.path").split(java.util.regex.Pattern.quote(File.pathSeparator))).map(p->project.resolve(p).normalize().toString()).collect(java.util.stream.Collectors.joining(File.pathSeparator));
             if(classpath.endsWith(".jar")&&!classpath.contains(File.pathSeparator)){
                 command.addAll(List.of("-Dloader.main="+worker.getName(),"-cp",classpath,"org.springframework.boot.loader.launch.PropertiesLauncher"));
             }else command.addAll(List.of("-cp",classpath,worker.getName()));
-            command.addAll(List.of(directory.resolve(name).toString(),project.resolve("tools/ocr/tesseract.exe").toString(),project.resolve("tools/tessdata").toString()));
+            command.addAll(List.of(inputName==null?directory.toString():directory.resolve(inputName).toString(),project.resolve("tools/ocr/tesseract.exe").toString(),project.resolve("tools/tessdata").toString()));
             var builder=new ProcessBuilder(command).directory(directory.toFile()).redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD);
             // Native Windows loader needs SystemRoot. No model/database credentials,
             // JVM option injection or proxy configuration is inherited by the worker.

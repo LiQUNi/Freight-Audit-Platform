@@ -3,6 +3,7 @@ package com.example.freightaudit.contract;
 import static com.example.freightaudit.Json.*;
 import com.example.freightaudit.security.*;
 import java.io.*;
+import java.nio.file.*;
 import java.util.*;
 import java.util.function.Supplier;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -11,8 +12,8 @@ import org.springframework.stereotype.Repository;
 /** Persistent receipt/parse task storage. Every operation requires a verified tenant. */
 @Repository
 public class DocumentTaskRepository {
-    public static final String PDF="CONTRACT_PDF",DOCX="CONTRACT_DOCX";
-    public static final int MAX_PENDING_PER_SPACE=3,MAX_BACKLOG=20;
+    public static final String PDF="CONTRACT_PDF",DOCX="CONTRACT_DOCX",IMAGE="CONTRACT_IMAGE",BILL_PDF="BILL_PDF",BILL_IMAGE="BILL_IMAGE";
+    public static final int MAX_PENDING_PER_SPACE=3,MAX_BACKLOG=20,MAX_IMAGES=10;
     private final JdbcTemplate jdbc;
     private final TenantTransactions transactions;
     public DocumentTaskRepository(JdbcTemplate jdbc,TenantTransactions transactions){this.jdbc=jdbc;this.transactions=transactions;}
@@ -24,6 +25,10 @@ public class DocumentTaskRepository {
         rows.getString("diagnostic"),rows.getInt("progress_done"),rows.getInt("progress_total"),rows.getInt("attempts"));
 
     public Receipt receive(TenantContext tenant,String kind,String sha256,String filename,String mediaType,long size,InputStream content) throws IOException {
+        return receive(tenant,kind,sha256,filename,mediaType,size,content,Map.of());
+    }
+    public Receipt receive(TenantContext tenant,String kind,String sha256,String filename,String mediaType,long size,InputStream content,
+            Map<String,Object> context) throws IOException {
         return transactions.write(tenant,()->{
             var existing=jdbc.query("select * from document_task where space=? and kind=? and sha256=? and status in ('QUEUED','RUNNING','READY')",
                 RECEIPT,tenant.tenant(),kind,sha256);
@@ -32,23 +37,90 @@ public class DocumentTaskRepository {
             if(pending>=MAX_PENDING_PER_SPACE)throw new IllegalStateException("当前空间已有"+MAX_PENDING_PER_SPACE+"个文档在排队或处理，请等待完成后再上传");
             int backlog=jdbc.queryForObject("select audit_document_backlog()",Integer.class);
             if(backlog>=MAX_BACKLOG)throw new IllegalStateException("平台文档处理队列已满，请稍后重试");
-            UUID source=jdbc.query("select id from source_document where space=? and kind='CONTRACT' and sha256=? and content is not null",
-                (rows,index)->rows.getObject(1,UUID.class),tenant.tenant(),sha256).stream().findFirst().orElse(null);
+            String documentKind=documentKind(kind);
+            UUID source=jdbc.query("select id from source_document where space=? and kind=? and sha256=? and content is not null",
+                (rows,index)->rows.getObject(1,UUID.class),tenant.tenant(),documentKind,sha256).stream().findFirst().orElse(null);
             if(source==null){
                 source=UUID.randomUUID();UUID document=source;
                 jdbc.update(connection->{
-                    var statement=connection.prepareStatement("insert into source_document(id,space,kind,sha256,media_type,filename,byte_size,uploaded_by,content) values(?,?,'CONTRACT',?,?,?,?,?,?)");
-                    statement.setObject(1,document);statement.setString(2,tenant.tenant());statement.setString(3,sha256);
-                    statement.setString(4,mediaType);statement.setString(5,filename);statement.setLong(6,size);
-                    statement.setString(7,tenant.actor());statement.setBinaryStream(8,content,size);return statement;
+                    var statement=connection.prepareStatement("insert into source_document(id,space,kind,sha256,media_type,filename,byte_size,uploaded_by,content) values(?,?,?,?,?,?,?,?,?)");
+                    statement.setObject(1,document);statement.setString(2,tenant.tenant());statement.setString(3,documentKind);statement.setString(4,sha256);
+                    statement.setString(5,mediaType);statement.setString(6,filename);statement.setLong(7,size);
+                    statement.setString(8,tenant.actor());statement.setBinaryStream(9,content,size);return statement;
                 });
             }
             UUID id=UUID.randomUUID();
-            jdbc.update("insert into document_task(id,space,kind,sha256,filename,media_type,byte_size,source_document_id,created_by,created_role) values(?,?,?,?,?,?,?,?,?,?)",
-                id,tenant.tenant(),kind,sha256,filename,mediaType,size,source,tenant.actor(),tenant.organizationRole());
+            jdbc.update("insert into document_task(id,space,kind,sha256,filename,media_type,byte_size,source_document_id,created_by,created_role,context) values(?,?,?,?,?,?,?,?,?,?,?::jsonb)",
+                id,tenant.tenant(),kind,sha256,filename,mediaType,size,source,tenant.actor(),tenant.organizationRole(),write(context));
             event(tenant,"DOCUMENT_TASK_QUEUED",id,Map.of("kind",kind,"bytes",size));
             return new Receipt(id,kind,"QUEUED",sha256,filename,null,source,"",0,0,0);
         });
+    }
+    /** One ordered image group: every part is its own immutable original, the task keeps the group identity. */
+    public record Part(String filename,String mediaType,long size,String sha256,Path content) {}
+    public Receipt receiveImages(TenantContext tenant,String kind,String groupSha256,List<Part> parts,Map<String,Object> context) throws IOException {
+        if(parts.isEmpty()||parts.size()>MAX_IMAGES)throw new IllegalArgumentException("一次上传1至10张图片");
+        return transactions.write(tenant,()->{
+            var existing=jdbc.query("select * from document_task where space=? and kind=? and sha256=? and status in ('QUEUED','RUNNING','READY')",
+                RECEIPT,tenant.tenant(),kind,groupSha256);
+            if(!existing.isEmpty())return existing.getFirst();
+            int pending=jdbc.queryForObject("select count(*) from document_task where space=? and status in ('QUEUED','RUNNING')",Integer.class,tenant.tenant());
+            if(pending>=MAX_PENDING_PER_SPACE)throw new IllegalStateException("当前空间已有"+MAX_PENDING_PER_SPACE+"个文档在排队或处理，请等待完成后再上传");
+            int backlog=jdbc.queryForObject("select audit_document_backlog()",Integer.class);
+            if(backlog>=MAX_BACKLOG)throw new IllegalStateException("平台文档处理队列已满，请稍后重试");
+            String documentKind=documentKind(kind);
+            var sources=new ArrayList<UUID>();
+            long total=0;
+            for(var part:parts){
+                total+=part.size();
+                UUID source=jdbc.query("select id from source_document where space=? and kind=? and sha256=? and content is not null",
+                    (rows,index)->rows.getObject(1,UUID.class),tenant.tenant(),documentKind,part.sha256()).stream().findFirst().orElse(null);
+                if(source==null){
+                    source=UUID.randomUUID();UUID document=source;
+                    jdbc.update(connection->{
+                        var statement=connection.prepareStatement("insert into source_document(id,space,kind,sha256,media_type,filename,byte_size,uploaded_by,content) values(?,?,?,?,?,?,?,?,?)");
+                        statement.setObject(1,document);statement.setString(2,tenant.tenant());statement.setString(3,documentKind);statement.setString(4,part.sha256());
+                        statement.setString(5,part.mediaType());statement.setString(6,part.filename());statement.setLong(7,part.size());
+                        statement.setString(8,tenant.actor());
+                        try{statement.setBinaryStream(9,Files.newInputStream(part.content()),part.size());}
+                        catch(IOException e){throw new UncheckedIOException(e);}
+                        return statement;
+                    });
+                }
+                sources.add(source);
+            }
+            UUID id=UUID.randomUUID();
+            jdbc.update("insert into document_task(id,space,kind,sha256,filename,media_type,byte_size,source_document_id,created_by,created_role,context) values(?,?,?,?,?,?,?,?,?,?,?::jsonb)",
+                id,tenant.tenant(),kind,groupSha256,parts.getFirst().filename()+(parts.size()>1?" 等"+parts.size()+"张":""),
+                "image/png",total,sources.getFirst(),tenant.actor(),tenant.organizationRole(),write(context));
+            for(int index=0;index<sources.size();index++)
+                jdbc.update("insert into document_task_image(space,task_id,ordinal,source_document_id) values(?,?,?,?)",
+                    tenant.tenant(),id,index+1,sources.get(index));
+            event(tenant,"DOCUMENT_TASK_QUEUED",id,Map.of("kind",kind,"bytes",total,"images",parts.size()));
+            return new Receipt(id,kind,"QUEUED",groupSha256,parts.getFirst().filename(),null,sources.getFirst(),"",0,0,0);
+        });
+    }
+    private static String documentKind(String kind){
+        return kind.startsWith("BILL_")?"INVOICE":"CONTRACT";
+    }
+    public List<UUID> imageParts(TenantContext tenant,UUID task){
+        return transactions.read(tenant,()->jdbc.query("select source_document_id from document_task_image where space=? and task_id=? order by ordinal",
+            (rows,index)->rows.getObject(1,UUID.class),tenant.tenant(),task));
+    }
+    @SuppressWarnings("unchecked")
+    public Map<String,Object> context(TenantContext tenant,UUID task){
+        return transactions.read(tenant,()->{
+            String json=jdbc.queryForObject("select context::text from document_task where space=? and id=?",String.class,tenant.tenant(),task);
+            return (Map<String,Object>)com.example.freightaudit.Json.MAPPER.convertValue(
+                com.example.freightaudit.Json.parse(json),Map.class);
+        });
+    }
+    public void copySource(TenantContext tenant,UUID sourceDocument,OutputStream output){
+        transactions.read(tenant,()->jdbc.query("select content from source_document where space=? and id=? and content is not null",rows->{
+            if(!rows.next())throw new org.springframework.dao.EmptyResultDataAccessException(1);
+            try(var input=rows.getBinaryStream(1)){input.transferTo(output);}catch(IOException e){throw new UncheckedIOException(e);}
+            return null;
+        },tenant.tenant(),sourceDocument));
     }
     public Receipt task(TenantContext tenant,UUID id){
         return transactions.read(tenant,()->jdbc.queryForObject("select * from document_task where space=? and id=?",RECEIPT,tenant.tenant(),id));

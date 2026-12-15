@@ -17,15 +17,20 @@ public final class ContractFieldEvidence {
     public record Review(String termsHash,List<Item> items,boolean confirmed){}
 
     public static List<Map<String,Object>> validate(JsonNode terms,List<Item> items,List<Map<String,Object>> pages){
-        return validateUnits(terms,items,pages,"page_number",false);
+        return validateUnits(terms,items,pages,"page_number",false,"PDF");
+    }
+
+    /** Image receipts use the same page/word anchors as PDF pages. */
+    public static List<Map<String,Object>> validateImages(JsonNode terms,List<Item> items,List<Map<String,Object>> pages){
+        return validateUnits(terms,items,pages,"page_number",false,"IMAGE");
     }
 
     /** DOCX evidence uses paragraph/cell/image blocks; a fabricated page number is not accepted. */
     public static List<Map<String,Object>> validateBlocks(JsonNode terms,List<Item> items,List<Map<String,Object>> blocks){
-        return validateUnits(terms,items,blocks,"block_number",true);
+        return validateUnits(terms,items,blocks,"block_number",true,"DOCX");
     }
 
-    private static List<Map<String,Object>> validateUnits(JsonNode terms,List<Item> items,List<Map<String,Object>> units,String numberKey,boolean blocks){
+    private static List<Map<String,Object>> validateUnits(JsonNode terms,List<Item> items,List<Map<String,Object>> units,String numberKey,boolean blocks,String source){
         if(items==null||items.size()!=FIELDS.size())throw new IllegalArgumentException("请逐项复核全部"+FIELDS.size()+"个合同参数");
         var seen=new HashSet<String>();var checked=new ArrayList<Map<String,Object>>();
         for(var item:items){
@@ -59,7 +64,7 @@ public final class ContractFieldEvidence {
             entry.put("page",blocks?0:item.page());
             if(blocks)entry.put("block",number);
             entry.put("quote",quote);entry.put("anchors",List.copyOf(references));entry.put("reason",reason);
-            entry.put("normalization","literal-units-1");entry.put("source",blocks?"DOCX":"PDF");
+            entry.put("normalization","literal-units-1");entry.put("source",source);
             checked.add(Map.copyOf(entry));
         }
         return List.copyOf(checked);

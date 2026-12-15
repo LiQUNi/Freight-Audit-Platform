@@ -230,7 +230,7 @@ async function relations(w){
  const history=box('复算记录',table('版本|承运商 / 合同|运单|收费|状态|操作',list.map(x=>[
   esc(x.name),esc(x.carrier)+' / '+esc(x.contract_number),esc(String(x.shipments))+' 票',esc(String(x.charges))+' 条',
   status(x.run_status||x.status),link('/relations?input='+x.id,'查看复算')])));
- root.innerHTML=form+history+'<div id="relation-detail"></div>';
+ root.innerHTML=form+history+'<div id="bill-panel"></div><div id="relation-detail"></div>';
  if($('#relation-form')){
   const element=$('#relation-form');let hash='';
   element.oninput=()=>{hash='';$('#relation-preview').textContent='';$('#relation-submit').textContent='预览并校验'};
@@ -254,6 +254,136 @@ async function relations(w){
   };
  }
  if(id)await relationDetail(id,w.manage);
+ await billsPanel(contracts,w);
+}
+async function billsPanel(contracts,w){
+ const host=$('#bill-panel');if(!host)return;
+ if(!w.manage||!contracts.length){host.innerHTML='';return}
+ host.innerHTML=box('账单原件：图片或 PDF','<p>上传承运商账单原件（PDF，或按顺序多选的 PNG/JPEG 图片）。解析完成后对照页图逐行录入账单明细并选择依据文字；确认后写入新收费关系，按已发布合同复算。</p>'+
+  '<form id="bill-upload"><div class="filters"><label>已发布合同<select name="contractKey" required>'+contracts.map(c=>'<option value="'+esc(c.carrier+'|'+c.contract)+'">'+esc(c.carrier)+' / '+esc(c.contract)+'</option>').join('')+'</select></label>'+input('statement','账单号')+
+  '<label>账单原件<input type="file" name="file" accept="application/pdf,.pdf,.png,.jpg,.jpeg,image/png,image/jpeg" multiple required></label></div>'+
+  '<p id="bill-upload-status" role="status"></p><div class="actions"><button id="bill-upload-submit">上传并解析</button></div></form>')+
+  '<div id="bill-list"></div><div id="bill-detail"></div>';
+ const form=$('#bill-upload');
+ form.onsubmit=async e=>{
+  e.preventDefault();
+  const data=new FormData(form),hint=$('#bill-upload-status');
+  const key=String(data.get('contractKey')||''),at=key.lastIndexOf('|');
+  if(at<0)return warn(Error('请选择已发布合同'));
+  data.set('carrier',key.slice(0,at));data.set('contract',key.slice(at+1));
+  hint.textContent='正在上传并进入解析队列…';
+  try{const r=await api('/api/relations/bills/uploads',{method:'POST',headers:{'X-CSRF-TOKEN':csrf},body:data});
+   await watchBill(r.taskId,hint);await renderBillList();
+  }catch(err){warn(err);hint.textContent=''}
+ };
+ await renderBillList();
+}
+async function renderBillList(){
+ const target=$('#bill-list');if(!target)return;
+ let list=[];try{list=await api('/api/relations/bills')}catch(e){return}
+ target.innerHTML=list.length?table('账单号|承运商 / 合同|来源|页数|行数|状态|上传时间|操作',list.map(b=>[
+  esc(b.statement_number),esc(b.carrier)+' / '+esc(b.contract_number),b.source_kind==='IMAGE'?'图片':'PDF',
+  esc(String(b.page_count)),esc(String(b.line_count)),status(b.status),when(b.filled_at),
+  b.status==='CONFIRMED'&&b.input_revision_id?link('/relations?input='+b.input_revision_id,'查看复算'):'<button type="button" data-bill-open="'+esc(b.id)+'">核对并确认</button>'
+ ])):'<p>尚未上传账单原件；CSV/XLSX 账单仍可在上方表单导入。</p>';
+ target.querySelectorAll('[data-bill-open]').forEach(btn=>btn.onclick=()=>renderBill(btn.dataset.billOpen).catch(warn));
+}
+async function watchBill(taskId,hint){
+ for(let attempt=0;attempt<150;attempt++){
+  const r=await api('/api/relations/bills/tasks/'+enc(taskId));
+  hint.textContent='解析任务 '+String(taskId).slice(0,8)+' · '+(labels[r.status]||r.status)+(r.diagnostic?' · '+r.diagnostic:'');
+  if(r.status==='READY'&&r.billId){await renderBill(r.billId);return}
+  if(r.status==='FAILED'||r.status==='CANCELLED'){hint.textContent+=' · 原件已保留，可重新上传';return}
+  await new Promise(resolve=>setTimeout(resolve,2000));
+ }
+ hint.textContent='解析仍在进行，稍后刷新本页查看结果。';
+}
+async function renderBill(id){
+ const host=$('#bill-detail');if(!host)return;
+ const data=await api('/api/relations/bills/'+enc(id));
+ const confirmed=data.status==='CONFIRMED';
+ const lines=(data.lines||[]).map(l=>({lineNumber:l.line_number,externalLineId:l.external_line_id,tracking:l.tracking_raw,
+  feeCode:l.fee_code,lineKind:l.line_kind,referenceLine:l.reference_line,billedGrams:l.billed_grams,amountCents:l.amount_cents,
+  sourcePage:l.source_page,anchorIds:JSON.parse(l.anchors||'[]').map(a=>a.id),note:l.note}));
+ if(!lines.length)lines.push({lineNumber:1,externalLineId:'',tracking:'',feeCode:'BASE',lineKind:'ORIGINAL',referenceLine:'',billedGrams:null,amountCents:null,sourcePage:null,anchorIds:[],note:''});
+ let active=0;
+ host.innerHTML=box('账单候选 · '+esc(data.statement_number),
+  '<p>'+esc(data.carrier)+' / '+esc(data.contract_number)+' · '+(data.source_kind==='IMAGE'?'图片原件':'PDF 原件')+' · '+status(data.status)+
+  (confirmed&&data.input_revision_id?' · '+link('/relations?input='+data.input_revision_id,'查看复算结果'):'')+'</p>'+
+  (confirmed?'<p class="notice">该候选已确认并写入收费关系，明细不可改写。</p>':'')+
+  '<div class="actions"><button type="button" id="bill-add-line">添加一行</button><button type="button" id="bill-save-lines">保存明细</button><button type="button" id="bill-confirm">确认并复算</button>'+link('/api/relations/bills/'+enc(id)+'/source','查看账单原件','btn quiet')+'</div>'+
+  '<p id="bill-line-status" role="status"></p><div id="bill-lines"></div><div id="bill-pages"></div>');
+ const drawLines=()=>{
+  const target=$('#bill-lines');
+  target.innerHTML='<div class="table-wrap"><table style="min-width:1100px"><thead><tr><th>行</th><th>账单行号</th><th>运单号</th><th>类型</th><th>费目</th><th>原行号</th><th>计费克</th><th>金额（分）</th><th>依据</th><th>说明</th><th></th></tr></thead><tbody>'+
+   lines.map((line,index)=>'<tr data-line-row="'+index+'" class="'+(index===active?'active':'')+'"><td>'+esc(String(line.lineNumber))+'</td>'+
+    '<td><input data-index="'+index+'" data-field="externalLineId" value="'+esc(line.externalLineId)+'" size="5"></td>'+
+    '<td><input data-index="'+index+'" data-field="tracking" value="'+esc(line.tracking)+'" size="13"></td>'+
+    '<td><select data-index="'+index+'" data-field="lineKind">'+[['ORIGINAL','原始收费'],['SUPPLEMENT','补收'],['CREDIT','冲销']].map(([k,v])=>'<option value="'+k+'" '+(line.lineKind===k?'selected':'')+'>'+v+'</option>').join('')+'</select></td>'+
+    '<td><input data-index="'+index+'" data-field="feeCode" value="'+esc(line.lineKind==='ORIGINAL'?line.feeCode:'')+'" size="7" '+(line.lineKind==='ORIGINAL'?'':'disabled')+'></td>'+
+    '<td><input data-index="'+index+'" data-field="referenceLine" value="'+esc(line.referenceLine)+'" size="5" '+(line.lineKind==='ORIGINAL'?'disabled':'')+'></td>'+
+    '<td><input type="number" min="0" data-index="'+index+'" data-field="billedGrams" value="'+(line.billedGrams==null?'':esc(String(line.billedGrams)))+'"></td>'+
+    '<td><input type="number" data-index="'+index+'" data-field="amountCents" value="'+(line.amountCents==null?'':esc(String(line.amountCents)))+'"></td>'+
+    '<td><small>'+esc(line.sourcePage?('第 '+line.sourcePage+' 页 · '+line.anchorIds.length+' 处'):'人工录入')+'</small></td>'+
+    '<td><input data-index="'+index+'" data-field="note" value="'+esc(line.note)+'" size="10"></td>'+
+    '<td><button type="button" data-line-pick="'+index+'">选中</button><button type="button" data-line-remove="'+index+'">删除</button></td></tr>').join('')+
+   '</tbody></table></div>';
+  target.querySelectorAll('input,select').forEach(el=>{
+   el.onchange=()=>{
+    const index=Number(el.dataset.index),field=el.dataset.field;
+    lines[index][field]=el.type==='number'?(el.value===''?null:Number(el.value)):el.value;
+    if(field==='lineKind')drawLines();
+   };
+  });
+  target.querySelectorAll('[data-line-pick]').forEach(btn=>btn.onclick=()=>{
+   active=Number(btn.dataset.linePick);drawLines();
+   $('#bill-line-status').textContent='已选中第 '+lines[active].lineNumber+' 行，点击下方识别文字加入该行依据。';
+  });
+  target.querySelectorAll('[data-line-remove]').forEach(btn=>btn.onclick=()=>{
+   if(lines.length<2){warn(Error('至少保留一行'));return}
+   lines.splice(Number(btn.dataset.lineRemove),1);active=0;drawLines();
+  });
+ };
+ const drawPages=()=>{
+  const target=$('#bill-pages');
+  if(!(data.pages||[]).length){target.innerHTML='';return}
+  target.innerHTML='<h3>账单原件页图与识别文字</h3><p>先选中明细行，再点击文字把位置加入该行依据。</p>'+data.pages.map(p=>{
+   const anchors=JSON.parse(p.anchors||'[]');
+   return '<section class="document-page"><h4>第 '+p.page_number+' 页 · '+(p.method==='OCR'?'本地OCR，需人工核对':'PDF文本')+'</h4><div class="page-canvas"><img loading="lazy" alt="账单第 '+p.page_number+' 页" src="/api/tariffs/candidates/'+enc(data.candidate_id)+'/pages/'+p.page_number+'/image"><svg viewBox="0 0 '+Number(p.width)+' '+Number(p.height)+'" aria-hidden="true">'+anchors.map(a=>'<rect id="bill-anchor-'+esc(a.id)+'" x="'+Number(a.x)+'" y="'+Number(a.y)+'" width="'+Number(a.width)+'" height="'+Number(a.height)+'"/>').join('')+'</svg></div><details><summary>查看识别文字与定位</summary><div class="page-anchors">'+anchors.map(a=>'<button type="button" data-bill-anchor="'+esc(a.id)+'" data-bill-page="'+p.page_number+'">'+esc(a.text)+'</button>').join(' ')+'</div></details></section>';
+  }).join('');
+  target.querySelectorAll('[data-bill-anchor]').forEach(btn=>btn.onclick=()=>{
+   const page=Number(btn.dataset.billPage),line=lines[active];
+   if(!line)return;
+   if(line.sourcePage!==page){line.sourcePage=page;line.anchorIds=[];}
+   if(!line.anchorIds.includes(btn.dataset.billAnchor))line.anchorIds.push(btn.dataset.billAnchor);
+   const rect=target.querySelector('#bill-anchor-'+CSS.escape(btn.dataset.billAnchor));
+   if(rect){rect.classList.add('active');rect.scrollIntoView({block:'center',behavior:'instant'});}
+   drawLines();
+  });
+ };
+ if(confirmed){
+  $('#bill-add-line').disabled=true;$('#bill-save-lines').disabled=true;$('#bill-confirm').disabled=true;
+ }else{
+  $('#bill-add-line').onclick=()=>{
+   lines.push({lineNumber:lines.length+1,externalLineId:'',tracking:'',feeCode:'BASE',lineKind:'ORIGINAL',referenceLine:'',billedGrams:null,amountCents:null,sourcePage:null,anchorIds:[],note:''});
+   active=lines.length-1;drawLines();
+  };
+  $('#bill-save-lines').onclick=async()=>{
+   try{
+    await api('/api/relations/bills/'+enc(id)+'/lines',{method:'PUT',headers:{'X-CSRF-TOKEN':csrf,'Content-Type':'application/json'},body:JSON.stringify({lines:lines.map(line=>({
+     line_number:line.lineNumber,external_line_id:line.externalLineId,tracking:line.tracking,fee_code:line.feeCode,
+     line_kind:line.lineKind,reference_line:line.referenceLine,billed_grams:line.billedGrams,amount_cents:line.amountCents,
+     source_page:line.sourcePage,anchor_ids:line.anchorIds,note:line.note}))})});
+    $('#bill-line-status').textContent='明细已保存。';await renderBillList();
+   }catch(err){warn(err)}
+  };
+  $('#bill-confirm').onclick=async()=>{
+   if(!confirm('确认后账单明细写入收费关系并按已发布合同复算，是否继续？'))return;
+   try{const r=await api('/api/relations/bills/'+enc(id)+'/confirm',{method:'POST',headers:{'X-CSRF-TOKEN':csrf}});location.href='/relations?input='+r.id}
+   catch(err){warn(err)}
+  };
+ }
+ drawLines();drawPages();
 }
 function caseStatus(c){return status(c.statusLabel||c.status)}
 function caseAction(id,op,version,fields,label,quiet){
@@ -518,7 +648,7 @@ async function tariffs(w){
  })),'1200px')+(canDraft?box(contractSource?'更正合同草稿（新修订）':'新增合同草稿',contractForm(contractDraft,contractSource)):'')+'<div id="contractDiff"></div>';
  if($('#tariff')){
  const panel=document.createElement('section');
-  panel.innerHTML='<h2>上传合同原件</h2><p>支持文本或扫描 PDF（最多 30 页）与 DOCX（正文、表格、嵌图），单文件不超过 20 MiB。上传后进入持久任务队列，由本地受限进程逐项解析；可关闭页面稍后回到本页查看。处理完成的原件用于填写费率并逐项复核。</p><form id="contractPdf"><input type="file" name="file" accept="application/pdf,.pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" required><button>上传并处理</button></form><p id="sourceStatus" role="status"></p><p id="uploadProgress" role="status" hidden></p><div id="uploadTasks"></div>'+(w.model?'<h3>或粘贴合同条款</h3><textarea id="termsText" maxlength="6000" rows="5" placeholder="粘贴合同中的中美线路计费条款"></textarea><button id="suggest">提取并填写草稿</button>':'<p>模型未配置，请上传原件后手工填写草稿。</p>')+'<div id="quotes"></div>';
+  panel.innerHTML='<h2>上传合同原件</h2><p>支持文本或扫描 PDF（最多 30 页）、DOCX（正文、表格、嵌图）以及 1 至 10 张按顺序的 PNG/JPEG 图片（单张 ≤10 MiB、整组 ≤50 MiB），PDF/DOCX 单文件不超过 20 MiB。上传后进入持久任务队列，由本地受限进程逐项解析；可关闭页面稍后回到本页查看。处理完成的原件用于填写费率并逐项复核。</p><form id="contractPdf"><input type="file" name="file" accept="application/pdf,.pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.png,.jpg,.jpeg,image/png,image/jpeg" multiple required><button>上传并处理</button></form><p id="sourceStatus" role="status"></p><p id="uploadProgress" role="status" hidden></p><div id="uploadTasks"></div>'+(w.model?'<h3>或粘贴合同条款</h3><textarea id="termsText" maxlength="6000" rows="5" placeholder="粘贴合同中的中美线路计费条款"></textarea><button id="suggest">提取并填写草稿</button>':'<p>模型未配置，请上传原件后手工填写草稿。</p>')+'<div id="quotes"></div>';
  $('#tariff').parentNode.before(panel);
   const uploadStatus={QUEUED:'排队中',RUNNING:'处理中',READY:'已完成',FAILED:'失败',CANCELLED:'已取消'};
   let polling=null;
@@ -586,7 +716,7 @@ async function tariffs(w){
     let list=[];
     try{list=await api('/api/tariffs/uploads')}catch(e){return}
     target.innerHTML=list.length?table('原件|类型|状态|进度|上传时间|操作',list.map(t=>[
-      esc(t.filename),t.kind==='CONTRACT_DOCX'?'DOCX':'PDF',status(t.status),
+      esc(t.filename),t.kind==='CONTRACT_DOCX'?'DOCX':t.kind==='CONTRACT_IMAGE'?'图片':'PDF',status(t.status),
       t.status==='RUNNING'?esc(String(t.progress_done))+(t.progress_total?' / '+esc(String(t.progress_total)):'')+' 项':t.status==='READY'?esc(String(t.progress_total))+' 项':'—',
       when(t.created_at),
       t.status==='READY'?'<button type="button" data-task-load="'+esc(t.id)+'">载入候选</button>':(t.status==='QUEUED'||t.status==='RUNNING')?'<button type="button" data-task-watch="'+esc(t.id)+'">查看进度</button>':'—'

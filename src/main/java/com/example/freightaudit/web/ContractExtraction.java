@@ -50,26 +50,31 @@ public class ContractExtraction {
     /** 20 MiB streaming receipt: the original is stored once, parsing continues in a persistent task. */
     @PostMapping(value="/api/tariffs/uploads",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
     @PreAuthorize("hasAnyRole('OWNER','MANAGER','ADMIN','LOGISTICS')")
-    public Map<String,Object> upload(@RequestParam MultipartFile file) throws Exception{
-        if(file.isEmpty()||file.getSize()>DocumentTaskService.MAX_BYTES)throw new IllegalArgumentException("合同原件限 20 MiB 以内");
-        String name=safeName(file.getOriginalFilename());
-        Path directory=Path.of("work/document-processing");Files.createDirectories(directory);
-        Path temp=Files.createTempFile(directory,"upload-",".bin");
-        boolean handed=false;
-        try{
-            try(var input=file.getInputStream();var output=Files.newOutputStream(temp)){input.transferTo(output);}
-            long size=Files.size(temp);
-            if(size==0)throw new IllegalArgumentException("上传文件为空");
-            String sha=DocumentTaskService.sha256(temp);
-            byte[] head;try(var input=Files.newInputStream(temp)){head=input.readNBytes(8);}
-            String kind,media;
-            if(head.length>=5&&head[0]=='%'&&head[1]=='P'&&head[2]=='D'&&head[3]=='F'&&head[4]=='-'){kind=DocumentTaskRepository.PDF;media="application/pdf";}
-            else if(head.length>=2&&head[0]=='P'&&head[1]=='K'&&name.toLowerCase(Locale.ROOT).endsWith(".docx")){
-                kind=DocumentTaskRepository.DOCX;media="application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-            }else throw new IllegalArgumentException("仅支持 PDF 或 DOCX 合同原件");
-            handed=true;
-            return uploads.receive(new DocumentTaskService.Upload(kind,name,media,size,sha,temp));
-        }finally{if(!handed)Files.deleteIfExists(temp);}
+    public Map<String,Object> upload(@RequestParam("file") List<MultipartFile> files) throws Exception{
+        var usable=files==null?List.<MultipartFile>of():files.stream().filter(file->file!=null&&!file.isEmpty()).toList();
+        if(usable.isEmpty())throw new IllegalArgumentException("请选择合同原件");
+        var first=usable.getFirst();
+        String name=safeName(first.getOriginalFilename());
+        byte[] head=DocumentTaskService.head(first);
+        if(DocumentTaskService.isPdf(head)||(head.length>=2&&head[0]=='P'&&head[1]=='K'&&name.toLowerCase(Locale.ROOT).endsWith(".docx"))){
+            if(usable.size()>1)throw new IllegalArgumentException("PDF 或 DOCX 合同请单个上传，图片合同请按顺序多选");
+            if(first.getSize()>DocumentTaskService.MAX_BYTES)throw new IllegalArgumentException("合同原件限 20 MiB 以内");
+            Path directory=Path.of("work/document-processing");Files.createDirectories(directory);
+            Path temp=Files.createTempFile(directory,"upload-",".bin");
+            boolean handed=false;
+            try{
+                try(var input=first.getInputStream();var output=Files.newOutputStream(temp)){input.transferTo(output);}
+                long size=Files.size(temp);
+                if(size==0)throw new IllegalArgumentException("上传文件为空");
+                String sha=DocumentTaskService.sha256(temp);
+                String kind,media;
+                if(DocumentTaskService.isPdf(head)){kind=DocumentTaskRepository.PDF;media="application/pdf";}
+                else{kind=DocumentTaskRepository.DOCX;media="application/vnd.openxmlformats-officedocument.wordprocessingml.document";}
+                handed=true;
+                return uploads.receive(new DocumentTaskService.Upload(kind,name,media,size,sha,temp));
+            }finally{if(!handed)Files.deleteIfExists(temp);}
+        }
+        return uploads.receiveImages(DocumentTaskRepository.IMAGE,usable,Map.of());
     }
 
     @GetMapping("/api/tariffs/uploads")
