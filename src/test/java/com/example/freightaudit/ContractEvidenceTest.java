@@ -21,26 +21,32 @@ import org.testcontainers.containers.PostgreSQLContainer;
 
 class ContractEvidenceTest {
     static String payload(){return """
-        {"carrier":"CN","contract":"EVIDENCE","from":"2026-01-01","through":"2026-12-31","divisor":5000,
-         "firstGrams":500,"stepGrams":100,"firstCents":2800,"stepCents":400,"remoteFeeCents":1200,"peakBps":800}
+        {"carrier":"CN","contract":"EVIDENCE","route":"CN-US","service":"STANDARD_PARCEL","currency":"CNY",
+         "from":"2026-01-01","through":"2026-12-31","divisor":5000,"dimensionUnit":"CM","weightUnit":"G",
+         "firstGrams":500,"stepGrams":100,"firstCents":2800,"stepCents":400,
+         "remoteAuthorized":true,"remoteCondition":"合同约定偏远地区在交运时已确认授权方可收取","remoteFeeCents":1200,
+         "peakBps":800,"peakBase":"WEIGHT_SUBTOTAL","peakBillingMode":"BUNDLED_IN_BASE","rounding":"STEP_CEIL_HALF_UP"}
         """;}
     static List<Item> manual(){return ContractFieldEvidence.FIELDS.stream().map(f->new Item(f,"MANUAL",1,List.of(),"人工查看合成原件后补录并逐项确认")).toList();}
     static List<Map<String,Object>> onePage(String text){return List.of(Map.of("page_number",1,"anchors",write(List.of(Map.of("id","p1-t1","text",text,"x",5,"y",5,"width",30,"height",20)))));}
     static List<Item> source(String field){var result=new ArrayList<>(manual());result.set(ContractFieldEvidence.FIELDS.indexOf(field),new Item(field,"SOURCE",1,List.of("p1-t1"),""));return result;}
 
     @Test void literalSupportRequiresUnitsAndExactValueRatherThanSubstring(){
-        var terms=parse(payload());
+        var terms=parse(payload());int firstCents=ContractFieldEvidence.FIELDS.indexOf("firstCents");
         for(String quote:List.of("首重28元","首重 28.00 CNY","首重 2800 分"))
-            assertEquals("2800",ContractFieldEvidence.validate(terms,source("firstCents"),onePage(quote)).get(7).get("value"));
+            assertEquals("2800",ContractFieldEvidence.validate(terms,source("firstCents"),onePage(quote)).get(firstCents).get("value"));
         for(String quote:List.of("首重280元","首重2800元","首重 2800","-28元","−28元","- 28元","128元","2800 kg","1,2800分"))
             assertThrows(IllegalArgumentException.class,()->ContractFieldEvidence.validate(terms,source("firstCents"),onePage(quote)),quote);
         ContractFieldEvidence.validate(terms,source("firstGrams"),onePage("首重 0.5 kg"));
         ContractFieldEvidence.validate(terms,source("stepGrams"),onePage("续重100克"));
         ContractFieldEvidence.validate(terms,source("peakBps"),onePage("旺季 8%"));
+        ContractFieldEvidence.validate(terms,source("peakBase"),onePage("旺季费按重量基础费计算"));
+        ContractFieldEvidence.validate(terms,source("peakBillingMode"),onePage("旺季费并入基础费"));
+        ContractFieldEvidence.validate(terms,source("rounding"),onePage("续重步数向上取整"));
         ContractFieldEvidence.validate(terms,source("from"),onePage("2026年1月1日至2026年12月31日"));
         assertThrows(IllegalArgumentException.class,()->ContractFieldEvidence.validate(terms,source("from"),onePage("2026-01-10")));
         assertThrows(IllegalArgumentException.class,()->ContractFieldEvidence.validate(terms,source("carrier"),onePage("CNEXT")));
-        assertThrows(IllegalArgumentException.class,()->ContractFieldEvidence.validate(terms,manual().subList(0,10),onePage("test")));
+        assertThrows(IllegalArgumentException.class,()->ContractFieldEvidence.validate(terms,manual().subList(0,20),onePage("test")));
         var duplicate=new ArrayList<>(manual());duplicate.set(1,duplicate.getFirst());
         assertThrows(IllegalArgumentException.class,()->ContractFieldEvidence.validate(terms,duplicate,onePage("test")));
         var noField=new ArrayList<>(manual());noField.set(0,new Item(null,"MANUAL",1,List.of(),"人工查看原件并确认当前字段"));
@@ -69,14 +75,14 @@ class ContractEvidenceTest {
                         assertEquals("READY",parsed.status);
                         candidate=repo.candidate(alice,AuditStore.hash(pdf),parsed.text(),Map.of(),"manual","source-1",pdf,"synthetic.pdf",parsed);
                     }
-                    var terms=new TariffApplicationService.Terms("CN","EVIDENCE",LocalDate.of(2026,1,1),LocalDate.of(2026,12,31),5000,500,100,2800,400,1200,800,candidate);
-                    UUID version=repo.draft(alice,UUID.randomUUID(),terms,payload());
+                    var terms=ContractTerms.require(parse(payload())).withCandidate(candidate);
+                    UUID version=repo.draft(alice,UUID.randomUUID(),terms,write(terms.toJson()));
                     assertThrows(IllegalArgumentException.class,()->repo.publish(alice,version));
                     assertThrows(org.springframework.dao.DataAccessException.class,()->tx.write(alice,()->jdbc.update("update tariff_version set published_at=now() where id=?",version)));
                     assertThrows(org.springframework.dao.DataAccessException.class,()->tx.write(alice,()->jdbc.update("update tariff_version set evidence_required=false where id=?",version)));
                     assertThrows(org.springframework.dao.DataAccessException.class,()->tx.write(alice,()->jdbc.update("update tariff_version set candidate_id=null where id=?",version)));
-                    var details=repo.reviewDetails(alice,version);String hash=details.get("termsHash").toString();
-                    var supported=new ArrayList<>(manual());supported.set(7,new Item("firstCents","SOURCE",1,List.of("p1-t2"),""));
+                    var details=repo.reviewDetails(alice,version);String hash=details.get("termsHash").toString();int firstCentsIndex=ContractFieldEvidence.FIELDS.indexOf("firstCents");
+                    var supported=new ArrayList<>(manual());supported.set(firstCentsIndex,new Item("firstCents","SOURCE",1,List.of("p1-t2"),""));
                     var request=new Review(hash,supported,true);
                     assertThrows(ConcurrentModificationException.class,()->repo.review(alice,version,new Review("old",manual(),true)));
                     assertThrows(IllegalArgumentException.class,()->repo.review(alice,version,new Review(hash,manual(),false)));
@@ -85,7 +91,7 @@ class ContractEvidenceTest {
                     forged.set(0,new Item("carrier","SOURCE",30,List.of(),""));
                     assertThrows(IllegalArgumentException.class,()->repo.review(alice,version,new Review(hash,forged,true)));
                     // A syntactically valid source reference cannot support 2800 cents without a currency unit.
-                    var refs=new ArrayList<>(manual());refs.set(7,new Item("firstCents","SOURCE",1,List.of("p1-t1"),""));
+                    var refs=new ArrayList<>(manual());refs.set(firstCentsIndex,new Item("firstCents","SOURCE",1,List.of("p1-t1"),""));
                     assertThrows(IllegalArgumentException.class,()->repo.review(alice,version,new Review(hash,refs,true)));
                     admin.execute("revoke insert on audit_event from evidence_runtime");
                     assertThrows(org.springframework.dao.DataAccessException.class,()->repo.review(alice,version,request));
@@ -93,8 +99,8 @@ class ContractEvidenceTest {
                     admin.execute("grant insert on audit_event to evidence_runtime");
                     UUID review=repo.review(alice,version,request);
                     var checked=parse(admin.queryForObject("select items::text from tariff_field_review where id=?",String.class,review));
-                    assertEquals("SOURCE",s(checked.get(7),"mode"));assertEquals("FIRST RATE 28.00 CNY",s(checked.get(7),"quote"));
-                    assertTrue(checked.get(7).path("anchors").get(0).path("width").asDouble()>0);
+                    assertEquals("SOURCE",s(checked.get(firstCentsIndex),"mode"));assertEquals("FIRST RATE 28.00 CNY",s(checked.get(firstCentsIndex),"quote"));
+                    assertTrue(checked.get(firstCentsIndex).path("anchors").get(0).path("width").asDouble()>0);
                     assertEquals(1,repo.reviewDetails(alice,version).get("reviews") instanceof List<?> list?list.size():-1);
                     assertThrows(org.springframework.dao.DataAccessException.class,()->tx.write(alice,()->jdbc.update("delete from tariff_field_review where id=?",review)));
                     assertThrows(org.springframework.dao.DataAccessException.class,()->tx.write(alice,()->jdbc.update("update tariff_version set terms='{}'::jsonb where id=?",version)));
@@ -103,7 +109,8 @@ class ContractEvidenceTest {
                     assertThrows(org.springframework.dao.EmptyResultDataAccessException.class,()->repo.review(bob,version,request));
                     assertThrows(org.springframework.security.access.AccessDeniedException.class,()->repo.review(alice,version,request));
                     assertEquals(0,tx.read(bob,()->jdbc.queryForObject("select count(*) from tariff_field_review",Integer.class)));
-                    login("alice");admin.execute("revoke insert on audit_event from evidence_runtime");
+                    login("alice");repo.submit(alice,version);repo.approve(alice,version);
+                    admin.execute("revoke insert on audit_event from evidence_runtime");
                     assertThrows(org.springframework.dao.DataAccessException.class,()->repo.publish(alice,version));
                     assertNull(admin.queryForObject("select published_at from tariff_version where id=?",Object.class,version));
                     admin.execute("grant insert on audit_event to evidence_runtime");

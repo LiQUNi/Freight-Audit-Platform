@@ -9,7 +9,7 @@ const link=(url,label,style='')=>'<a class="'+style+'" href="'+esc(url)+'">'+esc
 const input=(name,label,type='text',value='')=>'<label>'+label+'<input name="'+name+'" type="'+type+'" value="'+esc(value)+'" required></label>';
 const select=(name,choices,val='')=>'<select name="'+name+'">'+choices.map(([k,v])=>'<option value="'+esc(k)+'" '+(k===val?'selected':'')+'>'+esc(v)+'</option>').join('')+'</select>';
 const box=(title,body)=>'<section><h2>'+title+'</h2>'+body+'</section>';
-const table=(headers,rows)=>'<div class="table-wrap"><table><thead><tr>'+headers.split('|').map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+
+const table=(headers,rows,minWidth='')=>'<div class="table-wrap"><table'+(minWidth?' style="min-width:'+minWidth+'"':'')+'><thead><tr>'+headers.split('|').map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+
 (rows.length?rows.map(row=>'<tr>'+row.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join(''):'<tr><td class="empty" colspan="12">暂无记录</td></tr>')+'</tbody></table></div>';
 function paged(headers,rows){
  const p=Math.min(Math.max(1,Number(params.get('page'))||1),Math.ceil(rows.length/20)||1);
@@ -100,6 +100,7 @@ function bars(rows,key,values){
  return [...count].sort(([a],[b])=>a.localeCompare(b)).map(([v,n])=>'<a class="bar" href="/results?run='+current+'&'+key+'='+enc(v)+(key==='from'?'&to='+enc(v):'')+'"><span>'+esc(v)+'</span><i><b style="width:'+100*n/max+'%"></b></i><strong>'+n+'</strong></a>').join('')||'<p>暂无数据</p>';
 }
 let current;
+let contractDraft=null,contractSource=null;
 function countedBars(counts,key){
  const max=Math.max(...counts.map(x=>Number(x.count)),1);
  return counts.map(x=>'<a class="bar" href="/results?run='+current+'&'+key+'='+enc(x.value)+(key==='from'?'&to='+enc(x.value):'')+'"><span>'+esc(x.value)+'</span><i><b style="width:'+100*Number(x.count)/max+'%"></b></i><strong>'+esc(x.count)+'</strong></a>').join('')||'<p>暂无数据</p>';
@@ -194,16 +195,66 @@ async function organizations(w){
   }catch(err){warn(err)}finally{button.disabled=false}
  }
 }
+const contractLabels={carrier:'承运商编号',contract:'合同业务号',route:'适用路线',service:'适用服务',currency:'币种',from:'生效开始日',through:'生效结束日',divisor:'体积除数（cm³/kg）',dimensionUnit:'尺寸单位',weightUnit:'重量单位',firstGrams:'首重（克）',stepGrams:'续重（克）',firstCents:'首重价格（分）',stepCents:'续重价格（分）',remoteAuthorized:'合同是否授权偏远费',remoteCondition:'偏远费收取条件（8至500字）',remoteFeeCents:'偏远费金额（分）',peakBps:'旺季费率（基点）',peakBase:'旺季计费基数',peakBillingMode:'旺季费账单呈现',rounding:'舍入方式'};
+const contractNumbers=new Set(['divisor','firstGrams','stepGrams','firstCents','stepCents','remoteFeeCents','peakBps']);
+const contractChoices={route:[['CN-US','中国至美国']],service:[['STANDARD_PARCEL','标准小包']],currency:[['CNY','人民币']],
+ dimensionUnit:[['CM','厘米']],weightUnit:[['G','克']],remoteAuthorized:[['false','不授权'],['true','授权']],
+ peakBase:[['WEIGHT_SUBTOTAL','仅重量基础费'],['WEIGHT_PLUS_AUTHORIZED_REMOTE','基础费+已授权偏远费']],
+ peakBillingMode:[['BUNDLED_IN_BASE','并入基础费'],['SEPARATE_LINE','单独列示']],
+ rounding:[['STEP_CEIL_HALF_UP','续重向上取整，旺季四舍五入到分']]};
+const contractStatus={DRAFT:'草稿',IN_REVIEW:'待审核',RETURNED:'已退回',PUBLISHED:'已发布',WITHDRAWN:'已撤回',REVISED:'历史修订'};
+const contractStatusLabel=s=>status(contractStatus[s]||s);
+function contractValueText(field,value){
+ if(field==='remoteAuthorized')return value===true||value==='true'?'授权':'不授权';
+ const choices=contractChoices[field];
+ if(choices)return (choices.find(([k])=>k===value)||[value,value])[1];
+ return String(value??'');
+}
+function contractForm(terms,source){
+ const t=Object.assign({carrier:'CN',contract:'',route:'CN-US',service:'STANDARD_PARCEL',currency:'CNY',from:'',through:'',
+  divisor:5000,dimensionUnit:'CM',weightUnit:'G',firstGrams:500,stepGrams:100,firstCents:2800,stepCents:400,
+  remoteAuthorized:false,remoteCondition:'',remoteFeeCents:0,peakBps:0,peakBase:'WEIGHT_SUBTOTAL',
+  peakBillingMode:'BUNDLED_IN_BASE',rounding:'STEP_CEIL_HALF_UP'},terms||{});
+ const field=name=>{
+  const choices=contractChoices[name];
+  if(choices)return '<label>'+contractLabels[name]+select(name,choices,String(t[name]))+'</label>';
+  if(name==='remoteCondition')return '<label>'+contractLabels[name]+'<input name="remoteCondition" type="text" value="'+esc(t.remoteCondition??'')+'"></label>';
+  const type=contractNumbers.has(name)?'number':(['from','through'].includes(name)?'date':'text');
+  return input(name,contractLabels[name],type,t[name]??'');
+ };
+ return '<form id="tariff" class="filters" '+(source?'data-source="'+esc(source)+'"':'')+'>'+Object.keys(contractLabels).map(field).join('')+
+  '<p>金额单位为人民币分。缺失字段不会默认为0；未授权的偏远费不能由账单反推。更正会生成可追溯的新修订，旧修订与旧复核保留。</p><button>'+(source?'保存更正修订':'保存草稿')+'</button></form>';
+}
+function showContractDiff(v){
+ const before=JSON.parse(v.previous_terms||'{}'),after=JSON.parse(v.terms);
+ const rows=Object.keys(contractLabels).filter(f=>String(before[f]??'')!==String(after[f]??''))
+  .map(f=>[esc(contractLabels[f]),esc(contractValueText(f,before[f])),esc(contractValueText(f,after[f]))]);
+ const target=$('#contractDiff');if(!target)return;
+ target.innerHTML='<section><h2>第 '+Math.max(1,(v.revision_no||1)-1)+' 版 → 第 '+(v.revision_no||1)+' 版 差异</h2>'+table('字段|上一修订|当前修订',rows)+'</section>';
+ target.scrollIntoView({block:'start'});
+}
 async function tariffs(w){
  const versions=await api('/api/tariffs');
- const fields=[['divisor','体积除数',5000],['firstGrams','首重（克）',500],['firstCents','首重价格（分）',2800],['stepGrams','续重（克）',100],['stepCents','续重价格（分）',400],['remoteFeeCents','偏远费（分）',0],['peakBps','旺季费（基点，800 为 8%）',0]];
- root.innerHTML=box('中美小包合同 · 人民币','<p>起止日均含当天，按交运日期匹配。续重向上取整，旺季费仅对基础运费计算，四舍五入到分。发布后保留原版本。</p>'+
- table('承运商 / 合同|起止日期|体积除数|首重|续重|旺季费|偏远费|状态',versions.map(v=>{
- const x=JSON.parse(v.terms);
-  return [esc(x.carrier)+' / '+esc(x.contract)+(v.source_filename?' · '+link('/api/tariffs/candidates/'+enc(v.candidate_id)+'/source','查看合同 PDF'):''),esc(x.from)+' 至 '+esc(x.through),x.divisor,x.firstGrams+' 克 / '+money(x.firstCents/100),x.stepGrams+' 克 / '+money(x.stepCents/100),x.peakBps/100+'%',money(x.remoteFeeCents/100),
- (v.published_at?'已发布':w.publish?'<button data-release="'+esc(v.id)+'">确认发布</button>':'待发布')+
- (v.evidence_required?'<br><button data-evidence="'+esc(v.id)+'">'+(v.published_at?'查看字段依据':v.evidence_reviewed?'查看复核记录':'复核字段证据')+'</button>':'')]
- })))+(w.manage||w.publish?box('新增费率草稿','<form id="tariff" class="filters">'+input('carrier','承运商编号')+input('contract','合同编号')+input('from','起始日期','date')+input('through','截止日期','date')+fields.map(([k,n,v])=>input(k,n,'number',v)).join('')+'<button>保存草稿</button></form>'):'');
+ const canDraft=w.manage;
+ root.innerHTML=box('中美小包合同 · 人民币','<p>起止日均含当天，按交运日期匹配版本；续重向上取整，旺季费按合同约定基数计算并四舍五入到分。发布后不可覆盖，撤回保留历史。</p>'+
+ table('合同|路线 / 服务|生效日期|体积除数|首重 / 续重|偏远费|旺季费|修订|状态|操作',versions.map(v=>{
+ const x=JSON.parse(v.terms),ops=[];
+ if(w.manage&&['DRAFT','RETURNED','PUBLISHED','WITHDRAWN'].includes(v.status))ops.push('<button data-revise="'+esc(v.id)+'">更正（新修订）</button>');
+ if(w.manage&&['DRAFT','RETURNED'].includes(v.status))ops.push('<button data-submit="'+esc(v.id)+'">送审</button>');
+ if(w.reviewContract&&v.status==='IN_REVIEW'&&!v.reviewed_at)ops.push('<button data-approve="'+esc(v.id)+'">复核通过</button>');
+ if(w.reviewContract&&v.status==='IN_REVIEW')ops.push('<button data-return="'+esc(v.id)+'">退回</button>');
+ if(w.publish&&v.status==='IN_REVIEW'&&v.reviewed_at)ops.push('<button data-release="'+esc(v.id)+'">发布</button>');
+ if(w.publish&&v.status==='PUBLISHED')ops.push('<button data-withdraw="'+esc(v.id)+'">撤回</button>');
+ if(v.evidence_required)ops.push('<button data-evidence="'+esc(v.id)+'">'+(v.published_at?'查看字段依据':v.evidence_reviewed?'查看复核记录':'复核字段证据')+'</button>');
+ if(v.previous_terms)ops.push('<button data-diff="'+esc(v.id)+'">查看差异</button>');
+ const remote=(x.remoteAuthorized===undefined?x.remoteFeeCents>0:x.remoteAuthorized);
+ return [esc(x.carrier)+' / '+esc(x.contract)+(v.source_filename?' · '+link('/api/tariffs/candidates/'+enc(v.candidate_id)+'/source','查看合同 PDF'):''),esc(x.route||'CN-US')+' / '+esc(x.service||'STANDARD_PARCEL'),
+  esc(x.from)+' 至 '+esc(x.through)+(v.supersedes_id?'<br><small>替代第 '+Math.max(1,(v.revision_no||1)-1)+' 版</small>':''),
+  x.divisor,x.firstGrams+' 克 / '+money(x.firstCents/100)+'<br>'+x.stepGrams+' 克 / '+money(x.stepCents/100),
+  remote?money((x.remoteFeeCents||0)/100):'不授权',
+  x.peakBps?(x.peakBps/100+'% · '+(x.peakBase==='WEIGHT_PLUS_AUTHORIZED_REMOTE'?'含偏远':'仅基础')+' · '+(x.peakBillingMode==='SEPARATE_LINE'?'单列':'并入')):'0%',
+  '第 '+(v.revision_no||1)+' 版',contractStatusLabel(v.status)+(v.reviewed_at?'<br><small>已复核</small>':'')+(v.return_reason?'<br><small>退回：'+esc(v.return_reason)+'</small>':''),'<div style="display:flex;flex-wrap:wrap;gap:4px;min-width:270px">'+(ops.join('')||'—')+'</div>']
+ })),'1200px')+(canDraft?box(contractSource?'更正合同草稿（新修订）':'新增合同草稿',contractForm(contractDraft,contractSource)):'')+'<div id="contractDiff"></div>';
  if($('#tariff')){
  const panel=document.createElement('section');
   panel.innerHTML='<h2>上传合同 PDF</h2><p>上传文本或扫描 PDF（最多 2 MiB、30 页）。本地受限进程逐页解析，扫描/混合页执行OCR。请对照页图核对费率；处理最多需10分钟，完成前请勿重复上传。</p><form id="contractPdf"><input type="file" name="file" accept="application/pdf,.pdf" required><button>上传并'+(w.model?'提取候选值':'关联草稿')+'</button></form><p id="sourceStatus" role="status"></p>'+(w.model?'<h3>或粘贴合同条款</h3><textarea id="termsText" maxlength="6000" rows="5" placeholder="粘贴合同中的中美线路计费条款"></textarea><button id="suggest">提取并填写草稿</button>':'<p>模型未配置，请上传原件后手工填写草稿。</p>')+'<div id="quotes"></div>';
@@ -250,29 +301,42 @@ async function tariffs(w){
  };
  }
  const send=async(path,data)=>{
- try{await api('/api/tariffs'+path,{method:'POST',headers:{'X-CSRF-TOKEN':csrf,'Content-Type':'application/json'},body:JSON.stringify(data)});await tariffs(w);$('#message').hidden=true}catch(e){warn(e)}
+ try{await api('/api/tariffs'+path,{method:'POST',headers:{'X-CSRF-TOKEN':csrf,'Content-Type':'application/json'},body:JSON.stringify(data)});contractDraft=null;contractSource=null;await tariffs(w);$('#message').hidden=true}catch(e){warn(e)}
  };
  if($('#tariff'))$('#tariff').onsubmit=e=>{
- e.preventDefault();const data=Object.fromEntries(new FormData(e.target));
- if(e.target.dataset.candidate)data.candidate_id=e.target.dataset.candidate;
- for(const [k] of fields){const key=k.replace(/[A-Z]/g,l=>'_'+l.toLowerCase());data[key]=Number(data[k]);if(key!==k)delete data[k]}return send('',data)
+ e.preventDefault();const form=e.target,raw=Object.fromEntries(new FormData(form)),data={};
+ for(const [field,value] of Object.entries(raw)){
+  if(field==='_csrf')continue;
+  const key=field.replace(/[A-Z]/g,letter=>'_'+letter.toLowerCase());
+  if(contractNumbers.has(field))data[key]=Number(value);
+  else if(field==='remoteAuthorized')data[key]=value==='true';
+  else data[key]=value;
+ }
+ if(form.dataset.candidate)data.candidate_id=form.dataset.candidate;
+ return send(form.dataset.source?'/'+form.dataset.source+'/revisions':'',data);
  };
+ for(const btn of root.querySelectorAll('[data-submit]'))btn.onclick=()=>send('/'+btn.dataset.submit+'/submit',{});
+ for(const btn of root.querySelectorAll('[data-approve]'))btn.onclick=()=>send('/'+btn.dataset.approve+'/approve',{});
  for(const btn of root.querySelectorAll('[data-release]'))btn.onclick=()=>send('/'+btn.dataset.release+'/publish',{});
+ for(const btn of root.querySelectorAll('[data-withdraw]'))btn.onclick=()=>send('/'+btn.dataset.withdraw+'/withdraw',{});
+ for(const btn of root.querySelectorAll('[data-return]'))btn.onclick=()=>{const reason=prompt('请填写退回理由（4至500字），经办修改后重新送审');if(reason)send('/'+btn.dataset.return+'/return',{reason})};
+ for(const btn of root.querySelectorAll('[data-revise]'))btn.onclick=()=>{const v=versions.find(x=>x.id===btn.dataset.revise);contractDraft=JSON.parse(v.terms);contractSource=v.id;tariffs(w).then(()=>$('#tariff')?.scrollIntoView({block:'start'}))};
+ for(const btn of root.querySelectorAll('[data-diff]'))btn.onclick=()=>showContractDiff(versions.find(x=>x.id===btn.dataset.diff));
  for(const btn of root.querySelectorAll('[data-evidence]'))btn.onclick=()=>contractEvidence(btn.dataset.evidence,w).catch(warn);
 }
 async function contractEvidence(id,w){
  const data=await api('/api/tariffs/'+enc(id)+'/evidence'),terms=JSON.parse(data.terms),pages=data.pages;
  $('#contractEvidence')?.remove();
  const panel=document.createElement('section');panel.id='contractEvidence';
- const labels={carrier:'承运商',contract:'合同号',from:'起始日期',through:'截止日期',divisor:'体积除数',firstGrams:'首重（克）',stepGrams:'续重（克）',firstCents:'首重价格（分）',stepCents:'续重价格（分）',remoteFeeCents:'偏远费（分）',peakBps:'旺季费（基点）'};
+ const labels=contractLabels;
  const prior=data.reviews.length?JSON.parse(data.reviews.at(-1).items):[];
  const selections=new Map(data.fields.map(field=>[field,prior.find(x=>x.field===field)||{field,mode:'SOURCE',page:pages[0]?.page_number,anchors:[],reason:''}]));
  // Stored records contain resolved anchor objects; requests only accept server-owned IDs.
  for(const value of selections.values())value.anchors=value.anchors.map(a=>typeof a==='string'?a:a.id);
- const readonly=!!data.published_at,canReview=w.reviewContract&&!readonly;
+ const readonly=!['DRAFT','RETURNED','IN_REVIEW'].includes(data.status)||!!data.reviewed_at,canReview=w.reviewContract&&!readonly;
  panel.innerHTML='<h2>逐项核对字段证据</h2><p>先选择右侧字段，再点击左侧文字添加引用。原文支持须有明确单位且数值一致；原文缺失、OCR错误或人工更正请改选人工补录，填写依据。所有字段仍需人工对照原件确认。</p>'+
  '<div class="evidence-layout"><div class="evidence-pages">'+pages.map(p=>'<section class="document-page"><h3>第 '+p.page_number+' 页</h3><div class="page-canvas"><img alt="字段复核原件第 '+p.page_number+' 页" src="/api/tariffs/candidates/'+enc(data.candidate_id)+'/pages/'+p.page_number+'/image"><svg viewBox="0 0 '+Number(p.width)+' '+Number(p.height)+'" aria-hidden="true">'+JSON.parse(p.anchors).map(a=>'<rect data-box="'+esc(a.id)+'" x="'+Number(a.x)+'" y="'+Number(a.y)+'" width="'+Number(a.width)+'" height="'+Number(a.height)+'"/>').join('')+'</svg></div><div class="page-anchors">'+JSON.parse(p.anchors).map(a=>'<button type="button" data-page="'+p.page_number+'" data-reference="'+esc(a.id)+'">'+esc(a.text)+'</button>').join(' ')+'</div></section>').join('')+'</div>'+
- '<form id="evidenceForm"><p id="activeEvidence" role="status"></p>'+data.fields.map(field=>'<fieldset data-evidence-field="'+field+'"><legend>'+esc(labels[field])+'：'+esc(terms[field])+'</legend><button type="button" data-choose="'+field+'">为此字段选择文字</button><label>依据类型<select data-mode><option value="SOURCE">原文支持</option><option value="MANUAL">人工补录或更正</option></select></label><label>原件页码<select data-page-select>'+pages.map(p=>'<option value="'+p.page_number+'">第 '+p.page_number+' 页</option>').join('')+'</select></label><p data-excerpt></p><button type="button" data-clear>清除所选引用</button><label>人工补录依据<textarea data-reason rows="2" maxlength="500" placeholder="原文缺失、OCR更正或补录的具体依据（8至500字）"></textarea></label></fieldset>').join('')+
+ '<form id="evidenceForm"><p id="activeEvidence" role="status"></p>'+data.fields.map(field=>'<fieldset data-evidence-field="'+field+'"><legend>'+esc(labels[field])+'：'+esc(contractValueText(field,terms[field]))+'</legend><button type="button" data-choose="'+field+'">为此字段选择文字</button><label>依据类型<select data-mode><option value="SOURCE">原文支持</option><option value="MANUAL">人工补录或更正</option></select></label><label>原件页码<select data-page-select>'+pages.map(p=>'<option value="'+p.page_number+'">第 '+p.page_number+' 页</option>').join('')+'</select></label><p data-excerpt></p><button type="button" data-clear>清除所选引用</button><label>人工补录依据<textarea data-reason rows="2" maxlength="500" placeholder="原文缺失、OCR更正或补录的具体依据（8至500字）"></textarea></label></fieldset>').join('')+
  '<label><input type="checkbox" name="confirmed" required>我已对照原件逐项核对，人工补录依据真实完整</label><button type="submit">保存字段复核</button></form></div><div id="evidenceHistory"></div>';
  root.append(panel);const form=panel.querySelector('form');let active=data.fields[0];
  const draw=()=>{

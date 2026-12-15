@@ -117,7 +117,12 @@ class LegacyRuntimeMigrationTest {
         var failure=mvc.perform(multipart("/api/tariffs/extract-file").file(new org.springframework.mock.web.MockMultipartFile("file","damaged.pdf","application/pdf",damaged))
             .with(httpBasic("page_owner",PASSWORD)).with(csrf())).andExpect(status().isOk()).andExpect(jsonPath("$.processingStatus").value("FAILED")).andReturn();
         String failed=Json.s(Json.parse(failure.getResponse().getContentAsString()),"id");
-        String terms="{\"carrier\":\"CN\",\"contract\":\"FAILED-DOC\",\"from\":\"2026-01-01\",\"through\":\"2026-12-31\",\"divisor\":5000,\"first_grams\":500,\"step_grams\":100,\"first_cents\":2800,\"step_cents\":400,\"remote_fee_cents\":0,\"peak_bps\":0,\"candidate_id\":\""+failed+"\"}";
+        String terms="{\"carrier\":\"CN\",\"contract\":\"FAILED-DOC\",\"route\":\"CN-US\",\"service\":\"STANDARD_PARCEL\",\"currency\":\"CNY\","+
+            "\"from\":\"2026-01-01\",\"through\":\"2026-12-31\",\"divisor\":5000,\"dimension_unit\":\"CM\",\"weight_unit\":\"G\","+
+            "\"first_grams\":500,\"step_grams\":100,\"first_cents\":2800,\"step_cents\":400,"+
+            "\"remote_authorized\":false,\"remote_condition\":\"\",\"remote_fee_cents\":0,\"peak_bps\":0,"+
+            "\"peak_base\":\"WEIGHT_SUBTOTAL\",\"peak_billing_mode\":\"BUNDLED_IN_BASE\",\"rounding\":\"STEP_CEIL_HALF_UP\","+
+            "\"candidate_id\":\""+failed+"\"}";
         mvc.perform(post("/api/tariffs").contentType("application/json").content(terms).with(httpBasic("page_owner",PASSWORD)).with(csrf())).andExpect(status().isNotFound());
         assertArrayEquals(damaged,mvc.perform(get("/api/tariffs/candidates/"+failed+"/source").with(httpBasic("page_owner",PASSWORD))).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
         // Reject the final audit after candidate, source reference and pages were inserted.

@@ -623,13 +623,18 @@ class ApplicationFlowTest {
             .andExpect(status().isOk()).andExpect(jsonPath("$.fields.firstCents.value").value("2800"))
             .andExpect(jsonPath("$.fields.stepCents").doesNotExist());
         String json="""
-            {"carrier":"CN","contract":"%s","from":"2026-10-16","through":"2026-12-31","divisor":5000,
-             "first_grams":500,"step_grams":100,"first_cents":2800,"step_cents":400,"remote_fee_cents":0,"peak_bps":800}
+            {"carrier":"CN","contract":"%s","route":"CN-US","service":"STANDARD_PARCEL","currency":"CNY",
+             "from":"2026-10-16","through":"2026-12-31","divisor":5000,"dimension_unit":"CM","weight_unit":"G",
+             "first_grams":500,"step_grams":100,"first_cents":2800,"step_cents":400,
+             "remote_authorized":false,"remote_condition":"","remote_fee_cents":0,
+             "peak_bps":800,"peak_base":"WEIGHT_SUBTOTAL","peak_billing_mode":"BUNDLED_IN_BASE","rounding":"STEP_CEIL_HALF_UP"}
             """.formatted(UUID.randomUUID());
         List<Callable<Integer>> tasks=new ArrayList<>();
         for(int i=0;i<2;i++){
             var result=mvc.perform(post("/api/tariffs").with(admin).with(csrf()).contentType("application/json").content(json)).andExpect(status().isOk()).andReturn();
             String id=Json.s(Json.parse(result.getResponse().getContentAsString()),"id");
+            mvc.perform(post("/api/tariffs/"+id+"/submit").with(admin).with(csrf())).andExpect(status().isOk());
+            mvc.perform(post("/api/tariffs/"+id+"/approve").with(admin).with(csrf())).andExpect(status().isOk());
             tasks.add(()->mvc.perform(post("/api/tariffs/"+id+"/publish").with(user("admin").roles("ADMIN")).with(csrf())).andReturn().getResponse().getStatus());
         }
         try(var pool=Executors.newFixedThreadPool(2)){
@@ -646,8 +651,11 @@ class ApplicationFlowTest {
             .andExpect(status().isOk()).andExpect(jsonPath("$.fields").isEmpty()).andReturn();
         String id=Json.s(Json.parse(uploaded.getResponse().getContentAsString()),"id");
         String draft="""
-            {"carrier":"CN","contract":"PDF-%s","from":"2026-10-01","through":"2026-10-15","divisor":5000,
-             "first_grams":500,"step_grams":100,"first_cents":2600,"step_cents":400,"remote_fee_cents":1200,"peak_bps":800,
+            {"carrier":"CN","contract":"PDF-%s","route":"CN-US","service":"STANDARD_PARCEL","currency":"CNY",
+             "from":"2026-10-01","through":"2026-10-15","divisor":5000,"dimension_unit":"CM","weight_unit":"G",
+             "first_grams":500,"step_grams":100,"first_cents":2600,"step_cents":400,
+             "remote_authorized":true,"remote_condition":"仅偏远地区且交运信息已确认授权时收取","remote_fee_cents":1200,
+             "peak_bps":800,"peak_base":"WEIGHT_SUBTOTAL","peak_billing_mode":"BUNDLED_IN_BASE","rounding":"STEP_CEIL_HALF_UP",
              "candidate_id":"%s"}
             """.formatted(UUID.randomUUID(),id);
         mvc.perform(post("/api/tariffs").with(admin).with(csrf()).contentType("application/json").content(draft))
@@ -671,15 +679,18 @@ class ApplicationFlowTest {
         var uploaded=mvc.perform(multipart("/api/tariffs/extract-file").file(file).with(admin).with(csrf()))
             .andExpect(status().isOk()).andReturn();
         String candidate=Json.s(Json.parse(uploaded.getResponse().getContentAsString()),"id");
-        var draft=Json.object(Json.parse(ContractEvidenceTest.payload()));
+        var draft=Json.object(Json.parse(Json.write(Json.parse(ContractEvidenceTest.payload()))));
         // The HTTP DTO uses snake_case, while the persisted formula uses domain field names.
-        for(String key:List.of("firstGrams","stepGrams","firstCents","stepCents","remoteFeeCents","peakBps")){
-            var value=draft.remove(key);draft.set(key.replaceAll("([A-Z])","_$1").toLowerCase(Locale.ROOT),value);
+        var snake=Json.object(Map.of());
+        for(var fields=draft.fields();fields.hasNext();){
+            var entry=fields.next();
+            snake.set(entry.getKey().replaceAll("([A-Z])","_$1").toLowerCase(Locale.ROOT),entry.getValue());
         }
-        draft.put("contract","HTTP-"+UUID.randomUUID());draft.put("candidate_id",candidate);
-        var saved=mvc.perform(post("/api/tariffs").with(admin).with(csrf()).contentType("application/json").content(Json.write(draft)))
+        snake.put("contract","HTTP-"+UUID.randomUUID());snake.put("candidate_id",candidate);
+        var saved=mvc.perform(post("/api/tariffs").with(admin).with(csrf()).contentType("application/json").content(Json.write(snake)))
             .andExpect(status().isOk()).andReturn();
         String id=Json.s(Json.parse(saved.getResponse().getContentAsString()),"id"),url="/api/tariffs/"+id;
+        mvc.perform(post(url+"/submit").with(admin).with(csrf())).andExpect(status().isOk());
         mvc.perform(post(url+"/publish").with(admin).with(csrf())).andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.detail").value("请先完成当前合同全部字段的证据复核"));
         var details=mvc.perform(get(url+"/evidence").with(admin)).andExpect(status().isOk()).andReturn();
@@ -692,6 +703,7 @@ class ApplicationFlowTest {
             .content(Json.write(Map.of("terms_hash","outdated","items",ContractEvidenceTest.manual(),"confirmed",true)))).andExpect(status().isConflict());
         mvc.perform(post(url+"/evidence").with(admin).with(csrf()).contentType("application/json").content(request)).andExpect(status().isOk());
         mvc.perform(get(url+"/evidence").with(admin)).andExpect(status().isOk()).andExpect(jsonPath("$.reviews.length()").value(1));
+        mvc.perform(post(url+"/approve").with(admin).with(csrf())).andExpect(status().isOk());
         mvc.perform(post(url+"/publish").with(admin).with(csrf())).andExpect(status().isOk());
         mvc.perform(post(url+"/evidence").with(admin).with(csrf()).contentType("application/json").content(request)).andExpect(status().isBadRequest());
     }

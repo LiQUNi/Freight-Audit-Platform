@@ -9,48 +9,162 @@ import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
-/** Compatibility contract storage; every operation requires a verified tenant. */
+/** Contract storage for the reviewed publish workflow; every operation requires a verified tenant. */
 @Repository
 public class ContractRepository {
+    public static final String DRAFT="DRAFT",IN_REVIEW="IN_REVIEW",RETURNED="RETURNED",PUBLISHED="PUBLISHED",WITHDRAWN="WITHDRAWN",REVISED="REVISED";
+    private static final Set<String> REVISABLE=Set.of(DRAFT,RETURNED,PUBLISHED,WITHDRAWN);
     private final JdbcTemplate jdbc;
     private final TenantTransactions transactions;
     public ContractRepository(JdbcTemplate jdbc,TenantTransactions transactions){this.jdbc=jdbc;this.transactions=transactions;}
 
+    private String role(TenantContext tenant){
+        return tenant.organization()?tenant.organizationRole():jdbc.queryForObject("select role from audit_login(?) where enabled",String.class,tenant.actor());
+    }
+    private void requireRole(TenantContext tenant,String message,String... allowed){
+        if(!Set.of(allowed).contains(role(tenant)))throw new org.springframework.security.access.AccessDeniedException(message);
+    }
+    private Map<String,Object> lock(TenantContext tenant,UUID id){
+        var rows=jdbc.queryForList("select * from tariff_version where space=? and id=? for update",tenant.tenant(),id);
+        if(rows.isEmpty())throw new IllegalArgumentException("合同不存在或当前账号无权访问");
+        return rows.getFirst();
+    }
+
     public List<Map<String,Object>> list(TenantContext tenant){
         return transactions.read(tenant,()->jdbc.queryForList("""
-            select v.id,v.terms::text as terms,v.published_at,v.author,v.candidate_id,c.source_filename,c.parse_status,v.evidence_required,
+            select v.id,v.terms::text as terms,v.status,v.revision_no,v.supersedes_id,v.published_at,v.published_by,v.withdrawn_at,
+             v.author,v.candidate_id,v.route,v.service,v.currency,v.submitted_at,v.reviewed_at,v.return_reason,
+             c.source_filename,c.parse_status,v.evidence_required,
+             p.terms::text as previous_terms,p.revision_no as previous_revision,
              exists(select 1 from tariff_field_review r where r.space=v.space and r.version_id=v.id and r.terms_snapshot=v.terms) as evidence_reviewed
             from tariff_version v left join tariff_candidate c on c.space=v.space and c.id=v.candidate_id
-            where v.space=? order by v.start_date desc
+            left join tariff_version p on p.space=v.space and p.id=v.supersedes_id
+            where v.space=? order by v.start_date desc,v.revision_no desc,v.id
             """,tenant.tenant()));
     }
-    public UUID draft(TenantContext tenant,UUID id,TariffApplicationService.Terms terms,String payload){
+    public UUID draft(TenantContext tenant,UUID id,ContractTerms terms,String payload){
+        terms.validate();
         return transactions.write(tenant,()->{
+            requireRole(tenant,"当前角色不能录入合同草稿","OWNER","LOGISTICS","ADMIN");
             if(terms.candidateId()!=null)jdbc.queryForObject("select id from tariff_candidate where space=? and id=? and parse_status<>'FAILED'",UUID.class,tenant.tenant(),terms.candidateId());
-            jdbc.update("insert into tariff_version(id,space,carrier,contract,start_date,end_date,divisor,terms,author,candidate_id) values(?,?,?,?,?,?,?,?::jsonb,?,?)",
-                id,tenant.tenant(),terms.carrier(),terms.contract(),terms.from(),terms.through(),terms.divisor(),payload,tenant.actor(),terms.candidateId());
-            event(tenant,"TARIFF_DRAFT",id,Map.of());
+            jdbc.update("insert into tariff_version(id,space,carrier,contract,route,service,currency,start_date,end_date,divisor,terms,author,candidate_id,revision_no) values(?,?,?,?,?,?,?,?,?,?,?::jsonb,?,?,1)",
+                id,tenant.tenant(),terms.carrier(),terms.contract(),terms.route(),terms.service(),terms.currency(),terms.from(),terms.through(),terms.divisor(),payload,tenant.actor(),terms.candidateId());
+            event(tenant,"TARIFF_DRAFT",id,Map.of("revision",1));
             return id;
+        });
+    }
+    /** A correction creates a new draft revision; the previous revision and its evidence stay untouched. */
+    public UUID revise(TenantContext tenant,UUID sourceId,ContractTerms terms){
+        terms.validate();
+        return transactions.write(tenant,()->{
+            requireRole(tenant,"当前角色不能更正合同草稿","OWNER","LOGISTICS","ADMIN");
+            var row=lock(tenant,sourceId);
+            String status=(String)row.get("status");
+            if(!REVISABLE.contains(status))throw new IllegalArgumentException("合同当前状态不能更正，请等待复核结果或先退回");
+            var previous=ContractTerms.parse(parse(row.get("terms").toString()));
+            if(!previous.carrier().equals(terms.carrier())||!previous.contract().equals(terms.contract())
+                ||!previous.route().equals(terms.route())||!previous.service().equals(terms.service())||!previous.currency().equals(terms.currency()))
+                throw new IllegalArgumentException("更正修订不能更换承运商、合同号、路线、服务或币种");
+            UUID candidate=(UUID)row.get("candidate_id");
+            if(terms.candidateId()!=null&&!terms.candidateId().equals(candidate))throw new IllegalArgumentException("更正修订须沿用原合同原件");
+            UUID id=UUID.randomUUID();
+            int revision=((Number)row.get("revision_no")).intValue()+1;
+            jdbc.update("""
+                insert into tariff_version(id,space,carrier,contract,route,service,currency,start_date,end_date,divisor,terms,author,candidate_id,revision_no,supersedes_id)
+                values(?,?,?,?,?,?,?,?,?,?,?::jsonb,?,?,?,?)""",
+                id,tenant.tenant(),terms.carrier(),terms.contract(),terms.route(),terms.service(),terms.currency(),terms.from(),terms.through(),
+                terms.divisor(),write(terms.toJson()),tenant.actor(),candidate,revision,sourceId);
+            if(Set.of(DRAFT,RETURNED).contains(status))
+                jdbc.update("update tariff_version set status='REVISED' where space=? and id=? and status=?",tenant.tenant(),sourceId,status);
+            event(tenant,"TARIFF_REVISION",id,Map.of("from",sourceId.toString(),"revision",revision,"changes",terms.differences(previous)));
+            return id;
+        });
+    }
+    public void submit(TenantContext tenant,UUID id){
+        transactions.write(tenant,()->{
+            requireRole(tenant,"当前角色不能送审合同","OWNER","LOGISTICS","ADMIN");
+            var row=lock(tenant,id);
+            String status=(String)row.get("status");
+            if(!Set.of(DRAFT,RETURNED).contains(status))throw new IllegalArgumentException("只有草稿或退回的合同可以送审");
+            ContractTerms.require(parse(row.get("terms").toString()));
+            int changed=jdbc.update("""
+                update tariff_version set status='IN_REVIEW',submitted_by=?,submitted_at=now(),
+                 returned_by=null,returned_at=null,return_reason=null
+                where space=? and id=? and status=?""",tenant.actor(),tenant.tenant(),id,status);
+            if(changed!=1)throw new ConcurrentModificationException("合同状态已变化，请刷新后重试");
+            event(tenant,"TARIFF_SUBMIT",id,Map.of());
+            return null;
+        });
+    }
+    public void approve(TenantContext tenant,UUID id){
+        transactions.write(tenant,()->{
+            requireRole(tenant,"当前角色不能复核合同","OWNER","REVIEWER","ADMIN");
+            var row=lock(tenant,id);
+            if(!IN_REVIEW.equals(row.get("status")))throw new IllegalArgumentException("只有待审核的合同可以复核");
+            ContractTerms.require(parse(row.get("terms").toString()));
+            requireEvidence(tenant,id,row);
+            int changed=jdbc.update("update tariff_version set reviewed_by=?,reviewed_at=now() where space=? and id=? and status='IN_REVIEW' and reviewed_at is null",
+                tenant.actor(),tenant.tenant(),id);
+            if(changed!=1)throw new ConcurrentModificationException("合同已复核或状态已变化，请刷新后重试");
+            event(tenant,"TARIFF_APPROVE",id,Map.of());
+            return null;
+        });
+    }
+    public void returnToDraft(TenantContext tenant,UUID id,String reason){
+        String note=Objects.toString(reason,"").strip();
+        if(note.length()<4||note.length()>500)throw new IllegalArgumentException("退回请填写4至500字的具体理由");
+        transactions.write(tenant,()->{
+            requireRole(tenant,"当前角色不能退回合同","OWNER","REVIEWER","ADMIN");
+            var row=lock(tenant,id);
+            if(!IN_REVIEW.equals(row.get("status")))throw new IllegalArgumentException("只有待审核的合同可以退回");
+            int changed=jdbc.update("""
+                update tariff_version set status='RETURNED',returned_by=?,returned_at=now(),return_reason=?,
+                 reviewed_by=null,reviewed_at=null
+                where space=? and id=? and status='IN_REVIEW'""",tenant.actor(),note,tenant.tenant(),id);
+            if(changed!=1)throw new ConcurrentModificationException("合同状态已变化，请刷新后重试");
+            event(tenant,"TARIFF_RETURN",id,Map.of("reason",note));
+            return null;
         });
     }
     public void publish(TenantContext tenant,UUID id){
         transactions.write(tenant,()->{
+            requireRole(tenant,"当前角色不能发布合同","OWNER","MANAGER","ADMIN");
             jdbc.queryForList("select pg_advisory_xact_lock(hashtextextended(?,0))",tenant.tenant());
-            var versions=jdbc.queryForList("select evidence_required,terms::text as terms from tariff_version where space=? and id=? for update",tenant.tenant(),id);
-            if(versions.isEmpty())throw new IllegalArgumentException("发布失败，请核实生效区间、体积除数及当前版本状态");
-            if(Boolean.TRUE.equals(versions.getFirst().get("evidence_required"))&&jdbc.queryForObject(
-                "select count(*) from tariff_field_review where space=? and version_id=? and terms_snapshot=?::jsonb",Integer.class,
-                tenant.tenant(),id,versions.getFirst().get("terms"))==0)throw new IllegalArgumentException("请先完成当前合同全部字段的证据复核");
+            var rows=jdbc.queryForList("select * from tariff_version where space=? and id=? for update",tenant.tenant(),id);
+            if(rows.isEmpty())throw new IllegalArgumentException("发布失败，请核实生效区间及当前版本状态");
+            var row=rows.getFirst();
+            if(!IN_REVIEW.equals(row.get("status")))throw new IllegalArgumentException("只有待审核的合同可以发布，请先送审");
+            ContractTerms.require(parse(row.get("terms").toString()));
+            requireEvidence(tenant,id,row);
+            if(row.get("reviewed_at")==null)throw new IllegalArgumentException("请先完成当前修订的复核");
             int changed=jdbc.update("""
-                update tariff_version v set published_at=now(),published_by=? where id=? and space=? and published_at is null
-                and not exists(select 1 from tariff_version p where p.space=v.space and p.contract=v.contract and p.carrier=v.carrier
-                and p.published_at is not null and (p.divisor<>v.divisor or (p.start_date<=v.end_date and p.end_date>=v.start_date)))
+                update tariff_version v set status='PUBLISHED',published_at=now(),published_by=?
+                where v.id=? and v.space=? and v.status='IN_REVIEW'
+                and not exists(select 1 from tariff_version p where p.space=v.space and p.carrier=v.carrier and p.contract=v.contract
+                 and p.route=v.route and p.service=v.service and p.status='PUBLISHED' and p.id<>v.id
+                 and p.start_date<=v.end_date and p.end_date>=v.start_date)
                 """,tenant.actor(),id,tenant.tenant());
-            if(changed!=1)throw new IllegalArgumentException("发布失败，请核实生效区间、体积除数及当前版本状态");
+            if(changed!=1)throw new IllegalArgumentException("发布失败：已有重叠生效日期的已发布版本，请先撤回旧版本");
             event(tenant,"TARIFF_PUBLISH",id,Map.of());
             return null;
         });
     }
+    public void withdraw(TenantContext tenant,UUID id){
+        transactions.write(tenant,()->{
+            requireRole(tenant,"当前角色不能撤回合同","OWNER","MANAGER","ADMIN");
+            int changed=jdbc.update("update tariff_version set status='WITHDRAWN',withdrawn_by=?,withdrawn_at=now() where space=? and id=? and status='PUBLISHED'",
+                tenant.actor(),tenant.tenant(),id);
+            if(changed!=1)throw new IllegalArgumentException("只有已发布的合同可以撤回");
+            event(tenant,"TARIFF_WITHDRAW",id,Map.of());
+            return null;
+        });
+    }
+    private void requireEvidence(TenantContext tenant,UUID id,Map<String,Object> row){
+        if(!Boolean.TRUE.equals(row.get("evidence_required")))return;
+        if(jdbc.queryForObject("select count(*) from tariff_field_review where space=? and version_id=? and terms_snapshot=?::jsonb",
+            Integer.class,tenant.tenant(),id,row.get("terms"))==0)throw new IllegalArgumentException("请先完成当前合同全部字段的证据复核");
+    }
+
     public Map<String,Object> reviewDetails(TenantContext tenant,UUID version){
         return transactions.readSnapshot(tenant,()->{
             var row=versionForReview(tenant,version,false);
@@ -64,10 +178,11 @@ public class ContractRepository {
     }
     public UUID review(TenantContext tenant,UUID version,ContractFieldEvidence.Review request){
         return transactions.write(tenant,()->{
-            String role=tenant.organization()?tenant.organizationRole():jdbc.queryForObject("select role from audit_login(?) where enabled",String.class,tenant.actor());
-            if(!Set.of("OWNER","MANAGER","ADMIN","REVIEWER").contains(role))throw new org.springframework.security.access.AccessDeniedException("当前成员无合同字段复核权限");
+            requireRole(tenant,"当前成员无合同字段复核权限","OWNER","MANAGER","ADMIN","REVIEWER");
             var row=versionForReview(tenant,version,true);
-            if(row.get("published_at")!=null)throw new IllegalArgumentException("已发布合同的复核记录不可改写");
+            if(!Set.of(DRAFT,RETURNED,IN_REVIEW).contains(row.get("status")))
+                throw new IllegalArgumentException("已发布或已撤回合同的复核记录不可改写");
+            if(row.get("reviewed_at")!=null)throw new IllegalArgumentException("当前修订已复核，请退回后重新送审");
             String hash=com.example.freightaudit.ingestion.AuditStore.hash(row.get("terms").toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             if(request==null||!hash.equals(request.termsHash()))throw new ConcurrentModificationException("合同内容已变化，请刷新后重新复核");
             if(!request.confirmed())throw new IllegalArgumentException("请确认已对照原件逐项核对字段与人工补录依据");
@@ -82,7 +197,8 @@ public class ContractRepository {
     }
     private Map<String,Object> versionForReview(TenantContext tenant,UUID version,boolean lock){
         var rows=jdbc.queryForList("""
-            select v.terms::text as terms,v.candidate_id,v.published_at,v.evidence_required,c.source_hash,c.parse_status
+            select v.terms::text as terms,v.candidate_id,v.published_at,v.evidence_required,v.status,v.reviewed_at,
+             v.revision_no,v.supersedes_id,v.return_reason,c.source_hash,c.parse_status
             from tariff_version v join tariff_candidate c on c.space=v.space and c.id=v.candidate_id
             where v.space=? and v.id=?
             """+(lock?" for update of v":""),tenant.tenant(),version);
@@ -138,4 +254,3 @@ public class ContractRepository {
             tenant.actor(),action,id.toString(),write(detail),tenant.tenant());
     }
 }
-

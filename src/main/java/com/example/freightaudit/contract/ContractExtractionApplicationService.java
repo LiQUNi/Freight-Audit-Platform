@@ -27,7 +27,7 @@ public class ContractExtractionApplicationService {
         this.tenantAccess=tenantAccess;
     }
     public record ModelRequest(String sessionId,String remoteAddress){}
-    static final List<String> FIELDS=List.of("carrier","contract","from","through","divisor","firstGrams","stepGrams","firstCents","stepCents","remoteFeeCents","peakBps");
+    static final List<String> FIELDS=ContractTerms.FIELDS;
     
     @PreAuthorize("hasAnyRole('OWNER','MANAGER','ADMIN','LOGISTICS')")
     public Map<String,Object> extract(String text,ModelRequest request){
