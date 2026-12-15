@@ -193,7 +193,7 @@ D01～D12本身都未完成。下表的“台账状态”指该批次关联的�
 
 ### 7.2 环境和证据
 
-- 项目目录：D:/project/java-freight-audit，Java21、Maven Wrapper；项目已有 Git 仓库，当前提交 `1f3370d`（2026-12-15），提交规则与版本锚点见 7.3。本次文档重写未重新核验运行环境。
+- 项目目录：D:/project/java-freight-audit，Java21、Maven Wrapper；项目已有 Git 仓库，源码基线提交 `1f3370d`（2026-12-15），文档已入库，提交规则与版本锚点见 7.3。本次文档重写未重新核验运行环境。
 - 最近产品验证：57项测试中52通过、5按开关跳过，六组浏览器通过；只代表已实现路径，不能证明第3节剩余功能已完成。详见[第五次接续记录](../reports/r4/RESUME5-20261215/执行记录.md)及该目录的verification.json/source-manifest.json/final-surefire。
 - 最近已验证JAR SHA256：A2CC761FB5521D35240D1F53F12285C9FBE2E09F80E97E56C5EBCF51170B8064。当时target JAR和work/r4/preview/runtime.jar一致；接手仍须核验实际文件与进程，不按历史PID操作。
 - 隔离预览当时使用8096、数据库55441、容器audit-r4-preview-pg、库audit_r4_preview及独立运行角色；保留原容器/数据卷。脚本scripts/Start-R4Preview.ps1和scripts/r4-isolated.mjs包含身份检查。不要把端口当成身份凭证。
@@ -203,7 +203,7 @@ D01～D12本身都未完成。下表的“台账状态”指该批次关联的�
 
 ### 7.3 Git 提交与版本锚点
 
-- 仓库 `origin` 为 https://github.com/LiQUNi/freight-billing-audit.git，长期分支 `main`，当前提交 `1f3370d`（2026-12-15），无标签。
+- 仓库 `origin` 为 https://github.com/LiQUNi/freight-billing-audit.git，长期分支 `main`，无标签；源码基线提交 `1f3370d`（2026-12-15），文档在其后单独提交，当前 HEAD 以 `git log -1` 为准。
 - **提交时机**：一个可验收批次通过第5.3节和13的退出条件后提交一次，说明写“D01: 完整合同审核发布”，正文列关联验收编号与证据路径；未验证的工作不提交，也不按行提交。
 - **入库范围**：docs、AGENTS.md、HANDOFF.md 与代码一起入库；reports、fixtures、tools、work、target、`.env`、`.secrets/` 及本地配置不入库。
 - **版本锚点**：通过验收的构建登记 commit SHA、JAR SHA256、迁移版本（如 V15）三元组，写入13第12节工作卡；三者不一致时重新核验，不沿用旧成绩。当前 JAR `A2CC76…` 建于本文档重写之前，D01 开工须核对 target 与源码。
