@@ -1,4 +1,4 @@
-name: ${COMPOSE_PROJECT_NAME:-java-freight-audit}
+name: freight-audit-platform
 services:
   postgres:
     image: postgres:16-alpine
@@ -82,3 +82,5 @@ services:
     depends_on: [app]
 volumes:
   java-audit-db:
+    external: true
+    name: java-freight-audit_java-audit-db
