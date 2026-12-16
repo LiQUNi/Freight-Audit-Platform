@@ -87,10 +87,13 @@ public class ParcelRelationRepository {
     }
     public List<Map<String,Object>> usedContracts(TenantContext tenant,UUID input){
         return jdbc.queryForList("""
-            select distinct t.id,t.start_date,t.end_date,t.terms::text as terms
-            from parcel_shipment_revision v join tariff_version t on t.space=v.space and t.id=v.tariff_version_id
-            where v.space=? and v.input_revision_id=? order by t.start_date
-            """,tenant.tenant(),input);
+            select t.id,t.start_date,t.end_date,t.terms::text as terms
+            from tariff_version t
+            where t.space=? and t.id in (
+             select distinct v.tariff_version_id from parcel_shipment_revision v
+             where v.space=? and v.input_revision_id=? and v.tariff_version_id is not null)
+            order by t.start_date
+            """,tenant.tenant(),tenant.tenant(),input);
     }
     public Map<String,Object> totals(TenantContext tenant,UUID input,UUID run){
         var row=jdbc.queryForMap("""
@@ -122,16 +125,28 @@ public class ParcelRelationRepository {
         row.put("run",run);
         return row;
     }
+    /** The finished run's frozen totals; null for runs that never completed. */
+    public Map<String,Object> storedTotals(TenantContext tenant,UUID run){
+        var text=jdbc.queryForObject("select statistics::text from audit_run where space=? and id=?",
+            String.class,tenant.tenant(),run);
+        if(text==null)return null;
+        return MAPPER.convertValue(parse(text),new com.fasterxml.jackson.core.type.TypeReference<Map<String,Object>>(){});
+    }
     public List<Map<String,Object>> shipmentPage(TenantContext tenant,UUID input,int offset,int limit){
         return jdbc.queryForList("""
             select v.id as revision_id,v.shipment_id,s.tracking_normalized,v.original_tracking,v.ship_date,v.status,
              v.remote_authorized,v.scale_grams,v.length_cm,v.width_cm,v.height_cm,v.tariff_version_id,
              t.start_date,t.end_date,t.terms::text as terms
-            from parcel_shipment_revision v join parcel_shipment s on s.space=v.space and s.id=v.shipment_id
+            from (
+             select id from parcel_shipment_revision
+             where space=? and input_revision_id=?
+             order by tracking_normalized limit ? offset ?
+            ) page
+            join parcel_shipment_revision v on v.space=? and v.id=page.id
+            join parcel_shipment s on s.space=v.space and s.id=v.shipment_id
             left join tariff_version t on t.space=v.space and t.id=v.tariff_version_id
-            where v.space=? and v.input_revision_id=?
-            order by s.tracking_normalized limit ? offset ?
-            """,tenant.tenant(),input,limit,offset);
+            order by s.tracking_normalized
+            """,tenant.tenant(),input,limit,offset,tenant.tenant());
     }
     /**
      * Rating page: only the facts rating needs, ordered by shipment_id so the covering
@@ -220,12 +235,25 @@ public class ParcelRelationRepository {
             """.formatted(filter,filter);
     }
     public List<Map<String,Object>> assessmentsFor(TenantContext tenant,UUID run,List<UUID> revisions,List<UUID> charges){
-        var clauses=new ArrayList<String>();var args=new ArrayList<Object>();
-        args.add(tenant.tenant());args.add(run);
-        if(!revisions.isEmpty()){clauses.add("e.shipment_revision_id in ("+marks(revisions.size())+")");args.addAll(revisions);}
-        if(!charges.isEmpty()){clauses.add("c.shipment_id in ("+marks(charges.size())+")");args.addAll(charges);}
-        if(clauses.isEmpty())return List.of();
-        return jdbc.queryForList("""
+        var out=new LinkedHashMap<UUID,Map<String,Object>>();
+        if(!revisions.isEmpty()){
+            var args=new ArrayList<Object>();
+            args.add(tenant.tenant());args.add(run);args.addAll(revisions);
+            for(var row:jdbc.queryForList(assessmentByExpectedSql("e.shipment_revision_id in ("
+                    +marks(revisions.size())+")"),args.toArray()))
+                out.put((UUID)row.get("id"),row);
+        }
+        if(!charges.isEmpty()){
+            var args=new ArrayList<Object>();
+            args.add(tenant.tenant());args.add(run);args.addAll(charges);
+            for(var row:jdbc.queryForList(assessmentSql("c.shipment_id in ("+marks(charges.size())+")"),args.toArray()))
+                out.put((UUID)row.get("id"),row);
+        }
+        return out.values().stream().sorted(Comparator.comparing(row->(UUID)row.get("id"))).toList();
+    }
+    /** One index-friendly branch per filter; an OR across two outer joins made the planner scan the run. */
+    private static String assessmentSql(String filter){
+        return """
             select a.id,a.charge_revision_id,a.expected_charge_id,a.calculation_state,a.quality,a.conclusion,
              a.eligibility,a.currency,a.net_billed,a.difference,e.fee_code as expected_fee,
              c.shipment_id as charge_shipment,c.fee_code as charge_fee
@@ -234,7 +262,20 @@ public class ParcelRelationRepository {
             left join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
             where a.space=? and a.run_id=? and (%s)
             order by a.id
-            """.formatted(String.join(" or ",clauses)),args.toArray());
+            """.formatted(filter);
+    }
+    /** Drive the expected-charge assessment branch from the 50 revisions instead of the run. */
+    private static String assessmentByExpectedSql(String filter){
+        return """
+            select a.id,a.charge_revision_id,a.expected_charge_id,a.calculation_state,a.quality,a.conclusion,
+             a.eligibility,a.currency,a.net_billed,a.difference,e.fee_code as expected_fee,
+             c.shipment_id as charge_shipment,c.fee_code as charge_fee
+            from expected_charge e
+            join charge_assessment a on a.space=e.space and a.run_id=e.run_id and a.expected_charge_id=e.id
+            left join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
+            where e.space=? and e.run_id=? and (%s)
+            order by a.id
+            """.formatted(filter);
     }
     public List<Map<String,Object>> findingsFor(TenantContext tenant,List<UUID> assessments){
         if(assessments.isEmpty())return List.of();
@@ -262,12 +303,13 @@ public class ParcelRelationRepository {
         return jdbc.queryForList("""
             select c.id as charge_revision_id,c.fee_code,c.line_kind,c.original_amount,c.currency,
              l.external_line_id,st.statement_number
-            from input_charge ic join charge_revision c on c.space=ic.space and c.id=ic.charge_revision_id
+            from charge_revision c
+            join input_charge ic on ic.space=c.space and ic.charge_revision_id=c.id and ic.input_revision_id=?
             join charge_line l on l.space=c.space and l.id=c.charge_line_id
             join carrier_statement st on st.space=l.space and st.id=l.statement_id
-            where ic.space=? and ic.input_revision_id=? and c.shipment_id is null
+            where c.space=? and c.shipment_id is null
             order by st.statement_number,l.external_line_id
-            """,tenant.tenant(),input);
+            """,input,tenant.tenant());
     }
     /* ---------- D03 adjustments, duplicates and recalculation ---------- */
 
@@ -278,9 +320,21 @@ public class ParcelRelationRepository {
      */
     public List<Map<String,Object>> adjustmentsForShipments(TenantContext tenant,List<UUID> shipments){
         if(shipments.isEmpty())return List.of();
-        var args=new ArrayList<Object>();
-        args.add(tenant.tenant());args.addAll(shipments);args.addAll(shipments);
-        return jdbc.queryForList("""
+        var out=new LinkedHashMap<UUID,Map<String,Object>>();
+        var direct=new ArrayList<Object>();
+        direct.add(tenant.tenant());direct.addAll(shipments);
+        for(var row:jdbc.queryForList(adjustmentSql("a.shipment_id in ("+marks(shipments.size())+")"),direct.toArray()))
+            out.put((UUID)row.get("id"),row);
+        var pending=new ArrayList<Object>();
+        pending.add(tenant.tenant());pending.addAll(shipments);
+        for(var row:jdbc.queryForList(adjustmentSql("a.shipment_id is null and p.shipment_id in ("
+                +marks(shipments.size())+")"),pending.toArray()))
+            out.put((UUID)row.get("id"),row);
+        return out.values().stream().sorted(Comparator.comparing(row->(UUID)row.get("id"))).toList();
+    }
+    /** Direct rows are found by shipment_id; only unassigned rows need the reference lookup. */
+    private static String adjustmentSql(String filter){
+        return """
             select a.id,a.state,a.kind,a.shipment_id,a.currency,a.reference_statement,a.reference_line,
              a.reason,a.target_revision_id,a.source_revision_id,a.resolved_by,a.resolved_at,
              s.charge_line_id as source_line_id,s.shipment_id as source_shipment,s.original_amount as source_amount,
@@ -302,7 +356,7 @@ public class ParcelRelationRepository {
              from charge_line rl
              join carrier_statement rst on rst.space=rl.space and rst.id=rl.statement_id
              join charge_revision rc on rc.space=rl.space and rc.charge_line_id=rl.id and rc.line_kind='ORIGINAL'
-             where rl.space=a.space and rst.carrier=sst.carrier
+             where rl.space=a.space and a.shipment_id is null and rst.carrier=sst.carrier
               and rl.external_line_id=a.reference_line
               and rst.statement_number=coalesce(a.reference_statement,sst.statement_number)
               and rc.shipment_id is not null
@@ -310,10 +364,9 @@ public class ParcelRelationRepository {
             ) p on true
             left join charge_line pl on pl.space=a.space and pl.id=p.charge_line_id
             left join carrier_statement pst on pst.space=pl.space and pst.id=pl.statement_id
-            where a.space=? and a.state in ('PENDING','CONFIRMED','REJECTED')
-             and (a.shipment_id in (%s) or p.shipment_id in (%s))
+            where a.space=? and a.state in ('PENDING','CONFIRMED','REJECTED') and (%s)
             order by sst.statement_number,sl.external_line_id
-            """.formatted(marks(shipments.size()),marks(shipments.size())),args.toArray());
+            """.formatted(filter);
     }
 
     public List<Map<String,Object>> duplicateReviews(TenantContext tenant,List<UUID> lines){
@@ -501,11 +554,12 @@ public class ParcelRelationRepository {
     /** Copies confirmed shipment facts to a new input revision; the source input is never modified. */
     public int copyShipmentRevisions(TenantContext tenant,UUID sourceInput,UUID targetInput){
         return jdbc.update("""
-            insert into parcel_shipment_revision(id,space,input_revision_id,shipment_id,original_tracking,ship_date,
-             scale_grams,length_cm,width_cm,height_cm,mass_unit,dimension_unit,remote_authorized,status,
-             source_document_id,source_anchor,origin,tariff_version_id)
-            select gen_random_uuid(),space,?,shipment_id,original_tracking,ship_date,scale_grams,length_cm,width_cm,
-             height_cm,mass_unit,dimension_unit,remote_authorized,status,source_document_id,source_anchor,origin,tariff_version_id
+            insert into parcel_shipment_revision(id,space,input_revision_id,shipment_id,tracking_normalized,
+             original_tracking,ship_date,scale_grams,length_cm,width_cm,height_cm,mass_unit,dimension_unit,
+             remote_authorized,status,source_document_id,source_anchor,origin,tariff_version_id)
+            select gen_random_uuid(),space,?,shipment_id,tracking_normalized,original_tracking,ship_date,scale_grams,
+             length_cm,width_cm,height_cm,mass_unit,dimension_unit,remote_authorized,status,source_document_id,
+             source_anchor,origin,tariff_version_id
             from parcel_shipment_revision where space=? and input_revision_id=?
             """,targetInput,tenant.tenant(),sourceInput);
     }
@@ -717,17 +771,6 @@ public class ParcelRelationRepository {
         return jdbc.queryForObject("select id from parcel_shipment where space=? and carrier=? and tracking_normalized=?",
             UUID.class,tenant.tenant(),carrier,normalized);
     }
-    public void shipmentRevision(TenantContext tenant,UUID id,UUID input,UUID shipment,String originalTracking,LocalDate shipDate,
-            BigDecimal grams,BigDecimal length,BigDecimal width,BigDecimal height,boolean remoteAuthorized,boolean cancelled,
-            UUID tariffVersion,UUID sourceDocument,String anchor){
-        jdbc.update("""
-            insert into parcel_shipment_revision(id,space,input_revision_id,shipment_id,original_tracking,ship_date,
-             scale_grams,length_cm,width_cm,height_cm,mass_unit,dimension_unit,remote_authorized,status,
-             source_document_id,source_anchor,origin,tariff_version_id)
-            values(?,?,?,?,?,?,?,?,?,?,'g','cm',?,?,?,?,'FILE',?)
-            """,id,tenant.tenant(),input,shipment,originalTracking,shipDate,grams,length,width,height,
-            remoteAuthorized,cancelled?"LABEL_CANCELLED_BEFORE_HANDOVER":"HANDED_OVER",sourceDocument,anchor,tariffVersion);
-    }
     public UUID statement(TenantContext tenant,String carrier,String number){
         var rows=jdbc.queryForList("select id from carrier_statement where space=? and carrier=? and statement_number=?",
             UUID.class,tenant.tenant(),carrier,number);
@@ -828,10 +871,10 @@ public class ParcelRelationRepository {
     public void batchShipmentRevisions(TenantContext tenant,List<Object[]> rows){
         if(rows.isEmpty())return;
         jdbc.batchUpdate("""
-            insert into parcel_shipment_revision(id,space,input_revision_id,shipment_id,original_tracking,ship_date,
-             scale_grams,length_cm,width_cm,height_cm,mass_unit,dimension_unit,remote_authorized,status,
-             source_document_id,source_anchor,origin,tariff_version_id)
-            values(?,?,?,?,?,?,?,?,?,?,'g','cm',?,?,?,?,'FILE',?)
+            insert into parcel_shipment_revision(id,space,input_revision_id,shipment_id,tracking_normalized,
+             original_tracking,ship_date,scale_grams,length_cm,width_cm,height_cm,mass_unit,dimension_unit,
+             remote_authorized,status,source_document_id,source_anchor,origin,tariff_version_id)
+            values(?,?,?,?,?,?,?,?,?,?,?,'g','cm',?,?,?,?,'FILE',?)
             """,rows);
     }
     public Map<String,UUID> statementIds(TenantContext tenant,String carrier,Collection<String> numbers){

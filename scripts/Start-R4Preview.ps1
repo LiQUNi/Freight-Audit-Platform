@@ -27,7 +27,7 @@ if($taskExisting){
     $env:POSTGRES_PASSWORD=[guid]::NewGuid().ToString()
     $taskSecret=$env:POSTGRES_PASSWORD
     try{
-    docker run -d --name audit-r4-preview-pg --label audit.scope=r4-isolated -p "127.0.0.1:${DatabasePort}:5432" -e POSTGRES_PASSWORD -e POSTGRES_USER=freight -e POSTGRES_DB=audit_r4_preview postgres:16-alpine | Out-Null
+    docker run -d --name audit-r4-preview-pg --label audit.scope=r4-isolated --shm-size=1g -p "127.0.0.1:${DatabasePort}:5432" -e POSTGRES_PASSWORD -e POSTGRES_USER=freight -e POSTGRES_DB=audit_r4_preview postgres:16-alpine | Out-Null
     if($LASTEXITCODE -ne 0){throw '无法创建隔离数据库'}
     }finally{$env:POSTGRES_PASSWORD=$taskPriorPostgres}
 }

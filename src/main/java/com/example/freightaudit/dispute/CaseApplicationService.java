@@ -24,9 +24,11 @@ public class CaseApplicationService {
 
     public List<Map<String,Object>> cases(){return repository.cases(access.current());}
 
-    public List<Map<String,Object>> eligible(UUID input){
+    public List<Map<String,Object>> eligible(UUID input){return eligible(input,0,200);}
+
+    public List<Map<String,Object>> eligible(UUID input,int offset,int limit){
         if(input==null)throw new IllegalArgumentException("请选择复算记录");
-        return repository.eligible(access.current(),input);
+        return repository.eligible(access.current(),input,offset,limit);
     }
 
     public Map<String,Object> detail(UUID id){

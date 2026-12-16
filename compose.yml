@@ -2,6 +2,7 @@ name: ${COMPOSE_PROJECT_NAME:-java-freight-audit}
 services:
   postgres:
     image: postgres:16-alpine
+    shm_size: 1gb
     environment:
       POSTGRES_DB: freight_audit_java
       POSTGRES_USER: freight

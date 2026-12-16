@@ -30,7 +30,7 @@ public class ParcelRelationImportService {
     public static final int CHUNK=500, LEASE_SECONDS=600;
     public static final String IMPLEMENTATION="parcel-relations-chunked-1";
     private static final long MAX_BYTES=50L*1024*1024;
-    private static final int MAX_ROWS=100000, PAGE=200;
+    private static final int MAX_ROWS=100000, MAX_CHARGES=400000, PAGE=200;
     /** P1: source rows are written in bounded batches; the workbook is still parsed once per pass. */
     private static final int IMPORT_BATCH=5000;
     private static final Set<String> FEES=Set.of("BASE","REMOTE","PEAK");
@@ -357,7 +357,7 @@ public class ParcelRelationImportService {
         forEach(file,"账单表",BILLS_HEADER,(number,record)->{
             var row=billRow(number,record);
             counters[1]++;
-            if(counters[1]>MAX_ROWS)throw new IllegalArgumentException("账单表超过"+MAX_ROWS+"行，请拆分后导入");
+            if(counters[1]>MAX_CHARGES)throw new IllegalArgumentException("账单表超过"+MAX_CHARGES+"行，请拆分后导入");
             digest(digest,"bills",record);
             if(!lines.add(row.statement()+"\u0000"+row.line()))
                 throw new IllegalArgumentException("账单表第 "+number+" 行 · 同一账单号下行号重复，请更正原始记录");
@@ -470,7 +470,7 @@ public class ParcelRelationImportService {
             UUID shipment=shipments.get(row.normalized());
             if(shipment==null)throw new IllegalStateException("运单主记录写入失败：运单表第 "+row.number()+" 行");
             var version=match(contracts.usable(),row.shipDate());
-            revisions.add(new Object[]{UUID.randomUUID(),tenant.tenant(),input,shipment,row.raw(),
+            revisions.add(new Object[]{UUID.randomUUID(),tenant.tenant(),input,shipment,row.normalized(),row.raw(),
                 java.sql.Date.valueOf(row.shipDate()),BigDecimal.valueOf(row.grams()),BigDecimal.valueOf(row.length()),
                 BigDecimal.valueOf(row.width()),BigDecimal.valueOf(row.height()),row.remote(),
                 row.cancelled()?"LABEL_CANCELLED_BEFORE_HANDOVER":"HANDED_OVER",document,
@@ -885,7 +885,14 @@ public class ParcelRelationImportService {
                 version.put("end_date",((java.sql.Date)row.get("end_date")).toLocalDate().toString());
                 contracts.add(version);
             }
-            var totals=run==null?new LinkedHashMap<String,Object>():new LinkedHashMap<>(relations.totals(tenant,input,run));
+            // P2: a published run's totals are immutable; reuse the stored statistics instead
+            // of re-aggregating 100k assessments on every page request. A confirmed adjustment
+            // publishes a new run, so the stored copy is not stale.
+            var totals=new LinkedHashMap<String,Object>();
+            if(run!=null){
+                var stored=relations.storedTotals(tenant,run);
+                totals.putAll(stored!=null?stored:relations.totals(tenant,input,run));
+            }
             var rows=run==null?List.<Map<String,Object>>of():relations.shipmentPage(tenant,input,offset,limit);
             var revisions=rows.stream().map(row->(UUID)row.get("revision_id")).toList();
             var shipments=rows.stream().map(row->(UUID)row.get("shipment_id")).toList();

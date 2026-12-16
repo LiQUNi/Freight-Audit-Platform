@@ -148,7 +148,7 @@ function casePanel(list,canWrite){
 async function relationDetail(id,canWrite){
  const offset=Math.max(0,Number(params.get('offset'))||0),limit=20;
  const data=await api('/api/relations/'+enc(id)+'?offset='+offset+'&limit='+limit);
- const eligible=await api('/api/cases/eligible?input='+enc(id));
+ const eligible=await api('/api/cases/eligible?input='+enc(id)+'&offset='+offset+'&limit='+limit);
  const t=data.totals||{};
  const run=data.run||{};
  const runProgress=run.id?('检查点 '+Number(run.offset||0)+' / '+Number(run.total||0)+' 票'):'尚无批次';

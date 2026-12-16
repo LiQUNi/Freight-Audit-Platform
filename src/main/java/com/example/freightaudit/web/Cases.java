@@ -15,7 +15,8 @@ public class Cases {
     List<Map<String,Object>> cases(){return service.cases();}
 
     @GetMapping("/api/cases/eligible")
-    List<Map<String,Object>> eligible(@RequestParam UUID input){return service.eligible(input);}
+    List<Map<String,Object>> eligible(@RequestParam UUID input,@RequestParam(defaultValue="0") int offset,
+            @RequestParam(defaultValue="200") int limit){return service.eligible(input,offset,limit);}
 
     @GetMapping("/api/cases/{id}")
     Map<String,Object> detail(@PathVariable UUID id){return service.detail(id);}

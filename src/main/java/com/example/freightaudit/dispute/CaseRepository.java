@@ -41,6 +41,11 @@ public class CaseRepository {
     }
 
     public List<Map<String,Object>> eligible(TenantContext tenant,UUID input){
+        return eligible(tenant,input,0,200);
+    }
+
+    public List<Map<String,Object>> eligible(TenantContext tenant,UUID input,int offset,int limit){
+        if(offset<0||limit<1||limit>200)throw new IllegalArgumentException("分页范围无效");
         return transactions.read(tenant,()->{
             var run=db.queryForList("""
                 select id from audit_run where space=? and input_revision_id=? and status='COMPLETED'
@@ -72,8 +77,12 @@ public class CaseRepository {
                    where ca.space=a.space and dd.charge_line_id=cl.id
                      and ca.state in ('RESERVED','REGISTERED')) y on true
                 where a.space=? and a.run_id=? and a.eligibility='ELIGIBLE' and a.charge_revision_id is not null
+                 and cr.shipment_id in (
+                   select v.shipment_id from parcel_shipment_revision v
+                   where v.space=a.space and v.input_revision_id=?
+                   order by v.tracking_normalized limit ? offset ?)
                 order by cr.original_tracking,cr.fee_code
-                """,tenant.tenant(),run.getFirst());
+                """,tenant.tenant(),run.getFirst(),input,limit,offset);
             for(var row:rows){
                 BigDecimal confirmed=bd(row.get("confirmed_amount"));
                 BigDecimal used=bd(row.get("used"));
