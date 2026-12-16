@@ -3,6 +3,8 @@ services:
   postgres:
     image: postgres:16-alpine
     shm_size: 1gb
+    ports:
+      - "127.0.0.1:55435:5432"
     environment:
       POSTGRES_DB: freight_audit_java
       POSTGRES_USER: freight
