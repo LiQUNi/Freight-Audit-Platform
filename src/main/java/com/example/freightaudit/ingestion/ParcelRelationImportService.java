@@ -237,6 +237,7 @@ public class ParcelRelationImportService {
                     return null;
                 }
                 var totals=new LinkedHashMap<>(relations.totals(tenant,input,run));
+                totals.put("contracts",relations.usedContractIds(tenant,input));
                 totals.put("resultDigest",relations.resultDigest(tenant,run));
                 totals.put("inputDigest",locked.get("input_digest"));
                 totals.put("implementation",IMPLEMENTATION);
@@ -878,20 +879,21 @@ public class ParcelRelationImportService {
         return relations.inRead(tenant,()->{
             var head=relations.input(tenant,input);
             UUID run=head.get("published_run_id")==null?null:(UUID)head.get("published_run_id");
+            var totals=new LinkedHashMap<String,Object>();
+            Map<String,Object> stored=null;
+            if(run!=null){
+                stored=relations.storedTotals(tenant,run);
+                totals.putAll(stored!=null?stored:relations.totals(tenant,input,run));
+            }
+            List<String> contractIds=null;
+            if(stored!=null&&stored.get("contracts") instanceof List<?> list)
+                contractIds=list.stream().map(String::valueOf).toList();
             var contracts=new ArrayList<Map<String,Object>>();
-            for(var row:relations.usedContracts(tenant,input)){
+            for(var row:relations.usedContracts(tenant,input,contractIds)){
                 var version=new LinkedHashMap<String,Object>(row);
                 version.put("start_date",((java.sql.Date)row.get("start_date")).toLocalDate().toString());
                 version.put("end_date",((java.sql.Date)row.get("end_date")).toLocalDate().toString());
                 contracts.add(version);
-            }
-            // P2: a published run's totals are immutable; reuse the stored statistics instead
-            // of re-aggregating 100k assessments on every page request. A confirmed adjustment
-            // publishes a new run, so the stored copy is not stale.
-            var totals=new LinkedHashMap<String,Object>();
-            if(run!=null){
-                var stored=relations.storedTotals(tenant,run);
-                totals.putAll(stored!=null?stored:relations.totals(tenant,input,run));
             }
             var rows=run==null?List.<Map<String,Object>>of():relations.shipmentPage(tenant,input,offset,limit);
             var revisions=rows.stream().map(row->(UUID)row.get("revision_id")).toList();
@@ -925,6 +927,7 @@ public class ParcelRelationImportService {
                     assessmentsByExpected.computeIfAbsent((UUID)assessment.get("expected_charge_id"),key->new ArrayList<>()).add(assessment);
             }
             var outRows=new ArrayList<Map<String,Object>>();
+            var termsByVersion=new HashMap<UUID,ContractTerms>();
             for(var row:rows){
                 UUID revision=(UUID)row.get("revision_id");
                 var item=new LinkedHashMap<String,Object>();
@@ -940,7 +943,15 @@ public class ParcelRelationImportService {
                 item.put("contract",row.get("tariff_version_id")==null?null:Map.of(
                     "id",row.get("tariff_version_id").toString(),"from",row.get("start_date").toString(),
                     "through",row.get("end_date").toString()));
-                ContractTerms terms=row.get("terms")==null?null:ContractTerms.parse(parse(row.get("terms").toString()));
+                ContractTerms terms=null;
+                if(row.get("tariff_version_id")!=null&&row.get("terms")!=null){
+                    UUID version=(UUID)row.get("tariff_version_id");
+                    terms=termsByVersion.get(version);
+                    if(terms==null){
+                        terms=ContractTerms.parse(parse(row.get("terms").toString()));
+                        termsByVersion.put(version,terms);
+                    }
+                }
                 if(terms!=null){
                     var rating=ParcelRating.rate(terms,new ParcelRating.Facts((BigDecimal)row.get("scale_grams"),
                         (BigDecimal)row.get("length_cm"),(BigDecimal)row.get("width_cm"),(BigDecimal)row.get("height_cm"),

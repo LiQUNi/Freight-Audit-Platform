@@ -85,7 +85,15 @@ public class ParcelRelationRepository {
             where i.space=? and i.id=?
             """,tenant.tenant(),input);
     }
-    public List<Map<String,Object>> usedContracts(TenantContext tenant,UUID input){
+    public List<Map<String,Object>> usedContracts(TenantContext tenant,UUID input,List<String> contractIds){
+        if(contractIds!=null&&!contractIds.isEmpty()){
+            var args=new ArrayList<Object>();
+            args.add(tenant.tenant());
+            var in=new StringBuilder();
+            for(String id:contractIds){in.append(in.isEmpty()?"":",").append("?::uuid");args.add(id);}
+            return jdbc.queryForList("select t.id,t.start_date,t.end_date,t.terms::text as terms from tariff_version t"
+                +" where t.space=? and t.id in ("+in+") order by t.start_date",args.toArray());
+        }
         return jdbc.queryForList("""
             select t.id,t.start_date,t.end_date,t.terms::text as terms
             from tariff_version t
@@ -94,6 +102,12 @@ public class ParcelRelationRepository {
              where v.space=? and v.input_revision_id=? and v.tariff_version_id is not null)
             order by t.start_date
             """,tenant.tenant(),tenant.tenant(),input);
+    }
+    /** Contract versions stamped on this input; frozen into the run statistics at completion. */
+    public List<String> usedContractIds(TenantContext tenant,UUID input){
+        return jdbc.queryForList("select distinct tariff_version_id::text as id from parcel_shipment_revision"
+            +" where space=? and input_revision_id=? and tariff_version_id is not null order by 1",
+            String.class,tenant.tenant(),input);
     }
     public Map<String,Object> totals(TenantContext tenant,UUID input,UUID run){
         var row=jdbc.queryForMap("""
@@ -189,7 +203,7 @@ public class ParcelRelationRepository {
     public List<Map<String,Object>> obligationCharges(TenantContext tenant,UUID input,List<UUID> shipments){
         if(shipments.isEmpty())return List.of();
         var args=new ArrayList<Object>();
-        args.add(input);args.add(tenant.tenant());args.addAll(shipments);
+        args.add(tenant.tenant());args.addAll(shipments);args.add(input);
         args.add(tenant.tenant());args.addAll(shipments);
         return jdbc.queryForList("with "+obligationSql("in ("+marks(shipments.size())+")"),args.toArray());
     }
@@ -200,8 +214,8 @@ public class ParcelRelationRepository {
     public List<Map<String,Object>> obligationChargesPage(TenantContext tenant,UUID input,int offset,int limit){
         var args=new ArrayList<Object>();
         args.add(tenant.tenant());args.add(input);args.add(limit);args.add(offset);
-        args.add(input);args.add(tenant.tenant());args.add(tenant.tenant());
-        return jdbc.queryForList("with page as (select shipment_id from parcel_shipment_revision"
+        args.add(tenant.tenant());args.add(input);args.add(tenant.tenant());
+        return jdbc.queryForList("with page as materialized (select shipment_id from parcel_shipment_revision"
             +" where space=? and input_revision_id=? order by shipment_id limit ? offset ?), "
             +obligationSql("in (select shipment_id from page)"),args.toArray());
     }
@@ -212,10 +226,11 @@ public class ParcelRelationRepository {
               c.original_amount,c.currency,c.original_tracking,c.revision,
               l.external_line_id,st.statement_number,st.carrier,c.created_at as charge_created_at
              from charge_revision c
-             join input_charge ic on ic.space=c.space and ic.charge_revision_id=c.id and ic.input_revision_id=?
              join charge_line l on l.space=c.space and l.id=c.charge_line_id
              join carrier_statement st on st.space=l.space and st.id=l.statement_id
              where c.space=? and c.shipment_id %s
+              and exists(select 1 from input_charge ic where ic.space=c.space
+               and ic.charge_revision_id=c.id and ic.input_revision_id=?)
             ), history as (
              select distinct on (c.charge_line_id)
               c.charge_line_id,c.id as charge_revision_id,c.shipment_id,c.fee_code,c.line_kind,
@@ -238,14 +253,14 @@ public class ParcelRelationRepository {
         var out=new LinkedHashMap<UUID,Map<String,Object>>();
         if(!revisions.isEmpty()){
             var args=new ArrayList<Object>();
-            args.add(tenant.tenant());args.add(run);args.addAll(revisions);
+            args.add(tenant.tenant());args.add(run);args.addAll(revisions);args.add(tenant.tenant());args.add(run);
             for(var row:jdbc.queryForList(assessmentByExpectedSql("e.shipment_revision_id in ("
                     +marks(revisions.size())+")"),args.toArray()))
                 out.put((UUID)row.get("id"),row);
         }
         if(!charges.isEmpty()){
             var args=new ArrayList<Object>();
-            args.add(tenant.tenant());args.add(run);args.addAll(charges);
+            args.add(tenant.tenant());args.addAll(charges);args.add(tenant.tenant());args.add(run);
             for(var row:jdbc.queryForList(assessmentSql("c.shipment_id in ("+marks(charges.size())+")"),args.toArray()))
                 out.put((UUID)row.get("id"),row);
         }
@@ -254,26 +269,38 @@ public class ParcelRelationRepository {
     /** One index-friendly branch per filter; an OR across two outer joins made the planner scan the run. */
     private static String assessmentSql(String filter){
         return """
+            with targets as materialized (
+             select c.id from charge_revision c where c.space=? and (%s)
+            )
             select a.id,a.charge_revision_id,a.expected_charge_id,a.calculation_state,a.quality,a.conclusion,
              a.eligibility,a.currency,a.net_billed,a.difference,e.fee_code as expected_fee,
              c.shipment_id as charge_shipment,c.fee_code as charge_fee
-            from charge_assessment a
+            from targets t
+            cross join lateral (
+             select x.* from charge_assessment x
+             where x.space=? and x.run_id=? and x.charge_revision_id=t.id offset 0
+            ) a
             left join expected_charge e on e.space=a.space and e.id=a.expected_charge_id
             left join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
-            where a.space=? and a.run_id=? and (%s)
             order by a.id
             """.formatted(filter);
     }
     /** Drive the expected-charge assessment branch from the 50 revisions instead of the run. */
     private static String assessmentByExpectedSql(String filter){
         return """
+            with targets as materialized (
+             select e.id from expected_charge e where e.space=? and e.run_id=? and (%s)
+            )
             select a.id,a.charge_revision_id,a.expected_charge_id,a.calculation_state,a.quality,a.conclusion,
              a.eligibility,a.currency,a.net_billed,a.difference,e.fee_code as expected_fee,
              c.shipment_id as charge_shipment,c.fee_code as charge_fee
-            from expected_charge e
-            join charge_assessment a on a.space=e.space and a.run_id=e.run_id and a.expected_charge_id=e.id
+            from targets t
+            cross join lateral (
+             select x.* from charge_assessment x
+             where x.space=? and x.run_id=? and x.expected_charge_id=t.id offset 0
+            ) a
+            left join expected_charge e on e.space=a.space and e.id=a.expected_charge_id
             left join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
-            where e.space=? and e.run_id=? and (%s)
             order by a.id
             """.formatted(filter);
     }
@@ -356,7 +383,7 @@ public class ParcelRelationRepository {
              from charge_line rl
              join carrier_statement rst on rst.space=rl.space and rst.id=rl.statement_id
              join charge_revision rc on rc.space=rl.space and rc.charge_line_id=rl.id and rc.line_kind='ORIGINAL'
-             where rl.space=a.space and a.shipment_id is null and rst.carrier=sst.carrier
+             where rl.space=a.space and rst.carrier=sst.carrier
               and rl.external_line_id=a.reference_line
               and rst.statement_number=coalesce(a.reference_statement,sst.statement_number)
               and rc.shipment_id is not null

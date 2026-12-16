@@ -240,9 +240,10 @@ class CaseWorkflowTest {
         admin.update("insert into parcel_input_revision(id,space,dataset_id,carrier,contract_number,route,service,currency,origin,created_by)"
             +" values(?,?,?,'TEST','C1','CN-US','STANDARD_PARCEL','CNY','LEGACY','fixture')",input,space,dataset);
         admin.update("insert into parcel_shipment(id,space,carrier,tracking_normalized) values(?,?,'TEST','CN001')",shipment,space);
-        admin.update("insert into parcel_shipment_revision(id,space,input_revision_id,shipment_id,original_tracking,ship_date,"
-            +"scale_grams,length_cm,width_cm,height_cm,mass_unit,dimension_unit,remote_authorized,status,origin)"
-            +" values(?,?,?,?,'CN001',current_date,500,1,1,1,'g','cm',false,'HANDED_OVER','LEGACY')",
+        admin.update("insert into parcel_shipment_revision(id,space,input_revision_id,shipment_id,original_tracking,"
+            +"tracking_normalized,ship_date,scale_grams,length_cm,width_cm,height_cm,mass_unit,dimension_unit,"
+            +"remote_authorized,status,origin)"
+            +" values(?,?,?,?,'CN001','CN001',current_date,500,1,1,1,'g','cm',false,'HANDED_OVER','LEGACY')",
             revision,space,input,shipment);
         admin.update("insert into carrier_statement(id,space,carrier,statement_number) values(?,?,'TEST','S1')",statement,space);
         admin.update("insert into charge_line(id,space,statement_id,external_line_id,identity_status) values(?,?,?,'L1','CONFIRMED')",

@@ -22,7 +22,7 @@ class ParcelDomainSchemaTest {
                 for(var entry:Map.of(shipment,"CN001",shipment2,"CN002").entrySet())db.update("insert into parcel_shipment values(?,'A','TEST',?)",entry.getKey(),entry.getValue());
                 assertThrows(org.springframework.dao.DataAccessException.class,()->db.update("insert into parcel_shipment values(?,'A','TEST','cn001')",UUID.randomUUID()));
                 assertThrows(org.springframework.dao.DataAccessException.class,()->db.update("insert into parcel_shipment values(?,'A','TEST','CN001')",UUID.randomUUID()));
-                String shipmentSql="insert into parcel_shipment_revision(id,space,input_revision_id,shipment_id,original_tracking,ship_date,scale_grams,length_cm,width_cm,height_cm,mass_unit,remote_authorized,status,origin) values(?,'A',?,?,' cn001 ',current_date,500,1,1,1,?,false,'HANDED_OVER','LEGACY')";
+                String shipmentSql="insert into parcel_shipment_revision(id,space,input_revision_id,shipment_id,original_tracking,tracking_normalized,ship_date,scale_grams,length_cm,width_cm,height_cm,mass_unit,remote_authorized,status,origin) values(?,'A',?,?,' cn001 ','CN001',current_date,500,1,1,1,?,false,'HANDED_OVER','LEGACY')";
                 assertThrows(org.springframework.dao.DataAccessException.class,()->db.update(shipmentSql,UUID.randomUUID(),input,shipment,"kg"));
                 db.update(shipmentSql,revision,input,shipment,"g");
                 UUID statement=UUID.randomUUID();db.update("insert into carrier_statement(id,space,carrier,statement_number) values(?,'A','TEST','ST1')",statement);
