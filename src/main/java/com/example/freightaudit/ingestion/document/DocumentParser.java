@@ -276,7 +276,7 @@ public class DocumentParser {
         }
     }
     /** Kills the launcher and every descendant so no orphan OCR/parser process survives cancellation. */
-    private static void killTree(Process process){
+    static void killTree(Process process){
         process.descendants().forEach(ProcessHandle::destroyForcibly);
         process.destroyForcibly();
     }

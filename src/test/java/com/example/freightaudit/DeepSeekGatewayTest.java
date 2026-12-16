@@ -66,7 +66,7 @@ class DeepSeekGatewayTest {
             assertEquals("deepseek-v4-flash",payload.path("model").asText());
             assertEquals("disabled",payload.at("/thinking/type").asText());
             assertEquals("json_object",payload.at("/response_format/type").asText());
-            assertEquals(8192,payload.path("max_tokens").asInt());
+            assertEquals(2000,payload.path("max_tokens").asInt(),"approved per-call output budget");
             assertFalse(payload.has("max_completion_tokens"));
             assertEquals(10,metrics.get("audit.model.tokens").tag("direction","input").counter().count());
             finish.set("length");

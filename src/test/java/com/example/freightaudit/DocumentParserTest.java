@@ -26,6 +26,7 @@ class DocumentParserTest {
             assertTrue(scan.text().contains("1200"),scan.text());
             assertFalse(Json.parse(scan.anchors()).isEmpty());image=scan.image();assertTrue(Files.isRegularFile(image));
             assertEquals("0",parsed.metrics.get("inheritedSecrets"));
+            assertEquals("201326592",parsed.metrics.get("javaMaxHeapBytes"),"per-document heap budget");
             assertTrue(Long.parseLong(parsed.metrics.get("peakJobMemory"))>0);
             assertTrue(Long.parseLong(parsed.metrics.get("peakJobMemory"))<=512L*1024*1024);
             assertTrue(Long.parseLong(parsed.metrics.get("peakRssBytes"))<=512L*1024*1024);

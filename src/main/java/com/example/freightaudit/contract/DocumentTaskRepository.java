@@ -13,7 +13,8 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class DocumentTaskRepository {
     public static final String PDF="CONTRACT_PDF",DOCX="CONTRACT_DOCX",IMAGE="CONTRACT_IMAGE",BILL_PDF="BILL_PDF",BILL_IMAGE="BILL_IMAGE";
-    public static final int MAX_PENDING_PER_SPACE=3,MAX_BACKLOG=20,MAX_IMAGES=10;
+    public static final int MAX_PENDING_PER_SPACE=3,MAX_BACKLOG=20,MAX_IMAGES=10,MAX_SAVED_PER_SPACE=100;
+    public static final long MAX_SPACE_BYTES=1024L*1024*1024,MAX_INSTANCE_BYTES=10L*1024*1024*1024;
     private final JdbcTemplate jdbc;
     private final TenantTransactions transactions;
     public DocumentTaskRepository(JdbcTemplate jdbc,TenantTransactions transactions){this.jdbc=jdbc;this.transactions=transactions;}
@@ -35,6 +36,7 @@ public class DocumentTaskRepository {
             if(!existing.isEmpty())return existing.getFirst();
             int pending=jdbc.queryForObject("select count(*) from document_task where space=? and status in ('QUEUED','RUNNING')",Integer.class,tenant.tenant());
             if(pending>=MAX_PENDING_PER_SPACE)throw new IllegalStateException("当前空间已有"+MAX_PENDING_PER_SPACE+"个文档在排队或处理，请等待完成后再上传");
+            quota(tenant,size);
             int backlog=jdbc.queryForObject("select audit_document_backlog()",Integer.class);
             if(backlog>=MAX_BACKLOG)throw new IllegalStateException("平台文档处理队列已满，请稍后重试");
             String documentKind=documentKind(kind);
@@ -66,6 +68,7 @@ public class DocumentTaskRepository {
             if(!existing.isEmpty())return existing.getFirst();
             int pending=jdbc.queryForObject("select count(*) from document_task where space=? and status in ('QUEUED','RUNNING')",Integer.class,tenant.tenant());
             if(pending>=MAX_PENDING_PER_SPACE)throw new IllegalStateException("当前空间已有"+MAX_PENDING_PER_SPACE+"个文档在排队或处理，请等待完成后再上传");
+            quota(tenant,parts.stream().mapToLong(Part::size).sum());
             int backlog=jdbc.queryForObject("select audit_document_backlog()",Integer.class);
             if(backlog>=MAX_BACKLOG)throw new IllegalStateException("平台文档处理队列已满，请稍后重试");
             String documentKind=documentKind(kind);
@@ -102,6 +105,20 @@ public class DocumentTaskRepository {
     }
     private static String documentKind(String kind){
         return kind.startsWith("BILL_")?"INVOICE":"CONTRACT";
+    }
+    /** Approved per-tenant and per-instance disk budgets plus the saved-but-unconfirmed cap. */
+    private void quota(TenantContext tenant,long size){
+        int saved=jdbc.queryForObject("select count(*) from document_task where space=? and status in ('QUEUED','RUNNING','READY')",
+            Integer.class,tenant.tenant());
+        if(saved>=MAX_SAVED_PER_SPACE)throw new IllegalStateException("本空间已保存"+MAX_SAVED_PER_SPACE+"个未确认文档，请先确认或取消");
+        long used=sum("select coalesce(sum(byte_size),0) from source_document where space=?",tenant.tenant());
+        if(used+size>MAX_SPACE_BYTES)throw new IllegalStateException("本空间原件已达 1 GiB 上限，请先清理未确认文档");
+        long total=jdbc.queryForObject("select audit_source_document_bytes()",Long.class);
+        if(total+size>MAX_INSTANCE_BYTES)throw new IllegalStateException("平台原件已达 10 GiB 上限，请稍后重试");
+    }
+    private long sum(String sql,Object... args){
+        Number value=jdbc.queryForObject(sql,Number.class,args);
+        return value==null?0:value.longValue();
     }
     public List<UUID> imageParts(TenantContext tenant,UUID task){
         return transactions.read(tenant,()->jdbc.query("select source_document_id from document_task_image where space=? and task_id=? order by ordinal",

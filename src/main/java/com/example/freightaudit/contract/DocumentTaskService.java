@@ -115,6 +115,8 @@ public class DocumentTaskService {
             case "INVALID_ARCHIVE_PATH"->"DOCX 压缩包路径异常，已拒绝处理。";
             case "ENTRY_LIMIT","ARCHIVE_LIMIT"->"DOCX 压缩包结构或体积超限，已拒绝处理。";
             case "IMAGE_LIMIT"->"文档内图片数量或像素超限。";
+            case "FORMULA_CELL"->"费率表含公式，无法确认真实值，请另存为数值后重新上传。";
+            case "MEMORY_LIMIT","DISK_LIMIT"->"文档处理资源超出限制，请拆分后重试。";
             case "BLOCK_LIMIT"->"文档段落或单元格超过 500 项，请拆分。";
             case "OCR_FAILED"->"本地 OCR 失败，请检查图片清晰度或改用其他原件。";
             case "EMPTY_DOCUMENT"->"文档没有可提取的正文或表格，请检查原件。";

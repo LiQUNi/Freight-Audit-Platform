@@ -28,7 +28,8 @@ public class ModelGateway {
         this.observations=observations;this.metrics=metrics;
         if(key.isBlank()||key.startsWith("your_")) { client=null;return; }
         var options=OpenAiChatOptions.builder().apiKey(key).baseUrl(base.replaceAll("/+$","")).model(model).temperature(0.0)
-            .maxTokens(8192)
+            // Approved per-call output budget is 2000 tokens; one call per document, 45s wall.
+            .maxTokens(2000)
             .extraBody(Map.of("thinking",Map.of("type","disabled")))
             .responseFormat(OpenAiChatModel.ResponseFormat.builder().type(OpenAiChatModel.ResponseFormat.Type.JSON_OBJECT).build())
             .timeout(timeout).maxRetries(0).build();

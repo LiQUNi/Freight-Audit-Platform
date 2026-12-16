@@ -30,7 +30,20 @@ class DocumentTaskTest {
         Flyway.configure().dataSource(pg.getJdbcUrl(),pg.getUsername(),pg.getPassword()).load().migrate();
     }
     @AfterAll static void stop(){if(pg!=null)pg.stop();}
-    @AfterEach void clear(){SecurityContextHolder.clearContext();}
+    @AfterEach void clear(){SecurityContextHolder.clearContext();cleanupSeeds();}
+    /** The queue directory and storage budgets are instance-wide, so seeded rows must not leak between tests. */
+    static void cleanupSeeds(){
+        if(pg==null||!pg.isRunning())return;
+        try(var owner=pool(pg.getUsername(),pg.getPassword())){
+            var admin=new JdbcTemplate(owner);
+            admin.update("delete from document_task where created_by='seed'");
+            admin.update("delete from document_task_directory where id not in (select id from document_task)");
+            admin.execute("alter table source_document disable trigger source_document_immutable");
+            try{admin.update("delete from source_document where uploaded_by='seed'");}
+            finally{admin.execute("alter table source_document enable trigger source_document_immutable");}
+            admin.update("delete from tariff_candidate where actor='seed'");
+        }
+    }
 
     static HikariDataSource pool(String user,String password){
         var c=new HikariConfig();c.setJdbcUrl(pg.getJdbcUrl());c.setUsername(user);c.setPassword(password);
@@ -177,6 +190,8 @@ class DocumentTaskTest {
             assertTrue(scope.worker().processOne());
             var done=scope.tasks().task(alice,receipt.id());
             assertEquals("READY",done.status(),done.diagnostic());
+            assertEquals("268435456",admin.queryForObject("select metrics->>'javaMaxHeapBytes' from document_task where id=?",String.class,receipt.id()),
+                "per-document heap budget");
             var blocks=scope.contracts().blocks(alice,done.candidateId());
             assertTrue(blocks.size()>=3,blocks.toString());
             assertTrue(blocks.stream().anyMatch(b->b.get("text_content").toString().contains("首重 28.00 CNY")));
@@ -360,5 +375,161 @@ class DocumentTaskTest {
             image.flush();
             var out=new ByteArrayOutputStream();doc.write(out);return out.toByteArray();
         }
+    }
+
+    // R4-03-04 attack and budget matrix ---------------------------------------
+    static byte[] pdfPages(int count) throws Exception {
+        try(var pdf=new PDDocument()){
+            for(int i=0;i<count;i++)pdf.addPage(new PDPage());
+            var out=new ByteArrayOutputStream();pdf.save(out);return out.toByteArray();
+        }
+    }
+    static byte[] pdfBox(float width,float height) throws Exception {
+        try(var pdf=new PDDocument()){
+            var page=new PDPage(new org.apache.pdfbox.pdmodel.common.PDRectangle(width,height));
+            pdf.addPage(page);
+            try(var content=new PDPageContentStream(pdf,page)){
+                content.beginText();content.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA),10);
+                content.newLineAtOffset(10,10);content.showText("PIXEL");content.endText();
+            }
+            var out=new ByteArrayOutputStream();pdf.save(out);return out.toByteArray();
+        }
+    }
+    static byte[] encryptedPdf() throws Exception {
+        try(var pdf=new PDDocument()){
+            pdf.addPage(new PDPage());
+            var policy=new org.apache.pdfbox.pdmodel.encryption.StandardProtectionPolicy("owner","user",
+                new org.apache.pdfbox.pdmodel.encryption.AccessPermission());
+            policy.setEncryptionKeyLength(128);
+            pdf.protect(policy);
+            var out=new ByteArrayOutputStream();pdf.save(out);return out.toByteArray();
+        }
+    }
+    /** Seven legal per-entry 32 MiB members inflate past the 200 MiB container budget while staying tiny on disk. */
+    static byte[] docxArchiveBomb() throws Exception {
+        var out=new ByteArrayOutputStream();byte[] chunk=new byte[1024*1024];int members=7,chunks=32;
+        try(var zip=new ZipOutputStream(out)){
+            zip.putNextEntry(new ZipEntry("[Content_Types].xml"));
+            zip.write("<Types/>".getBytes(java.nio.charset.StandardCharsets.UTF_8));zip.closeEntry();
+            zip.putNextEntry(new ZipEntry("word/document.xml"));
+            zip.write("<document/>".getBytes(java.nio.charset.StandardCharsets.UTF_8));zip.closeEntry();
+            for(int i=1;i<=members;i++){
+                zip.putNextEntry(new ZipEntry("word/media/padding"+i+".bin"));
+                for(int j=0;j<chunks;j++)zip.write(chunk);
+                zip.closeEntry();
+            }
+        }
+        return out.toByteArray();
+    }
+    static byte[] xlsxWithFormula() throws Exception {
+        try(var book=new org.apache.poi.xssf.usermodel.XSSFWorkbook()){
+            var row=book.createSheet("Rates").createRow(0);
+            row.createCell(0).setCellValue(1);row.createCell(1).setCellFormula("A1+1");
+            var out=new ByteArrayOutputStream();book.write(out);return out.toByteArray();
+        }
+    }
+    static byte[] xlsxExternalLink() throws Exception {
+        var out=new ByteArrayOutputStream();
+        try(var zip=new ZipOutputStream(out)){
+            zip.putNextEntry(new ZipEntry("[Content_Types].xml"));
+            zip.write("<Types/>".getBytes(java.nio.charset.StandardCharsets.UTF_8));zip.closeEntry();
+            zip.putNextEntry(new ZipEntry("xl/workbook.xml"));
+            zip.write("<workbook/>".getBytes(java.nio.charset.StandardCharsets.UTF_8));zip.closeEntry();
+            zip.putNextEntry(new ZipEntry("xl/externallinks/externalLink1.xml"));
+            zip.write("<externalLink/>".getBytes(java.nio.charset.StandardCharsets.UTF_8));zip.closeEntry();
+        }
+        return out.toByteArray();
+    }
+    static DocumentTaskRepository.Receipt receive(DocumentTaskRepository tasks,TenantContext tenant,String kind,
+            byte[] bytes,String filename,String mediaType) throws Exception {
+        return tasks.receive(tenant,kind,com.example.freightaudit.ingestion.AuditStore.hash(bytes),filename,mediaType,
+            bytes.length,new ByteArrayInputStream(bytes));
+    }
+    static void attack(Scope scope,TenantContext tenant,String name,String kind,byte[] bytes,String media,
+            String diagnostic,String guidance) throws Exception {
+        var receipt=receive(scope.tasks(),tenant,kind,bytes,name,media);
+        assertTrue(scope.worker().processOne(),"worker processes "+name);
+        var task=scope.tasks().task(tenant,receipt.id());
+        assertEquals("FAILED",task.status(),name);
+        assertNull(task.candidateId(),name);
+        assertEquals(diagnostic,task.diagnostic(),name);
+        assertTrue(DocumentTaskService.reason(task.diagnostic()).contains(guidance),
+            name+" guidance: "+DocumentTaskService.reason(task.diagnostic()));
+    }
+    static void seedTask(JdbcTemplate admin,String space,String status,long bytes,int index){
+        String sha=String.format("%064x",index);
+        UUID source=UUID.randomUUID(),task=UUID.randomUUID();
+        admin.update("insert into source_document(id,space,kind,sha256,media_type,filename,byte_size,uploaded_by,content)"
+            +" values(?,?,'CONTRACT',?,'application/pdf','seed.pdf',1,'seed',decode('00','hex'))",source,space,sha);
+        admin.update("insert into document_task(id,space,kind,sha256,filename,media_type,byte_size,source_document_id,"
+            +"created_by,created_role,context,status) values(?,?,'CONTRACT_PDF',?,'seed.pdf','application/pdf',?,?,"
+            +"'seed','OWNER','{}'::jsonb,?)",task,space,sha,bytes,source,status);
+    }
+
+    static void seedSource(JdbcTemplate admin,String space,long bytes,int index){
+        String sha=String.format("%064x",index);
+        UUID candidate=UUID.randomUUID(),source=UUID.randomUUID();
+        admin.update("insert into tariff_candidate(id,space,actor,source_hash,masked_source,prediction,model,prompt_version)"
+            +" values(?,?,'seed',repeat('0',64),'','{}'::jsonb,'test','v1')",candidate,space);
+        admin.update("insert into source_document(id,space,kind,sha256,media_type,filename,byte_size,uploaded_by,candidate_id)"
+            +" values(?,?,'CONTRACT',?,'application/pdf','seed.pdf',?,'seed',?)",source,space,sha,bytes,candidate);
+    }
+
+    @Test void attackInputsFailClosedAndKeepOriginals() throws Exception {
+        var scope=scope("d05x","d05x_alice");
+        var admin=new JdbcTemplate(scope.owner());var alice=login(scope.access(),"d05x_alice");
+        attack(scope,alice,"corrupt.pdf",DocumentTaskRepository.PDF,
+            "%PDF-1.4\nthis is not a pdf".getBytes(java.nio.charset.StandardCharsets.UTF_8),"application/pdf","INVALID_OR_UNSUPPORTED_PDF","损坏");
+        attack(scope,alice,"encrypted.pdf",DocumentTaskRepository.PDF,encryptedPdf(),"application/pdf","ENCRYPTED_PDF","未加密");
+        attack(scope,alice,"pages.pdf",DocumentTaskRepository.PDF,pdfPages(31),"application/pdf","PAGE_LIMIT","30 页");
+        attack(scope,alice,"pixel.pdf",DocumentTaskRepository.PDF,pdfBox(6000,3000),"application/pdf","PIXEL_LIMIT","1200 万像素");
+        attack(scope,alice,"bomb.docx",DocumentTaskRepository.DOCX,docxArchiveBomb(),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document","ARCHIVE_LIMIT","超限");
+        var disguised=receive(scope.tasks(),alice,DocumentTaskRepository.DOCX,pdf("DISGUISED AS DOCX"),"fake.docx","application/pdf");
+        assertTrue(scope.worker().processOne());
+        var failed=scope.tasks().task(alice,disguised.id());
+        assertEquals("FAILED",failed.status());assertNull(failed.candidateId());
+        assertTrue(DocumentTaskService.reason(failed.diagnostic()).contains("损坏"));
+        var formula=scope.parser().parseXlsx(xlsxWithFormula(),null);
+        assertEquals("FAILED",formula.status);assertEquals("FORMULA_CELL",formula.reason);formula.close();
+        var external=scope.parser().parseXlsx(xlsxExternalLink(),null);
+        assertEquals("FAILED",external.status);assertEquals("EXTERNAL_LINK",external.reason);external.close();
+        byte[] imageBytes=pdf("IMAGE");
+        var image=new org.springframework.mock.web.MockMultipartFile("files","fake.png","image/png",imageBytes);
+        assertThrows(IllegalArgumentException.class,()->scope.uploads().receiveImages(DocumentTaskRepository.IMAGE,List.of(image),Map.of()));
+        assertEquals(6,admin.queryForObject("select count(*) from source_document where space='user:d05x_alice' and content is not null",Integer.class));
+        assertEquals(0,admin.queryForObject("select count(*) from tariff_candidate where space='user:d05x_alice'",Integer.class));
+    }
+
+    @Test void quotasRejectBeforeStoring() throws Exception {
+        var saved=scope("d05q1","d05q1_alice");
+        var savedAdmin=new JdbcTemplate(saved.owner());var savedOwner=login(saved.access(),"d05q1_alice");
+        for(int i=0;i<DocumentTaskRepository.MAX_SAVED_PER_SPACE;i++)
+            seedTask(savedAdmin,"user:d05q1_alice","READY",1,i+1);
+        var savedError=assertThrows(IllegalStateException.class,()->
+            receive(saved.tasks(),savedOwner,DocumentTaskRepository.PDF,pdf("SAVED LIMIT"),"saved.pdf"));
+        assertTrue(savedError.getMessage().contains("100"),savedError.getMessage());
+
+        var bytes=scope("d05q2","d05q2_alice");
+        var bytesAdmin=new JdbcTemplate(bytes.owner());var bytesOwner=login(bytes.access(),"d05q2_alice");
+        seedSource(bytesAdmin,"user:d05q2_alice",DocumentTaskRepository.MAX_SPACE_BYTES,300);
+        var bytesError=assertThrows(IllegalStateException.class,()->
+            receive(bytes.tasks(),bytesOwner,DocumentTaskRepository.PDF,pdf("SPACE BYTES"),"bytes.pdf"));
+        assertTrue(bytesError.getMessage().contains("1 GiB"),bytesError.getMessage());
+
+        var instance=scope("d05q3","d05q3_alice");
+        var instanceAdmin=new JdbcTemplate(instance.owner());var instanceOwner=login(instance.access(),"d05q3_alice");
+        for(int i=0;i<10;i++)seedSource(instanceAdmin,"user:q"+i,DocumentTaskRepository.MAX_SPACE_BYTES,400+i);
+        var instanceError=assertThrows(IllegalStateException.class,()->
+            receive(instance.tasks(),instanceOwner,DocumentTaskRepository.PDF,pdf("INSTANCE BYTES"),"instance.pdf"));
+        assertTrue(instanceError.getMessage().contains("10 GiB"),instanceError.getMessage());
+        cleanupSeeds();
+
+        var backlog=scope("d05q4","d05q4_alice");
+        var backlogAdmin=new JdbcTemplate(backlog.owner());var backlogOwner=login(backlog.access(),"d05q4_alice");
+        for(int i=0;i<DocumentTaskRepository.MAX_BACKLOG;i++)seedTask(backlogAdmin,"user:b"+i,"QUEUED",1,200+i);
+        var backlogError=assertThrows(IllegalStateException.class,()->
+            receive(backlog.tasks(),backlogOwner,DocumentTaskRepository.PDF,pdf("BACKLOG"),"backlog.pdf"));
+        assertTrue(backlogError.getMessage().contains("队列已满"),backlogError.getMessage());
     }
 }
