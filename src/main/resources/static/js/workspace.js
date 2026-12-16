@@ -285,6 +285,10 @@ async function billsPanel(contracts,w){
   '<form id="bill-upload"><div class="filters"><label>已发布合同<select name="contractKey" required>'+contracts.map(c=>'<option value="'+esc(c.carrier+'|'+c.contract)+'">'+esc(c.carrier)+' / '+esc(c.contract)+'</option>').join('')+'</select></label>'+input('statement','账单号')+
   '<label>账单原件<input type="file" name="file" accept="application/pdf,.pdf,.png,.jpg,.jpeg,image/png,image/jpeg" multiple required></label></div>'+
   '<p id="bill-upload-status" role="status"></p><div class="actions"><button id="bill-upload-submit">上传并解析</button></div></form>')+
+  box('账单表：CSV / XLSX','<p style="overflow-wrap:anywhere">上传承运商提供的结构化账单表（模板列：bill,tracking,base_line,base_cents,supp_line,supp_cents,supp_ref,credit_line,credit_cents,credit_ref,currency,weight_g）。系统按模板确定性映射基础费、补收与冲销行，进入同一人工核对与确认流程；大批量导入仍使用上方关系导入。</p>'+
+  '<form id="bill-statement-upload"><div class="filters"><label>已发布合同<select name="contractKey" required>'+contracts.map(c=>'<option value="'+esc(c.carrier+'|'+c.contract)+'">'+esc(c.carrier)+' / '+esc(c.contract)+'</option>').join('')+'</select></label>'+
+  '<label>账单表（CSV/XLSX）<input type="file" name="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required></label></div>'+
+  '<p id="bill-statement-status" role="status"></p><div class="actions"><button id="bill-statement-submit">上传并映射</button></div></form>')+
   '<div id="bill-list"></div><div id="bill-detail"></div>';
  const form=$('#bill-upload');
  form.onsubmit=async e=>{
@@ -298,16 +302,29 @@ async function billsPanel(contracts,w){
    await watchBill(r.taskId,hint);await renderBillList();
   }catch(err){warn(err);hint.textContent=''}
  };
+ const statement=$('#bill-statement-upload');
+ if(statement)statement.onsubmit=async e=>{
+  e.preventDefault();
+  const data=new FormData(statement),hint=$('#bill-statement-status');
+  const key=String(data.get('contractKey')||''),at=key.lastIndexOf('|');
+  if(at<0)return warn(Error('请选择已发布合同'));
+  data.set('carrier',key.slice(0,at));data.set('contract',key.slice(at+1));
+  hint.textContent='正在上传并映射账单表…';
+  try{const r=await api('/api/relations/bills/statements',{method:'POST',headers:{'X-CSRF-TOKEN':csrf},body:data});
+   hint.textContent=(r.duplicate?'该文件已接收：':'已映射 ')+r.statement+' · '+r.lines+' 行';
+   if(r.billId)await renderBill(r.billId);await renderBillList();
+  }catch(err){warn(err);hint.textContent=''}
+ };
  await renderBillList();
 }
 async function renderBillList(){
  const target=$('#bill-list');if(!target)return;
  let list=[];try{list=await api('/api/relations/bills')}catch(e){return}
  target.innerHTML=list.length?table('账单号|承运商 / 合同|来源|页数|行数|状态|上传时间|操作',list.map(b=>[
-  esc(b.statement_number),esc(b.carrier)+' / '+esc(b.contract_number),b.source_kind==='IMAGE'?'图片':'PDF',
-  esc(String(b.page_count)),esc(String(b.line_count)),status(b.status),when(b.filled_at),
+  esc(b.statement_number),esc(b.carrier)+' / '+esc(b.contract_number),b.source_kind==='IMAGE'?'图片':b.source_kind==='SHEET'?'CSV/XLSX':'PDF',
+  b.source_kind==='SHEET'?'—':esc(String(b.page_count)),esc(String(b.line_count)),status(b.status),when(b.filled_at),
   b.status==='CONFIRMED'&&b.input_revision_id?link('/relations?input='+b.input_revision_id,'查看复算'):'<button type="button" data-bill-open="'+esc(b.id)+'">核对并确认</button>'
- ])):'<p>尚未上传账单原件；CSV/XLSX 账单仍可在上方表单导入。</p>';
+ ])):'<p>尚未上传账单原件或账单表；可在上方对应表单上传 PDF/图片或 CSV/XLSX。</p>';
  target.querySelectorAll('[data-bill-open]').forEach(btn=>btn.onclick=()=>renderBill(btn.dataset.billOpen).catch(warn));
 }
 async function watchBill(taskId,hint){
@@ -330,7 +347,7 @@ async function renderBill(id){
  if(!lines.length)lines.push({lineNumber:1,externalLineId:'',tracking:'',feeCode:'BASE',lineKind:'ORIGINAL',referenceLine:'',billedGrams:null,amountCents:null,sourcePage:null,anchorIds:[],note:''});
  let active=0;
  host.innerHTML=box('账单候选 · '+esc(data.statement_number),
-  '<p>'+esc(data.carrier)+' / '+esc(data.contract_number)+' · '+(data.source_kind==='IMAGE'?'图片原件':'PDF 原件')+' · '+status(data.status)+
+  '<p>'+esc(data.carrier)+' / '+esc(data.contract_number)+' · '+(data.source_kind==='IMAGE'?'图片原件':data.source_kind==='SHEET'?'CSV/XLSX 账单表':'PDF 原件')+' · '+status(data.status)+
   (confirmed&&data.input_revision_id?' · '+link('/relations?input='+data.input_revision_id,'查看复算结果'):'')+'</p>'+
   (confirmed?'<p class="notice">该候选已确认并写入收费关系，明细不可改写。</p>':'')+
   '<div class="actions"><button type="button" id="bill-add-line">添加一行</button><button type="button" id="bill-save-lines">保存明细</button><button type="button" id="bill-confirm">确认并复算</button>'+link('/api/relations/bills/'+enc(id)+'/source','查看账单原件','btn quiet')+'</div>'+

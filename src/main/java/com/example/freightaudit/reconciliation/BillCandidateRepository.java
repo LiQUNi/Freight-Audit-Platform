@@ -77,6 +77,37 @@ public class BillCandidateRepository {
         });
     }
 
+    /** A statement file is received once per space and source document, regardless of name. */
+    public Map<String,Object> bySource(TenantContext tenant,UUID sourceDocument){
+        return transactions.read(tenant,()->{
+            var rows=jdbc.queryForList("""
+                select id,status,carrier,contract_number,statement_number,source_kind from bill_candidate
+                where space=? and source_document_id=? order by filled_at limit 1
+                """,tenant.tenant(),sourceDocument);
+            return rows.isEmpty()?null:rows.getFirst();
+        });
+    }
+
+    /**
+     * A CSV/XLSX statement has no OCR task or page set, so only the immutable source
+     * document is bound. The lines are the structured mapping awaiting human review.
+     */
+    public UUID statementCandidate(TenantContext tenant,UUID sourceDocument,String carrier,String contract,
+            String statement,String sourceKind,List<Line> lines){
+        return transactions.write(tenant,()->{
+            UUID id=UUID.randomUUID();
+            jdbc.update("""
+                insert into bill_candidate(id,space,task_id,candidate_id,source_document_id,carrier,contract_number,
+                 statement_number,source_kind,status,filled_by)
+                values(?,?,null,null,?,?,?,?,?, 'READY',?)
+                """,id,tenant.tenant(),sourceDocument,carrier,contract,statement,sourceKind,tenant.actor());
+            insertLines(tenant,id,lines);
+            event(tenant,"BILL_STATEMENT_READY",id,Map.of("carrier",carrier,"contract",contract,
+                "statement",statement,"lines",lines.size(),"sourceKind",sourceKind));
+            return id;
+        });
+    }
+
     public Map<String,Object> header(TenantContext tenant,UUID id){        var rows=jdbc.queryForList("select * from bill_candidate where space=? and id=? for update",tenant.tenant(),id);
         if(rows.isEmpty())throw new org.springframework.dao.EmptyResultDataAccessException(1);
         return rows.getFirst();
@@ -127,18 +158,21 @@ public class BillCandidateRepository {
             var header=header(tenant,id,true);
             if(!"READY".equals(header.get("status")))throw new IllegalArgumentException("账单候选已确认，明细不可改写");
             jdbc.update("delete from bill_candidate_line where space=? and bill_id=?",tenant.tenant(),id);
-            for(var line:lines){
-                jdbc.update("""
-                    insert into bill_candidate_line(space,bill_id,line_number,external_line_id,tracking_raw,
-                     tracking_normalized,fee_code,line_kind,reference_line,billed_grams,amount_cents,source_page,anchors,note)
-                    values(?,?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?)
-                    """,tenant.tenant(),id,line.number(),line.externalLineId(),line.trackingRaw(),
-                    line.trackingNormalized(),line.fee(),line.kind(),line.reference(),line.grams(),line.amountCents(),
-                    line.page(),line.anchors(),line.note());
-            }
+            insertLines(tenant,id,lines);
             event(tenant,"BILL_CANDIDATE_LINES",id,Map.of("lines",lines.size()));
             return null;
         });
+    }
+    private void insertLines(TenantContext tenant,UUID id,List<Line> lines){
+        for(var line:lines){
+            jdbc.update("""
+                insert into bill_candidate_line(space,bill_id,line_number,external_line_id,tracking_raw,
+                 tracking_normalized,fee_code,line_kind,reference_line,billed_grams,amount_cents,source_page,anchors,note)
+                values(?,?,?,?,?,?,?,?,?,?,?,?,?::jsonb,?)
+                """,tenant.tenant(),id,line.number(),line.externalLineId(),line.trackingRaw(),
+                line.trackingNormalized(),line.fee(),line.kind(),line.reference(),line.grams(),line.amountCents(),
+                line.page(),line.anchors(),line.note());
+        }
     }
     public void confirmed(TenantContext tenant,UUID id,UUID input){
         int changed=jdbc.update("""

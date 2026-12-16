@@ -1,22 +1,33 @@
 package com.example.freightaudit.web;
 
 import com.example.freightaudit.ingestion.BillCandidateImportService;
+import com.example.freightaudit.ingestion.BillStatementImportService;
 import java.util.*;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
-/** D07 endpoints: bill originals (PDF or ordered images) reviewed into a confirmation. */
+/** D07/D12 endpoints: bill originals (PDF, ordered images or CSV/XLSX) reviewed into a confirmation. */
 @RestController
 public class BillCandidates {
     private final BillCandidateImportService bills;
-    public BillCandidates(BillCandidateImportService bills){this.bills=bills;}
+    private final BillStatementImportService statements;
+    public BillCandidates(BillCandidateImportService bills,BillStatementImportService statements){
+        this.bills=bills;this.statements=statements;
+    }
 
     @PostMapping(value="/api/relations/bills/uploads",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
     Map<String,Object> upload(@RequestParam String carrier,@RequestParam String contract,@RequestParam String statement,
             @RequestParam("file") List<MultipartFile> files) throws Exception {
         return bills.upload(carrier,contract,statement,files);
+    }
+
+    /** D12: a structured statement is parsed into reviewable lines; confirmation is unchanged. */
+    @PostMapping(value="/api/relations/bills/statements",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
+    Map<String,Object> uploadStatement(@RequestParam String carrier,@RequestParam String contract,
+            @RequestParam("file") MultipartFile file){
+        return statements.upload(carrier,contract,file);
     }
 
     @GetMapping("/api/relations/bills")

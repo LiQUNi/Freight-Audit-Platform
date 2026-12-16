@@ -117,6 +117,30 @@ class ApplicationFlowTest {
             }).get());
         }finally{fixtureSpace().set("team");}
     }
+    @Test void statementBillUploadChecksRoleAndTenantBoundary() throws Exception {
+        String owner="stmt_owner_"+UUID.randomUUID().toString().substring(0,8);
+        String other="stmt_other_"+UUID.randomUUID().toString().substring(0,8);
+        String viewer="stmt_viewer_"+UUID.randomUUID().toString().substring(0,8);
+        store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",owner,"user:"+owner);
+        store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",other,"user:"+other);
+        store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','VIEWER',?)",viewer,"user:"+viewer);
+        byte[] csv=("bill,tracking,base_line,base_cents,supp_line,supp_cents,supp_ref,credit_line,credit_cents,credit_ref,currency,weight_g\n"
+            +"STATEMENT-M-1,CNMVC1,L1,6960,L2,300,L1,L3,-100,L1,CNY,1200\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        var ok=mvc.perform(statementForm(csv).with(user(owner).roles("OWNER")).with(csrf()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.lines").value(3)).andReturn();
+        String billId=Json.parse(ok.getResponse().getContentAsString()).path("billId").asText();
+        mvc.perform(statementForm(csv).with(user(viewer).roles("VIEWER")).with(csrf())).andExpect(status().isForbidden());
+        mvc.perform(get("/api/relations/bills/"+billId).with(user(other).roles("OWNER"))).andExpect(status().isNotFound());
+        mvc.perform(statementForm(csv)).andExpect(status().isForbidden());
+    }
+
+    static org.springframework.test.web.servlet.request.MockMultipartHttpServletRequestBuilder statementForm(byte[] csv){
+        return multipart("/api/relations/bills/statements")
+            .file(new org.springframework.mock.web.MockMultipartFile("file","statement.csv","text/csv",csv))
+            .param("carrier","CN").param("contract","STMT-MVC");
+    }
+
+
     @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="audit.capacity",matches="true")
     void capacityWithDatabaseAndConcurrentPaging() throws Exception {
         var measurements=new ArrayList<Map<String,Object>>();
