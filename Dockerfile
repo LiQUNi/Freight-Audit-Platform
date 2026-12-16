@@ -14,7 +14,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system audit && useradd --system --gid audit --home /app audit \
  && mkdir -p /app/work && chown -R audit:audit /app/work
-COPY --from=build /build/target/java-freight-audit-1.0.0.jar app.jar
+COPY --from=build /build/target/*.jar app.jar
 COPY fixtures ./fixtures
 COPY tools/en-ner-person.bin ./tools/en-ner-person.bin
 COPY tools/tessdata ./tools/tessdata
