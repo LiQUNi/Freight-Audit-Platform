@@ -1,4 +1,4 @@
-param([int]$Port=8096,[int]$DatabasePort=55441,[switch]$Reuse)
+param([int]$Port=8096,[int]$DatabasePort=55441,[switch]$Reuse,[string]$FlightRecording='')
 $ErrorActionPreference='Stop'
 Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 if($Port -in 8086,8087 -or $DatabasePort -in 55435,55436,55437){throw '保留用户和历史验证端口'}
@@ -50,7 +50,7 @@ $taskUsers=Get-Content -Raw work/r4/preview/users.json|ConvertFrom-Json
 Copy-Item -LiteralPath target/java-freight-audit-1.0.0.jar -Destination work/r4/preview/bootstrap.jar
 try{
     $env:SPRING_APPLICATION_JSON=@{
-        'spring.datasource.url'="jdbc:postgresql://127.0.0.1:${DatabasePort}/audit_r4_preview"
+        'spring.datasource.url'="jdbc:postgresql://127.0.0.1:${DatabasePort}/audit_r4_preview?reWriteBatchedInserts=true"
         'spring.datasource.username'='freight';'spring.datasource.password'=$taskSecret
         'spring.flyway.enabled'=$true;'spring.batch.jdbc.initialize-schema'='always'
         'audit.bootstrap-only'=$true;'audit.runtime-role'='audit_r4_preview_runtime';'audit.runtime-password'=$taskRuntimePassword
@@ -64,7 +64,7 @@ try{
 Copy-Item -LiteralPath target/java-freight-audit-1.0.0.jar -Destination work/r4/preview/runtime.jar
 try{
     $env:SPRING_APPLICATION_JSON=@{
-        'spring.datasource.url'="jdbc:postgresql://127.0.0.1:${DatabasePort}/audit_r4_preview"
+        'spring.datasource.url'="jdbc:postgresql://127.0.0.1:${DatabasePort}/audit_r4_preview?reWriteBatchedInserts=true"
         'spring.datasource.username'='audit_r4_preview_runtime'
         'spring.datasource.password'=$taskRuntimePassword
         'spring.flyway.enabled'=$false
@@ -77,7 +77,10 @@ try{
         'audit.schedule.enabled'=$false
         'management.tracing.export.otlp.enabled'=$false
     }|ConvertTo-Json -Compress
-    $taskProcess=Start-Process -FilePath (Get-Command java.exe).Source -ArgumentList @('-Xmx2g','-jar','work/r4/preview/runtime.jar') -WorkingDirectory (Get-Location).Path -WindowStyle Hidden -RedirectStandardOutput work/r4/preview/app.log -RedirectStandardError work/r4/preview/error.log -PassThru
+    $taskJavaArgs=@('-Xmx2g')
+    if($FlightRecording){$taskJavaArgs+="-XX:StartFlightRecording=filename=$FlightRecording,settings=profile,dumponexit=true"}
+    $taskJavaArgs+='-jar','work/r4/preview/runtime.jar'
+    $taskProcess=Start-Process -FilePath (Get-Command java.exe).Source -ArgumentList $taskJavaArgs -WorkingDirectory (Get-Location).Path -WindowStyle Hidden -RedirectStandardOutput work/r4/preview/app.log -RedirectStandardError work/r4/preview/error.log -PassThru
 }finally{$env:SPRING_APPLICATION_JSON=$taskPriorJson}
 $taskState=@{pid=$taskProcess.Id;port=$Port;databasePort=$DatabasePort;container='audit-r4-preview-pg';database='audit_r4_preview';runtimeRole='audit_r4_preview_runtime';model=$false;jar=(Resolve-Path work/r4/preview/runtime.jar).Path;sha256=(Get-FileHash target/java-freight-audit-1.0.0.jar).Hash;started=(Get-Date -Format o)}
 $taskState|ConvertTo-Json|Set-Content -Encoding utf8 work/r4/preview/state.json

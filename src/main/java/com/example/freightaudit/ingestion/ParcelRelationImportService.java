@@ -31,11 +31,15 @@ public class ParcelRelationImportService {
     public static final String IMPLEMENTATION="parcel-relations-chunked-1";
     private static final long MAX_BYTES=50L*1024*1024;
     private static final int MAX_ROWS=100000, PAGE=200;
+    /** P1: source rows are written in bounded batches; the workbook is still parsed once per pass. */
+    private static final int IMPORT_BATCH=5000;
     private static final Set<String> FEES=Set.of("BASE","REMOTE","PEAK");
 
     private final ParcelRelationRepository relations;
     private final TenantAccess access;
     private final AlertRepository alerts;
+    /** P1: contract terms are parsed once per run, not once per 500-row chunk. */
+    private final Map<UUID,Map<UUID,ContractTerms>> runTerms=new java.util.concurrent.ConcurrentHashMap<>();
     public ParcelRelationImportService(ParcelRelationRepository relations,TenantAccess access,AlertRepository alerts){
         this.relations=relations;this.access=access;this.alerts=alerts;
     }
@@ -260,6 +264,8 @@ public class ParcelRelationImportService {
                 alerts.raise(tenant,"RUN",input.toString(),"RUN_FAILED","CRITICAL",reason,
                     Map.of("run",run.toString(),"checkpoint",offset));
             throw failure instanceof IllegalStateException state?state:new IllegalStateException(reason,failure);
+        }finally{
+            runTerms.remove(input);
         }
     }
     private record Step(boolean cancelled,int offset,boolean done) {}
@@ -434,15 +440,43 @@ public class ParcelRelationImportService {
 
     private void insertWarehouse(TenantContext tenant,String carrier,UUID input,UUID document,MultipartFile file){
         var contracts=versions(tenant,carrier,contractOf(tenant,input));
+        var buffer=new ArrayList<WarehouseRow>(IMPORT_BATCH);
         forEach(file,"运单表",WAREHOUSE_HEADER,(number,record)->{
-            var row=warehouseRow(number,record);
-            UUID shipment=relations.shipment(tenant,carrier,row.normalized());
-            var version=match(contracts.usable(),row.shipDate());
-            relations.shipmentRevision(tenant,UUID.randomUUID(),input,shipment,row.raw(),row.shipDate(),
-                BigDecimal.valueOf(row.grams()),BigDecimal.valueOf(row.length()),BigDecimal.valueOf(row.width()),
-                BigDecimal.valueOf(row.height()),row.remote(),row.cancelled(),version==null?null:version.id(),
-                document,"运单表第 "+number+" 行");
+            buffer.add(warehouseRow(number,record));
+            if(buffer.size()>=IMPORT_BATCH){
+                flushWarehouse(tenant,carrier,input,document,buffer,contracts);
+                buffer.clear();
+            }
         });
+        if(!buffer.isEmpty())flushWarehouse(tenant,carrier,input,document,buffer,contracts);
+    }
+    /**
+     * P1: resolves and creates the whole shipment batch in two set queries, then writes the
+     * revisions in one JDBC batch. Round trips no longer grow with the row count.
+     */
+    private void flushWarehouse(TenantContext tenant,String carrier,UUID input,UUID document,
+            List<WarehouseRow> buffer,Contracts contracts){
+        var trackings=new LinkedHashSet<String>();
+        for(var row:buffer)trackings.add(row.normalized());
+        var shipments=relations.shipmentIds(tenant,carrier,trackings);
+        var missing=new ArrayList<String>();
+        for(var tracking:trackings)if(!shipments.containsKey(tracking))missing.add(tracking);
+        if(!missing.isEmpty()){
+            relations.insertShipments(tenant,carrier,missing);
+            shipments.putAll(relations.shipmentIds(tenant,carrier,missing));
+        }
+        var revisions=new ArrayList<Object[]>(buffer.size());
+        for(var row:buffer){
+            UUID shipment=shipments.get(row.normalized());
+            if(shipment==null)throw new IllegalStateException("运单主记录写入失败：运单表第 "+row.number()+" 行");
+            var version=match(contracts.usable(),row.shipDate());
+            revisions.add(new Object[]{UUID.randomUUID(),tenant.tenant(),input,shipment,row.raw(),
+                java.sql.Date.valueOf(row.shipDate()),BigDecimal.valueOf(row.grams()),BigDecimal.valueOf(row.length()),
+                BigDecimal.valueOf(row.width()),BigDecimal.valueOf(row.height()),row.remote(),
+                row.cancelled()?"LABEL_CANCELLED_BEFORE_HANDOVER":"HANDED_OVER",document,
+                "运单表第 "+row.number()+" 行",version==null?null:version.id()});
+        }
+        relations.batchShipmentRevisions(tenant,revisions);
     }
     private String contractOf(TenantContext tenant,UUID input){
         Map<String,Object> row=relations.input(tenant,input);
@@ -450,12 +484,97 @@ public class ParcelRelationImportService {
     }
 
     private void insertBills(TenantContext tenant,String carrier,UUID input,UUID run,UUID document,MultipartFile file){
-        var statements=new HashMap<String,UUID>();
+        var buffer=new ArrayList<BillRow>(IMPORT_BATCH);
         forEach(file,"账单表",BILLS_HEADER,(number,record)->{
-            var row=billRow(number,record);
-            UUID statement=statements.computeIfAbsent(row.statement(),key->relations.statement(tenant,carrier,key));
-            importBillRow(tenant,carrier,input,run,document,row,statement,"账单表");
+            buffer.add(billRow(number,record));
+            if(buffer.size()>=IMPORT_BATCH){
+                flushBills(tenant,carrier,input,run,document,buffer);
+                buffer.clear();
+            }
         });
+        if(!buffer.isEmpty())flushBills(tenant,carrier,input,run,document,buffer);
+    }
+    /**
+     * P1: statements, charge identities, latest revisions and shipment ids are resolved for
+     * the whole batch first; the common first-import path then writes one revision per row in
+     * a single JDBC batch. A changed revision still goes through the guarded single-row path.
+     */
+    private void flushBills(TenantContext tenant,String carrier,UUID input,UUID run,UUID document,List<BillRow> buffer){
+        var numbers=new LinkedHashSet<String>();
+        for(var row:buffer)numbers.add(row.statement());
+        var statements=relations.statementIds(tenant,carrier,numbers);
+        var missingStatements=new ArrayList<String>();
+        for(var number:numbers)if(!statements.containsKey(number))missingStatements.add(number);
+        if(!missingStatements.isEmpty()){
+            relations.insertStatements(tenant,carrier,missingStatements);
+            statements.putAll(relations.statementIds(tenant,carrier,missingStatements));
+        }
+        var pairs=new ArrayList<Object[]>();
+        var pairKeys=new LinkedHashSet<String>();
+        for(var row:buffer){
+            UUID statement=statements.get(row.statement());
+            if(pairKeys.add(statement+"\u0000"+row.line()))pairs.add(new Object[]{statement,row.line()});
+        }
+        var lines=relations.chargeLineIds(tenant,pairs);
+        var missingPairs=new ArrayList<Object[]>();
+        for(var pair:pairs)
+            if(!lines.containsKey(pair[0]+"\u0000"+pair[1]))
+                missingPairs.add(new Object[]{UUID.randomUUID(),tenant.tenant(),pair[0],pair[1]});
+        if(!missingPairs.isEmpty()){
+            relations.insertChargeLines(tenant,missingPairs);
+            var requery=new ArrayList<Object[]>(missingPairs.size());
+            for(var row:missingPairs)requery.add(new Object[]{row[2],row[3]});
+            lines.putAll(relations.chargeLineIds(tenant,requery));
+            for(var row:missingPairs){
+                String key=row[2]+"\u0000"+row[3];
+                if(!lines.containsKey(key))lines.put(key,relations.chargeLine(tenant,(UUID)row[2],String.valueOf(row[3])));
+            }
+        }
+        var latest=relations.latestCharges(tenant,new LinkedHashSet<>(lines.values()));
+        var trackings=new LinkedHashSet<String>();
+        for(var row:buffer)trackings.add(row.normalized());
+        var shipments=relations.shipmentIds(tenant,carrier,trackings);
+        var revisions=new ArrayList<Object[]>();
+        var inputCharges=new ArrayList<Object[]>();
+        var adjustments=new ArrayList<Object[]>();
+        var assessments=new ArrayList<Object[]>();
+        var findings=new ArrayList<Object[]>();
+        for(var row:buffer){
+            UUID line=lines.get(statements.get(row.statement())+"\u0000"+row.line());
+            UUID shipment=shipments.get(row.normalized());
+            var previous=latest.get(line);
+            UUID charge;
+            if(previous==null){
+                charge=UUID.randomUUID();
+                revisions.add(new Object[]{charge,tenant.tenant(),line,1,shipment,row.raw(),row.fee(),row.kind(),
+                    "CNY",row.amount(),document,"账单表第 "+row.number()+" 行"});
+            }else{
+                charge=reuseOrRevise(tenant,line,previous,row,shipment,row.number(),"账单表");
+            }
+            inputCharges.add(new Object[]{tenant.tenant(),input,charge});
+            if(row.adjustment()){
+                String refStatement=row.statement(),refLine=row.reference();
+                int slash=row.reference().lastIndexOf('/');
+                if(slash>0){
+                    refStatement=row.reference().substring(0,slash);
+                    refLine=row.reference().substring(slash+1);
+                }
+                adjustments.add(new Object[]{UUID.randomUUID(),tenant.tenant(),charge,row.kind(),shipment,"CNY",
+                    "待关联原始收费行 "+row.reference()+"，净计费在调整批次确认",refStatement,refLine});
+            }
+            if(shipment==null){
+                UUID assessment=UUID.randomUUID();
+                assessments.add(new Object[]{assessment,tenant.tenant(),run,null,charge,"UNRATEABLE","NEEDS_EVIDENCE",
+                    "UNMATCHED","NEEDS_REVIEW","CNY",row.amount(),null});
+                findings.add(new Object[]{UUID.randomUUID(),tenant.tenant(),assessment,"UNKNOWN_SHIPMENT",
+                    "找不到仓库交运记录，金额待核实","NEEDS_EVIDENCE"});
+            }
+        }
+        relations.batchChargeRevisions(tenant,revisions);
+        relations.batchInputCharges(tenant,inputCharges);
+        relations.batchPendingAdjustments(tenant,adjustments);
+        relations.batchAssessments(tenant,assessments);
+        relations.batchFindings(tenant,findings);
     }
 
     /** Shared by the CSV/XLSX import and the confirmed PDF/image bill candidate. */
@@ -515,10 +634,10 @@ public class ParcelRelationImportService {
      * checkpoint update, so a chunk either commits together with its checkpoint or not at all.
      */
     int rateChunk(TenantContext tenant,UUID run,UUID input,int offset,int limit){
-        var rows=relations.shipmentPage(tenant,input,offset,limit);
+        var rows=relations.ratingPage(tenant,input,offset,limit);
         if(rows.isEmpty())return 0;
         var shipments=rows.stream().map(row->(UUID)row.get("shipment_id")).toList();
-        var charges=relations.obligationCharges(tenant,input,shipments);
+        var charges=relations.obligationChargesPage(tenant,input,offset,limit);
         var adjustmentRows=relations.adjustmentsForShipments(tenant,shipments);
         var lineIds=charges.stream().map(c->(UUID)c.get("charge_line_id")).distinct().toList();
         var reviews=new HashMap<UUID,Map<String,Object>>();
@@ -526,16 +645,35 @@ public class ParcelRelationImportService {
             reviews.put((UUID)review.get("charge_line_id"),review);
         var byShipment=new HashMap<UUID,List<Map<String,Object>>>();
         for(var charge:charges)byShipment.computeIfAbsent((UUID)charge.get("shipment_id"),key->new ArrayList<>()).add(charge);
+        var termsCache=runTerms.computeIfAbsent(input,key->{
+            var loaded=new HashMap<UUID,ContractTerms>();
+            for(var term:relations.ratingTariffs(tenant,key))
+                loaded.put((UUID)term.get("id"),ContractTerms.parse(parse(term.get("terms").toString())));
+            return loaded;
+        });
+        var writer=new RateWriter();
         for(var row:rows)rateShipment(tenant,run,row,byShipment.getOrDefault((UUID)row.get("shipment_id"),List.of()),
-            adjustmentRows,reviews);
+            adjustmentRows,reviews,writer,termsCache);
+        writer.flush(relations,tenant);
         return rows.size();
     }
 
+    /** Collects one chunk's expected/assessment/finding rows so they are written in batches. */
+    private static final class RateWriter{
+        private final List<Object[]> expected=new ArrayList<>(),assessments=new ArrayList<>(),findings=new ArrayList<>();
+        void flush(ParcelRelationRepository relations,TenantContext tenant){
+            relations.batchExpected(tenant,expected);
+            relations.batchAssessments(tenant,assessments);
+            relations.batchFindings(tenant,findings);
+        }
+    }
+
     private void rateShipment(TenantContext tenant,UUID run,Map<String,Object> row,List<Map<String,Object>> charges,
-            List<Map<String,Object>> adjustmentRows,Map<UUID,Map<String,Object>> reviews){
+            List<Map<String,Object>> adjustmentRows,Map<UUID,Map<String,Object>> reviews,RateWriter writer,
+            Map<UUID,ContractTerms> termsCache){
         UUID revision=(UUID)row.get("revision_id");
         UUID tariff=(UUID)row.get("tariff_version_id");
-        ContractTerms terms=tariff!=null&&row.get("terms")!=null?ContractTerms.parse(parse(row.get("terms").toString())):null;
+        ContractTerms terms=tariff==null?null:termsCache.get(tariff);
         boolean cancelled="LABEL_CANCELLED_BEFORE_HANDOVER".equals(row.get("status"));
         var facts=new ParcelRating.Facts((BigDecimal)row.get("scale_grams"),(BigDecimal)row.get("length_cm"),
             (BigDecimal)row.get("width_cm"),(BigDecimal)row.get("height_cm"),
@@ -546,8 +684,8 @@ public class ParcelRelationImportService {
         if(rating!=null)for(var obligation:rating.obligations()){
             UUID id=UUID.randomUUID();
             ((ObjectNode)obligation.formula()).put("tariffVersionId",tariff.toString());
-            relations.expected(tenant,id,run,revision,tariff,obligation.feeCode(),
-                BigDecimal.valueOf(obligation.amountCents()).movePointLeft(2),obligation.formula());
+            writer.expected.add(new Object[]{id,tenant.tenant(),run,revision,tariff,obligation.feeCode(),
+                BigDecimal.valueOf(obligation.amountCents()).movePointLeft(2),write(obligation.formula())});
             expectedIds.put(obligation.feeCode(),id);
             expectedCents.put(obligation.feeCode(),obligation.amountCents());
         }
@@ -587,20 +725,20 @@ public class ParcelRelationImportService {
                 var link=bySourceLine.get(lineId);
                 String state=link==null?null:String.valueOf(link.get("state"));
                 if(link==null){
-                    record(tenant,run,null,chargeId,"UNRATEABLE","NEEDS_EVIDENCE","UNMATCHED","NEEDS_REVIEW",amount,null,
+                    record(writer,tenant,run,null,chargeId,"UNRATEABLE","NEEDS_EVIDENCE","UNMATCHED","NEEDS_REVIEW",amount,null,
                         "ADJUSTMENT_UNLINKED","补收/冲销行没有关联记录，需人工处理","NEEDS_EVIDENCE");
                 }else if("CONFIRMED".equals(state)){
-                    record(tenant,run,null,chargeId,"RATED","VALID","UNMATCHED","INELIGIBLE",amount,null,
+                    record(writer,tenant,run,null,chargeId,"RATED","VALID","UNMATCHED","INELIGIBLE",amount,null,
                         "ADJUSTMENT_APPLIED","已关联原收费 "+text(link,"target_statement")+"/"+text(link,"target_line")
                             +"，金额并入原行净计费","CONFIRMED");
                 }else if("REJECTED".equals(state)){
-                    record(tenant,run,null,chargeId,"RATED","NEEDS_EVIDENCE","UNMATCHED","NEEDS_REVIEW",amount,null,
+                    record(writer,tenant,run,null,chargeId,"RATED","NEEDS_EVIDENCE","UNMATCHED","NEEDS_REVIEW",amount,null,
                         "ADJUSTMENT_REJECTED","已排除关联，需人工确认该收费依据","NEEDS_EVIDENCE");
                 }else{
                     String target=link.get("proposed_statement")!=null
                         ?text(link,"proposed_statement")+"/"+text(link,"proposed_line")
                         :Objects.toString(link.get("reference_statement"),"")+"/"+Objects.toString(link.get("reference_line"),"");
-                    record(tenant,run,null,chargeId,"RATED","NEEDS_EVIDENCE","UNMATCHED","NEEDS_REVIEW",amount,null,
+                    record(writer,tenant,run,null,chargeId,"RATED","NEEDS_EVIDENCE","UNMATCHED","NEEDS_REVIEW",amount,null,
                         "ADJUSTMENT_PENDING","待关联原收费 "+target+"，确认前不计入净计费","NEEDS_EVIDENCE");
                 }
                 continue;
@@ -611,16 +749,16 @@ public class ParcelRelationImportService {
             String breakdown=adjustmentBreakdown(amount,confirmed,net);
             boolean hasPending=!pendingByLine.getOrDefault(lineId,List.of()).isEmpty();
             if(!FEES.contains(code)){
-                record(tenant,run,expectedIds.get(code),chargeId,"UNRATEABLE","NEEDS_EVIDENCE","UNMATCHED","NEEDS_REVIEW",
+                record(writer,tenant,run,expectedIds.get(code),chargeId,"UNRATEABLE","NEEDS_EVIDENCE","UNMATCHED","NEEDS_REVIEW",
                     net,null,"UNKNOWN_FEE_CODE","费目 "+code+" 未在合同映射中定义，需人工分类","NEEDS_EVIDENCE");
                 continue;
             }
             if(cancelled){
                 int billed=cents(net);
                 if(billed==0){
-                    record(tenant,run,null,chargeId,"RATED","VALID","MATCHED","INELIGIBLE",net,BigDecimal.ZERO.setScale(2),null,null,"CONFIRMED");
+                    record(writer,tenant,run,null,chargeId,"RATED","VALID","MATCHED","INELIGIBLE",net,BigDecimal.ZERO.setScale(2),null,null,"CONFIRMED");
                 }else{
-                    record(tenant,run,null,chargeId,"RATED","VALID","OVERBILLED","ELIGIBLE",net,
+                    record(writer,tenant,run,null,chargeId,"RATED","VALID","OVERBILLED","ELIGIBLE",net,
                         BigDecimal.valueOf(billed).movePointLeft(2),"CHARGE_ON_CANCELLED_LABEL",
                         "交运前已取消标签，账单仍收取 "+ParcelRating.yuan(billed)+" 元","CONFIRMED");
                 }
@@ -637,30 +775,30 @@ public class ParcelRelationImportService {
                     BigDecimal value=BigDecimal.valueOf(difference).movePointLeft(2);
                     String conclusion=difference==0?"MATCHED":"OVERBILLED";
                     String eligibility=difference==0?"INELIGIBLE":"ELIGIBLE";
-                    record(tenant,run,null,chargeId,"RATED","VALID",conclusion,eligibility,net,value,
+                    record(writer,tenant,run,null,chargeId,"RATED","VALID",conclusion,eligibility,net,value,
                         "DUPLICATE_CONFIRMED","已确认与账单 "+original+" 为同一收费的重复列支，不增加合同应收；本行 "
                             +ParcelRating.yuan(difference)+" 元可争议","CONFIRMED");
                 }else if("REJECTED".equals(state)){
-                    record(tenant,run,null,chargeId,"UNRATEABLE","NEEDS_EVIDENCE","UNMATCHED","NEEDS_REVIEW",net,null,
+                    record(writer,tenant,run,null,chargeId,"UNRATEABLE","NEEDS_EVIDENCE","UNMATCHED","NEEDS_REVIEW",net,null,
                         "DUPLICATE_REJECTED","已排除重复，但合同未提供新增应收依据，转人工补证","NEEDS_EVIDENCE");
                 }else{
-                    record(tenant,run,null,chargeId,"UNRATEABLE","NEEDS_EVIDENCE","SUSPECTED_DUPLICATE","NEEDS_REVIEW",net,null,
+                    record(writer,tenant,run,null,chargeId,"UNRATEABLE","NEEDS_EVIDENCE","SUSPECTED_DUPLICATE","NEEDS_REVIEW",net,null,
                         "DUPLICATE_SUSPECTED","与账单 "+original+" 同费目重复，确认或排除后再计算可争议金额","NEEDS_EVIDENCE");
                 }
                 continue;
             }
             if(hasPending){
-                record(tenant,run,expectedIds.get(code),chargeId,"RATED","NEEDS_EVIDENCE","UNMATCHED","NEEDS_REVIEW",
+                record(writer,tenant,run,expectedIds.get(code),chargeId,"RATED","NEEDS_EVIDENCE","UNMATCHED","NEEDS_REVIEW",
                     net,null,"ADJUSTMENT_PENDING","该运单存在待关联的补收/冲销，净计费待确认","NEEDS_EVIDENCE");
                 continue;
             }
             if(rating==null){
-                record(tenant,run,null,chargeId,"UNRATEABLE","NEEDS_EVIDENCE","UNMATCHED","NEEDS_REVIEW",
+                record(writer,tenant,run,null,chargeId,"UNRATEABLE","NEEDS_EVIDENCE","UNMATCHED","NEEDS_REVIEW",
                     net,null,"NO_CONTRACT_VERSION","交运日期没有唯一已发布合同版本，请补齐合同后再复算","NEEDS_EVIDENCE");
                 continue;
             }
             if(code.equals("PEAK")&&ContractTerms.PEAK_BUNDLED.equals(terms.peakBillingMode())){
-                record(tenant,run,expectedIds.get("PEAK"),chargeId,"UNRATEABLE","NEEDS_EVIDENCE","UNMATCHED","NEEDS_REVIEW",
+                record(writer,tenant,run,expectedIds.get("PEAK"),chargeId,"UNRATEABLE","NEEDS_EVIDENCE","UNMATCHED","NEEDS_REVIEW",
                     net,null,"PEAK_MODE_MISMATCH","合同约定旺季费并入基础费，账单却单列旺季费，需核对映射","NEEDS_EVIDENCE");
                 continue;
             }
@@ -680,13 +818,14 @@ public class ParcelRelationImportService {
                 finding="UNAUTHORIZED_SURCHARGE";
                 reason="交运记录未确认偏远授权或合同未允许收取偏远费，账单列支 "+ParcelRating.yuan(billed)+" 元";
             }
-            UUID assessment=record(tenant,run,expectedIds.get(code),chargeId,"RATED","VALID",conclusion,eligibility,net,difference,
+            UUID assessment=record(writer,tenant,run,expectedIds.get(code),chargeId,"RATED","VALID",conclusion,eligibility,net,difference,
                 finding,reason,"CONFIRMED");
             if(!confirmed.isEmpty())
-                relations.finding(tenant,assessment,"ADJUSTMENT_APPLIED",breakdown,"CONFIRMED");
+                writer.findings.add(new Object[]{UUID.randomUUID(),tenant.tenant(),assessment,"ADJUSTMENT_APPLIED",
+                    breakdown,"CONFIRMED"});
         }
         if(rating!=null&&!cancelled&&byFee.get("BASE")==null&&expectedIds.containsKey("BASE")){
-            record(tenant,run,expectedIds.get("BASE"),null,"RATED","NEEDS_EVIDENCE","UNMATCHED","NEEDS_REVIEW",
+            record(writer,tenant,run,expectedIds.get("BASE"),null,"RATED","NEEDS_EVIDENCE","UNMATCHED","NEEDS_REVIEW",
                 null,null,"MISSING_BASE_CHARGE","已交运但账单缺少基础费，预期 "
                     +ParcelRating.yuan(expectedCents.get("BASE"))+" 元","NEEDS_EVIDENCE");
         }
@@ -721,10 +860,13 @@ public class ParcelRelationImportService {
             .thenComparing(row->text(row,"charge_line_id"));
     }
 
-    private UUID record(TenantContext tenant,UUID run,UUID expected,UUID charge,String calculation,String quality,
-            String conclusion,String eligibility,BigDecimal net,BigDecimal difference,String code,String reason,String evidence){
-        UUID assessment=relations.assessment(tenant,run,expected,charge,calculation,quality,conclusion,eligibility,"CNY",net,difference);
-        if(code!=null)relations.finding(tenant,assessment,code,reason,evidence);
+    private UUID record(RateWriter writer,TenantContext tenant,UUID run,UUID expected,UUID charge,String calculation,
+            String quality,String conclusion,String eligibility,BigDecimal net,BigDecimal difference,String code,
+            String reason,String evidence){
+        UUID assessment=UUID.randomUUID();
+        writer.assessments.add(new Object[]{assessment,tenant.tenant(),run,expected,charge,calculation,quality,
+            conclusion,eligibility,"CNY",net,difference});
+        if(code!=null)writer.findings.add(new Object[]{UUID.randomUUID(),tenant.tenant(),assessment,code,reason,evidence});
         return assessment;
     }
 
