@@ -25,6 +25,13 @@ public class ErrorAdvice {
     ResponseEntity<?> unavailable(IllegalStateException error,jakarta.servlet.http.HttpServletRequest request) { return response(503,Objects.toString(error.getMessage(),"服务未就绪"),request); }
     @ExceptionHandler(ConcurrentModificationException.class)
     ResponseEntity<?> conflict(ConcurrentModificationException error) { return ResponseEntity.status(409).body(Map.of("detail",error.getMessage())); }
+    @ExceptionHandler(org.springframework.dao.DataAccessException.class)
+    ResponseEntity<?> sourceConflict(org.springframework.dao.DataAccessException error,jakarta.servlet.http.HttpServletRequest request){
+        for(Throwable cause=error;cause!=null;cause=cause.getCause())
+            if(cause instanceof java.sql.SQLException sql&&"P0206".equals(sql.getSQLState()))
+                return response(409,"相关源事实正在更新或复算，请待完成或取消后重试",request);
+        throw error;
+    }
     @ExceptionHandler(EmptyResultDataAccessException.class)
     ResponseEntity<?> missing() { return ResponseEntity.status(404).body(Map.of("detail","记录不存在")); }
     @ExceptionHandler(MaxUploadSizeExceededException.class)

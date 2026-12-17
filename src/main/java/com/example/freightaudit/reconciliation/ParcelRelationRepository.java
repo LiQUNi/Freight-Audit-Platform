@@ -23,6 +23,7 @@ public class ParcelRelationRepository {
 
     public <T> T inRead(TenantContext tenant,Supplier<T> action){return transactions.read(tenant,action);}
     public <T> T inWrite(TenantContext tenant,Supplier<T> action){return transactions.write(tenant,action);}
+    public <T> T inExecution(TenantContext tenant,int seconds,Supplier<T> action){return transactions.execution(tenant,seconds,action);}
 
     /* ---------- published contracts ---------- */
 
@@ -630,27 +631,72 @@ public class ParcelRelationRepository {
      * The checkpoint starts at zero and only committed chunks advance it.
      */
     public UUID startRun(TenantContext tenant,UUID dataset,UUID input,String actor,LocalDate asOf,String inputDigest,
-            String implementation,int totalUnits){
-        UUID active=activeRun(tenant,input);
-        if(active!=null)return active;
+            String implementation,int totalUnits,String kind){
+        lockInput(tenant,input);
         UUID id=UUID.randomUUID();
-        try{
-            jdbc.update("""
+        var inserted=jdbc.queryForList("""
                 insert into audit_run(id,dataset_id,status,rule_version,as_of_date,initiated_by,space,input_revision_id,
-                 input_digest,implementation_id,total_units)
-                values(?,?,'QUEUED',?,?,?,?,?,?,?,?)
-                """,id,dataset,RULE_VERSION,asOf,actor,tenant.tenant(),input,inputDigest,implementation,totalUnits);
-        }catch(org.springframework.dao.DuplicateKeyException concurrent){
-            UUID existing=activeRun(tenant,input);
-            if(existing==null)throw concurrent;
-            return existing;
+                 input_digest,implementation_id,total_units,request_actor,request_organization_role,request_kind)
+                values(?,?,'QUEUED',?,?,?,?,?,?,?,?,?,?,?)
+                on conflict(space,input_revision_id) where input_revision_id is not null
+                 and status in ('QUEUED','RUNNING') do nothing returning id
+                """,UUID.class,id,dataset,RULE_VERSION,asOf,actor,tenant.tenant(),input,inputDigest,implementation,totalUnits,
+                tenant.actor(),tenant.organizationRole(),kind);
+        if(!inserted.isEmpty())return inserted.getFirst();
+        UUID existing=activeRun(tenant,input);
+        if(existing==null)throw new ConcurrentModificationException("复算任务状态已变化，请刷新后重试");
+        var current=run(tenant,existing);
+        if(!inputDigest.equals(current.get("input_digest"))||!implementation.equals(current.get("implementation_id")))
+            throw new ConcurrentModificationException("已有不同输入摘要或实现版本的复算任务，请完成或取消后重试");
+        return existing;
+    }
+    /** Stable input row is locked before any run row (creation and manual resume). */
+    public void lockInput(TenantContext tenant,UUID input){
+        jdbc.queryForObject("select id from parcel_input_revision where space=? and id=? for update",
+            UUID.class,tenant.tenant(),input);
+    }
+    /** Called after the final source insert, within that same import transaction. */
+    public void freezeRunInput(TenantContext tenant,UUID run){
+        var current=run(tenant,run);
+        if(current==null)throw new IllegalArgumentException("批次不存在");
+        UUID input=(UUID)current.get("input_revision_id");
+        lockInput(tenant,input);
+        var candidate=manifest(tenant,input);
+        lockManifest(tenant,candidate);
+        if(!candidate.equals(manifest(tenant,input)))
+            throw new ConcurrentModificationException("输入依赖正在变化，请重新提交复算");
+        if(current.get("input_manifest")!=null){
+            if(!parse(current.get("input_manifest").toString()).equals(candidate))
+                throw new ConcurrentModificationException("当前已有不同输入依赖的复算任务，请完成或取消后重试");
+            return;
         }
-        return id;
+        if(jdbc.update("update audit_run set input_manifest=?::jsonb where space=? and id=? and status='QUEUED' and input_manifest is null",
+                write(candidate),tenant.tenant(),run)!=1)
+            throw new ConcurrentModificationException("批次状态已变化，请刷新后重试");
+    }
+    private com.fasterxml.jackson.databind.JsonNode manifest(TenantContext tenant,UUID input){
+        return parse(jdbc.queryForObject("select audit_reconciliation_manifest(?,?)::text",String.class,tenant.tenant(),input));
+    }
+    private void lockManifest(TenantContext tenant,com.fasterxml.jackson.databind.JsonNode manifest){
+        jdbc.queryForObject("select audit_lock_reconciliation_resources(?,?::jsonb)",Object.class,
+            tenant.tenant(),write(manifest.path("resources")));
+    }
+    public void verifyRunInput(TenantContext tenant,UUID run){
+        var current=run(tenant,run);
+        if(current==null||current.get("input_manifest")==null)
+            throw new IllegalArgumentException("旧批次缺少完整输入清单，不能沿用旧检查点；请重新复算");
+        var expected=parse(current.get("input_manifest").toString());
+        if(expected.path("version").asInt()!=1)
+            throw new IllegalArgumentException("输入清单版本不受支持，请重新复算");
+        lockManifest(tenant,expected);
+        if(!expected.equals(manifest(tenant,(UUID)current.get("input_revision_id"))))
+            throw new IllegalArgumentException("计算依赖已变化，不能沿用旧检查点；请重新复算");
     }
     public Map<String,Object> run(TenantContext tenant,UUID run){
         var rows=jdbc.queryForList("""
             select r.id,r.input_revision_id,r.status,r.chunk_offset,r.total_units,r.fencing_token,r.lease_owner,
-             r.lease_expires_at,r.cancel_requested,r.error,r.input_digest,r.implementation_id,r.created_at,
+             r.lease_expires_at,r.cancel_requested,r.error,r.input_digest,r.implementation_id,r.input_manifest::text,
+             r.request_actor,r.request_organization_role,r.request_kind,r.created_at,
              r.started_at,r.finished_at,i.dataset_id,i.carrier,i.contract_number,d.sha256 as dataset_sha
             from audit_run r join parcel_input_revision i on i.space=r.space and i.id=r.input_revision_id
             join dataset d on d.space=i.space and d.id=i.dataset_id
@@ -661,7 +707,9 @@ public class ParcelRelationRepository {
     /** Locks the run row for the chunk transaction; the caller verifies the fencing token. */
     public Map<String,Object> lockRun(TenantContext tenant,UUID run){
         return jdbc.queryForMap("""
-            select id,status,cancel_requested,fencing_token,chunk_offset,total_units,input_digest
+            select id,status,cancel_requested,fencing_token,chunk_offset,total_units,input_digest,
+             lease_owner,lease_expires_at,lease_expires_at>clock_timestamp() as lease_valid,
+             input_manifest->>'digest' as manifest_digest
             from audit_run where space=? and id=? for update
             """,tenant.tenant(),run);
     }
@@ -670,49 +718,99 @@ public class ParcelRelationRepository {
      * the token is bumped, so its later chunk commits match no row and roll back.
      */
     public Map<String,Object> claim(TenantContext tenant,UUID run,String owner,int leaseSeconds){
+        return claim(tenant,run,owner,leaseSeconds,null);
+    }
+    public Map<String,Object> claim(TenantContext tenant,UUID run,String owner,int leaseSeconds,String requestedKind){
+        return inWrite(tenant,()->{
+        var current=run(tenant,run);
+        if(current==null)return null;
+        lockInput(tenant,(UUID)current.get("input_revision_id"));
+        UUID active=activeRun(tenant,(UUID)current.get("input_revision_id"));
+        if(active!=null&&!active.equals(run))
+            throw new ConcurrentModificationException("该输入已有其他复算任务，请完成或取消后重试");
+        if(Set.of("COMPLETED","CANCELLED").contains(current.get("status")))return null;
+        verifyRunInput(tenant,run);
         var rows=jdbc.query("""
             update audit_run set status='RUNNING',fencing_token=fencing_token+1,lease_owner=?,
-             lease_expires_at=now()+(?*interval '1 second'),started_at=coalesce(started_at,now()),error=null
+             lease_expires_at=clock_timestamp()+(?*interval '1 second'),started_at=coalesce(started_at,now()),error=null,
+             request_actor=?,request_organization_role=?,request_kind=coalesce(?,request_kind),finished_at=null
             where space=? and id=? and input_revision_id is not null
              and (status in ('QUEUED','INTERRUPTED','FAILED')
-               or (status='RUNNING' and (lease_expires_at is null or lease_expires_at<now())))
-            returning fencing_token,chunk_offset,total_units
+               or (status='RUNNING' and (lease_expires_at is null or lease_expires_at<clock_timestamp())))
+            returning fencing_token,chunk_offset,total_units,input_manifest->>'digest' as manifest_digest,request_kind
             """,(rows2,index)->{
                 var values=new LinkedHashMap<String,Object>();
                 values.put("token",rows2.getLong("fencing_token"));
                 values.put("offset",rows2.getInt("chunk_offset"));
                 values.put("total",rows2.getInt("total_units"));
+                values.put("manifestDigest",rows2.getString("manifest_digest"));
+                values.put("requestKind",rows2.getString("request_kind"));
                 return values;
-            },owner,leaseSeconds,tenant.tenant(),run);
-        return rows.isEmpty()?null:rows.getFirst();
+            },owner,leaseSeconds,tenant.actor(),tenant.organizationRole(),requestedKind,tenant.tenant(),run);
+        if(rows.isEmpty())return null;
+        var claimed=rows.getFirst();
+        event(tenant,"PARCEL_RELATION_EXECUTION_CLAIMED",run.toString(),Map.of(
+            "owner",owner,"token",claimed.get("token"),"kind",claimed.get("requestKind")));
+        return claimed;
+        });
     }
-    public int commitChunk(TenantContext tenant,UUID run,long token,int offset,int completed,int leaseSeconds){
+    public int commitChunk(TenantContext tenant,UUID run,long token,String owner,int offset,int completed,int leaseSeconds){
         return jdbc.update("""
-            update audit_run set chunk_offset=?,completed_count=?,lease_expires_at=now()+(?*interval '1 second')
-            where space=? and id=? and status='RUNNING' and fencing_token=?
-            """,offset,completed,leaseSeconds,tenant.tenant(),run,token);
+            update audit_run set chunk_offset=?,completed_count=?,lease_expires_at=clock_timestamp()+(?*interval '1 second')
+            where space=? and id=? and status='RUNNING' and fencing_token=? and lease_owner=?
+             and lease_expires_at>clock_timestamp() and chunk_offset<=? and ?>=0 and ?<=total_units
+            """,offset,completed,leaseSeconds,tenant.tenant(),run,token,owner,offset,offset,offset);
     }
     /** The current lease holder confirms a requested cancel after the open chunk is closed. */
-    public int cancelConfirmed(TenantContext tenant,UUID run,long token,String message){
+    public int cancelConfirmed(TenantContext tenant,UUID run,long token,String owner,String message){
         return jdbc.update("""
             update audit_run set status='CANCELLED',cancel_requested=true,cancelled_at=now(),finished_at=now(),
              lease_owner=null,lease_expires_at=null,error=?
-            where space=? and id=? and status='RUNNING' and fencing_token=?
-            """,message,tenant.tenant(),run,token);
+            where space=? and id=? and status='RUNNING' and fencing_token=? and lease_owner=?
+             and lease_expires_at>clock_timestamp() and cancel_requested
+            """,message,tenant.tenant(),run,token,owner);
     }
-    public int failRun(TenantContext tenant,UUID run,long token,String reason){
+    public int failRun(TenantContext tenant,UUID run,long token,String owner,String reason){
         return jdbc.update("""
             update audit_run set status='FAILED',error=?,finished_at=now(),lease_owner=null,lease_expires_at=null
-            where space=? and id=? and status='RUNNING' and fencing_token=?
-            """,reason,tenant.tenant(),run,token);
+            where space=? and id=? and status='RUNNING' and fencing_token=? and lease_owner=?
+             and lease_expires_at>clock_timestamp()
+            """,reason,tenant.tenant(),run,token,owner);
+    }
+    /** Revoked users cannot open a user transaction. This system path only
+     * closes their still-owned execution and appends its diagnostic audit event. */
+    public int failRevokedRun(TenantContext tenant,UUID run,long token,String owner){
+        return transactions.recovery(tenant.tenant(),()->{
+            int changed=failRun(tenant,run,token,owner,"AUTHORIZATION_REVOKED：复算请求者权限已撤销，请授权用户重新提交");
+            if(changed==1)eventOutside(tenant.tenant(),"system","PARCEL_RELATION_AUTHORIZATION_REVOKED",
+                run.toString(),Map.of("reason","AUTHORIZATION_REVOKED"));
+            return changed;
+        });
+    }
+    public int rejectQueuedAuthorization(TenantContext tenant,UUID input,UUID run){
+        return transactions.recovery(tenant.tenant(),()->{
+            int changed=jdbc.update("""
+                update audit_run set status='FAILED',finished_at=now(),
+                 error='AUTHORIZATION_REVOKED：复算请求者权限已撤销，请授权用户重新提交'
+                where space=? and id=? and input_revision_id=? and status='QUEUED'
+                 and request_actor=? and lease_owner is null
+                """,tenant.tenant(),run,input,tenant.actor());
+            if(changed==1)eventOutside(tenant.tenant(),"system","PARCEL_RELATION_AUTHORIZATION_REVOKED",
+                run.toString(),Map.of("reason","AUTHORIZATION_REVOKED"));
+            return changed;
+        });
     }
     /** Completes the run and publishes its input in the same transaction as the last chunk. */
-    public int completeRun(TenantContext tenant,UUID run,long token,UUID input,int completed,Object statistics){
+    public int completeRun(TenantContext tenant,UUID run,long token,String owner,UUID input,int completed,Object statistics){
         int changed=jdbc.update("""
             update audit_run set status='COMPLETED',completed_count=?,statistics=?::jsonb,finished_at=now(),
              lease_owner=null,lease_expires_at=null,chunk_offset=total_units,error=null
-            where space=? and id=? and status='RUNNING' and fencing_token=?
-            """,completed,write(statistics),tenant.tenant(),run,token);
+            where space=? and id=? and status='RUNNING' and fencing_token=? and lease_owner=?
+             and lease_expires_at>clock_timestamp() and not cancel_requested
+             and input_revision_id=? and chunk_offset=total_units and total_units=?
+             and total_units=(select count(*) from parcel_shipment_revision v where v.space=audit_run.space
+                and v.input_revision_id=audit_run.input_revision_id)
+            """,completed,write(statistics),tenant.tenant(),run,token,owner,input,completed);
         if(changed==1)jdbc.update("""
             update parcel_input_revision set status='PUBLISHED',published_at=coalesce(published_at,now()),published_run_id=?
             where space=? and id=?
@@ -751,13 +849,19 @@ public class ParcelRelationRepository {
      * Startup recovery outside any request identity: the scheduler directory names the
      * tenant, then only lease/status fields of relation runs are updated.
      */
-    public int recoverRuns(boolean force){
+    public int recoverRuns(){
         var rows=jdbc.queryForList("select id,space from audit_open_runs()");
         int changed=0;
         for(var row:rows){
             UUID id=(UUID)row.get("id");
             String space=String.valueOf(row.get("space"));
-            changed+=com.example.freightaudit.security.TenantDataSource.inWorker(space,()->{
+            changed+=transactions.recovery(space,()->{
+                var locked=jdbc.queryForList("""
+                    select id from audit_run where space=? and id=? and input_revision_id is not null
+                     and status='RUNNING' and (lease_expires_at is null or lease_expires_at<clock_timestamp())
+                    for update skip locked
+                    """,space,id);
+                if(locked.isEmpty())return 0;
                 int cancelled=jdbc.update("""
                     update audit_run set status='CANCELLED',cancelled_at=now(),finished_at=now(),
                      lease_owner=null,lease_expires_at=null,error='运行中收到取消请求，已停止且未发布半批结果'
@@ -771,8 +875,8 @@ public class ParcelRelationRepository {
                     update audit_run set status='INTERRUPTED',error='进程中断，检查点已保留，可从上次提交继续复算',
                      lease_owner=null,lease_expires_at=null
                     where space=? and id=? and input_revision_id is not null and status='RUNNING'
-                     and (? or lease_expires_at is null or lease_expires_at<now())
-                    """,space,id,force);
+                     and (lease_expires_at is null or lease_expires_at<clock_timestamp())
+                    """,space,id);
                 if(interrupted>0)eventOutside(space,"system","RUN_RECOVERED",id.toString(),Map.of("status","INTERRUPTED"));
                 return interrupted;
             });

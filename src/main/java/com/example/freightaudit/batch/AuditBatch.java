@@ -111,16 +111,20 @@ public class AuditBatch {
         for(var execution:repository.findRunningJobExecutions("freightAudit")) {
             String run=execution.getJobParameters().getString("runId");
             if(!tenants.containsKey(run))continue;
+            // Relation runs have their own lease/fencing recovery, including on startup.
+            boolean legacy=store.scheduledSpace(tenants.get(run),()->store.jdbc().queryForObject(
+                "select count(*) from audit_run where id=? and input_revision_id is null",Integer.class,UUID.fromString(run))==1);
+            if(!legacy)continue;
             operator.recover(execution);
             store.scheduledSpace(tenants.get(run),()->{
-                store.jdbc().update("update audit_run set status='FAILED',error=? where id=?", "上次进程异常退出，可从已提交检查点恢复",UUID.fromString(run));
+                store.jdbc().update("update audit_run set status='FAILED',error=? where id=? and input_revision_id is null", "上次进程异常退出，可从已提交检查点恢复",UUID.fromString(run));
                 store.recoveryEvent("ORPHAN_RECOVERED",run,Map.of("executionId",execution.getId()));
                 return null;
             });
         }
         // Also handle an exit between creating audit_run and starting the Spring Batch execution.
         for(var row:directory)store.scheduledSpace(row.get("space").toString(),()->{
-            if(store.jdbc().update("update audit_run set status='FAILED',error=? where id=? and status in ('STARTING','RUNNING')", "进程启动时发现未完成批次，可安全恢复",row.get("id"))==1)
+            if(store.jdbc().update("update audit_run set status='FAILED',error=? where id=? and input_revision_id is null and status in ('STARTING','RUNNING')", "进程启动时发现未完成批次，可安全恢复",row.get("id"))==1)
                 store.recoveryEvent("ORPHAN_RUN_RECOVERED",row.get("id").toString(),Map.of());
             return null;
         });

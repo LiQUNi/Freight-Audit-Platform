@@ -1,0 +1,130 @@
+# 技术升级执行台账（唯一状态源）
+
+当前：用户已明确授权完整 S02 并单独批准 04-mq §3.2 保守互斥策略；Docker 权限已恢复。S02-A READY_TO_COMMIT，执行权、输入清单/资源行锁及身份重验已实现；最终121项0F/0E/8S和9组浏览器通过，正在Git门禁，未提交；B/C/D 未开始，S03/S04 未授权。S01 收口实际提交为 `643d6451bc1e02b65caaae53739d4a01c3f18533`。当前 `main`，用户已有 AGENTS.md 修改和计划目录从 v2_plan/ 移至 docs/v2_plan/ 的未提交改动，全部保留，不代为提交。接续见 `handoff/S02.md`。下表重复的 S01-A2/B/C NOT_STARTED 为原模板遗留，实际完成依据对应 PASSED 行、Git 提交和报告，不重做。原 R4 状态仍以原 docs/13 第12节为准。
+
+| 批次 | 状态 | Base/实现 commit | 证据索引 | 阻塞/下一步 |
+|---|---|---|---|---|
+| S00 | PASSED | base `8f87530`；文档 commit 见执行记录 | `reports/tech-upgrade/S00/20261217-053500/`（summary.md、test-results/baseline-verify.log、api/api-baseline.json、db/sql-baseline.log） | 完成；下一步 S01-A0 |
+| S01-A0 | PASSED | base `8f87530`；实现 commit `76881ac` | `reports/tech-upgrade/S01-A0/20261217-054500/`（summary.md、dependency-tree.log、verify.log） | 完成 |
+| S01-A1 | PASSED | A0 `76881ac`；实现 commit `989caf7` | `reports/tech-upgrade/S01-A1/20261217-061500/`（summary.md、verify.log、api/） | 完成 |
+| S01-A2 | PASSED | A1 `989caf7`；实现 commit `312a686` | `reports/tech-upgrade/S01-A2/20261217-083000/`（summary.md、verify.log、browser/） | 完成 |
+| S01-B | PASSED | A2 `312a686`；实现 commit `9affad2` | `reports/tech-upgrade/S01-B/20261217-093000/`（summary.md、verify.log、api/、browser/） | 完成 |
+| S01-C | PASSED | B `9affad2`；实现 commit 见执行记录 | `reports/tech-upgrade/S01-C/20261217-102000/`（summary.md、verify.log、performance/） | 完成；S01 阶段 PASSED，停止 |
+| S01-A2 | NOT_STARTED | — | — | A1 后 |
+| S01-B | NOT_STARTED | — | — | A2 后 |
+| S01-C | NOT_STARTED | — | — | B 后 |
+| S02-A | READY_TO_COMMIT | base `643d645`；待实现 commit | `reports/tech-upgrade/S02-A/20261217-100610/`；`handoff/S02-A.md` | 121项0F/0E/8S；MQ-01～08通过；9组浏览器通过；正在Git门禁 |
+| S02-B | NOT_STARTED | — | — | A 后 |
+| S02-C | NOT_STARTED | — | — | B 后 |
+| S02-D | NOT_STARTED | — | — | C 后 |
+| S03-A | NOT_STARTED | — | — | S02 收口、另行授权 |
+| S03-B | NOT_STARTED | — | — | 缓存 GO |
+| S03-C | NOT_STARTED | — | — | 共享额度 GO |
+| S03-D | NOT_STARTED | — | — | B/C 收口 |
+| S04 | NOT_STARTED | — | — | S03 收口、另行授权 |
+
+## 当前工作卡（开工时从 templates/01 填入，仅一个）
+
+### S02-A · 执行权与输入一致性（IN_PROGRESS；保留首次核查历史）
+- 10:13 UTC 最终源码全量：`verify-final-v37-recovery.log` 退出0，121项0F/0E/8S，7:31；原容量/性能/holdout/LIVE门控跳过逐项在 `20261217-100610/test-results/summary.json`，不计PASS。JAR AC85DA935F23ED1CD11A8509D895A9DC473F21EE2AA4385CC95A164E1F521C35，生产源码清单hash 924C3C315522D26C36E4EAB93DB7D2D3EB43C9624DBCF5F3B964F148F5260398。隔离8096/55441真实35→37升级通过，runtime非owner/non-superuser/NOBYPASSRLS，无资源锁表直接INSERT，函数jit=off/UTC。最终构建下互斥、关系、调整（原20秒门槛）、合同、案件、安全、账单表、图片候选8组浏览器已通过，正式证据统一复制至该目录browser；真实重启恢复浏览器进行中。未达到最后门禁前仍IN_PROGRESS，不进入B，不提交。
+- 最新核查补充：V37 将 manifest 函数序列化时区固定 UTC，真实 UTC/Los_Angeles 反例先失败后通过；implementation 升至 chunked-3，旧实验 checkpoint 不静默兼容。`verify-final-v36-auth.log` 实际119项0F/0E/8S，但尚无 V37 最终全验。MQ-04 调用链继续发现 `AuditBatch.recoverOrphans` 的旧 Spring Batch 启动扫描无条件标记 RUNNING 为 FAILED，会抢占 relation 有效租约。当前白名单增加该方法的最小 relation 排除条件及 `ApplicationFlowTest` 真实入口反例，保留原 Spring Batch 恢复测试；修复前不得启动 B 或完成提交。
+- 接续：用户明确回复“批准该保守互斥策略，继续实施 S02”，04-mq §3.2 决策门已解除；Docker 29.8.2 可用，初始无容器。2026-12-17 接续状态 IN_PROGRESS，标题中的 BLOCKED 仅对应首次核查历史。
+- 当前最小变更白名单：`ParcelRelationRepository.startRun/claim/lockRun/commitChunk/cancelConfirmed/failRun/completeRun/recoverRuns`，`ParcelRelationImportService.prepareRun/executeRun/resume/rateChunk`，`ReconciliationRecovery.ready`；`ReconciliationRunTest` 调用参数适配及新增 `ReconciliationOwnershipTest` 真实 PG 反例。先修执行权；输入闭包及 manifest 在同一 A 内后续完成，不以该子集宣称批次通过。必要后续白名单须先补充记录。
+- 输入一致性白名单补充：新增下一迁移 V35（实际最高 V34），仅持久化 run 输入清单/请求身份及资源保护函数与源事实触发器；`ParcelRelationRepository` 清单冻结/校验调用，`ParcelRelationImportService.confirm/prepareRun/executeRun/resume`、`BillCandidateImportService.confirm` 的冻结时点；`ErrorAdvice` 仅识别专用源事实冲突 SQLSTATE 并返回 409；真实 PG 依赖/并发/回滚/迁移测试。必要性：MQ-06/MQ-08，读取跨输入最新收费和待关联调整的动态账单号/行号，现有摘要不覆盖；不能仅锁当前 input 或仅给调整接口补判断。DB 统一写入保护覆盖 CSV/XLSX、账单候选、调整/重复复核、合同发布/撤回，不改计价或文档任务状态机。`TenantTransactions.recovery` 仅用于原系统恢复的状态/审计原子提交，保留同一事务管理器；无新 DataSource。
+- 接续白名单补充（同一 A，不新增批次）：`TenantAccess.requireReconciliation` 按原动作角色重验；`RuntimeDatabaseProvisioner` 仅为资源锁函数加 EXECUTE，资源元数据表不授予运行角色直接 DML；`TenantTransactions.execution` 为单块/发布事务设置 Spring/PG 时限。新增 `security/ReconciliationMigrationTest` 真实 V34 数据升级及十万资源键、非 owner/RLS/函数权限反例；`ReconciliationRecoveryProbe` 在两个独立 JVM 运行真实恢复，禁止启动第二完整文档实例；原 `ReconciliationRunTest.Scope` 关闭其 runtime pool（此前重复测试出现过期连接告警），用于向隔离子进程传入测试凭据，不输出或入库密码；`scripts/accept-r4-run-recovery.mjs` 的故障样本复制 input_manifest/request 字段，原金额、检查点、恢复、取消、越权断言不删。
+- 已执行中间证据（不是批次通过）：`ownership-red.log` 三项真实失败；`ownership-expanded.log` 14 项 0F/0E/1S；`verify-execution.log` 107 项 0F/0E/8S（仅执行权子集源码，不能替代最终回归）；`manifest-reference-auth.log` 16 项 0F/0E/0S；`manifest-migration-http-retest.log` 18 项 0F/0E/0S，含 V34→V35、100000 个元数据资源行锁、运行角色无锁表直接写授权及跨租户锁拒绝。首次 migration/http 测试编译失败（测试包无法访问包内 Bean 工厂），仅将测试移至 security 包后复测通过，未放宽生产可见性。所有路径前缀 `reports/tech-upgrade/S02-A/resume/test-results/`。
+- 当前风险：真实输入清单/触发器增加了 1200 票测试耗时，性能对照尚未完成，不能宣称无退化；大数据完整业务负载未测。资源锁初版 advisory 方案已在未发布 V35 中改为元数据 tuple lock，避免十万资源键耗尽 shared locks；PG 强制租户策略保留，锁函数限定当前租户，SQLSTATE P0206 为明确 409，不捕获其它数据库异常伪造成功。最终 MQ-01～08 映射、全量回归、普通账号浏览器、Git 门禁仍待完成。
+- 真实最终前置回归：`verify-final.log` 119 项 0F/0E/8S，JAR `B4ED09D38393B6A131251DB8D95A97CC8B1298C8B6BE1FC72E7DB8C324D37146`，生产源码清单 hash `CB8BB7C2117DBDA59724C0192C6F7F5A7B5737940BA9B801EB6AD19116BFAB72`；`reports/tech-upgrade/S02-A/20261217-090401/`。真实 8096/55441 隔离普通账号：源互斥 UI、关系、案件、合同、安全通过；调整脚本 line95 超时，不能计 PASS。数据库显示同一动作三个复算约 22 秒完成，未篡改测试等待或金额。
+- 白名单必要修复：MQ-06 相关普通账号调整流程超时 → duplicate review→三个同步 executeRun→输入清单捕获/执行前/发布前查询 → 真实 `EXPLAIN ANALYZE` 同一输入 manifest 默认 JIT 3244.216ms，session JIT off 91.561ms（诊断单样本，不是阶段性能结论），证据 `20261217-090401/performance/manifest-{default,jit-off}.log`。只增加实际下一未用 V36，函数局部 `jit=off`，不改任何金额公式、SQL 结果、校验或全局 PG 设置；V35 已在该隔离实例应用，不 repair/改写其 checksum。完成新构建/迁移/回归/调整 UI 复验前仍为 IN_PROGRESS。浏览器证据辅助支持 S02-A 的变更仅限 scripts/{isolated,r4-isolated}.mjs 复用原隔离核验与新 accept-s02-input-guard.mjs；未放宽原端口、角色、JAR、容器归属检查。
+- MQ-05 提交边界补充：复查发现旧中途撤权用例在注入点主动调用权限检查，不能证明生产提交边界；移除测试内检查，仅真实撤权后，`revocation-real-boundary-red.log` 实际 FAIL（预期当块0条，实际2条）。仅在生产 `executeRun` 的 rateChunk 后/commitChunk 前及最终 totals 后/completeRun 前增加权限重验；相同用例 `revocation-real-boundary-green.log` 1项0F/0E/0S。此前 V36 整体验证虽119项0F/0E/8S，仍不能作为修复后最终版本；当前正在执行 `verify-final-v36-auth.log`，未完成前不提交、不进 B。没有删除断言或改变正确预期。
+- 文档入口白名单补充：根 HANDOFF.md 与 docs/05 仅增加指向用户指定 docs/v2_plan 的启动/台账/交接索引，保留 R4 历史正文，不维护第二份实时状态；不修改用户原 AGENTS 或替用户提交其它计划迁移文件。
+- 原有基线真实执行：`.\mvnw.cmd -B test '-Dtest=ReconciliationRunTest' '-Daudit.testcontainers=true'`，6 tests / 0 failures / 0 errors / 1 skipped（原门控项），报告 `reports/tech-upgrade/S02-A/resume/test-results/baseline.log`；第一次未正确引用 PowerShell -D 参数导致 lifecycle 解析失败，已修正命令，未改测试。
+- 授权：本次用户明确授权 S02 全阶段，按 A→B→C→D；无后续阶段授权。核查 UTC：2026-12-17T07:54:30Z。
+- base/branch：`643d6451bc1e02b65caaae53739d4a01c3f18533` / `main`；用户改动见本页当前说明，不 stash/reset/移动/提交。
+- 上一批：S01-C 提交存在，summary.md、verify.log、performance/perf-run.log 存在；现有两个 target JAR SHA256 均为 `E948448945248D4319E111BAF71FC780563DBB330B08E048D6251392E9EBFB4B`。属于历史证据核查，不是本轮重测。
+- 入口：`web/ParcelRelations` → `ingestion/ParcelRelationImportService.prepareRun/executeRun/resume` → `reconciliation/ParcelRelationRepository`；启动 `ReconciliationRecovery.ready`。
+- 目标：保留同步 HTTP 语义，修复任务创建竞争、租约执行权、恢复和完整输入依赖一致性。产品冲突策略未确认前不实施；完整读写闭包尚未审完。
+- 允许范围：当前仅核查和文档；解除阻塞后，先完成源码/调用者/SQL/UI/测试全读并登记精确文件/方法白名单，再改业务代码。拟涉及上述三类及租户安全、相关源事实写者、下一未用迁移、测试，名单不是扩大授权。
+- 禁止：RabbitMQ/Redis 安装或实现、异步 API（B 前）、旧迁移改写、无关重构、用户实例和数据库操作。INV-01～14 全部适用。
+- 验收：MQ-01～08 与原复算/调整/案件/合同/安全回归、全量离线和普通账号浏览器；当前全部 NOT_RUN/BLOCKED，无新增 PASS。
+- 环境：Java 21.0.11；Docker npipe 访问拒绝，无法确认容器/端口/role/volume，未连接任何数据库；不能用用户实例替代。
+- 退出：上述验收通过、报告齐全、Git 门禁通过才允许实现 commit；当前不提交失败批次。
+- 下一动作：确认 04-mq §3.2 产品策略并恢复 Docker 审批通道；只读核查隔离资源，再完成依赖读写闭包和失败测试。详见 handoff/S02.md。
+
+### S01-C · 收口与安全回归（已完成）
+- 批次 / 授权 / UTC：S01-C / 用户授权 S00+S01 / 2026-12-17T10:20Z
+- base HEAD / branch / dirty：B 提交后工作树 / `main` / 干净
+- 上一批：B PASSED（97 项 0F/0E/7S；合同 D01 + 16 项筛选浏览器）
+- 业务入口：09 全部 MB 项与 BASE 全量
+- 目标：同形查询旧 JDBC/new Mapper 三轮性能对照与 EXPLAIN/SQL 计数；无二级缓存/无写迁移/无生产双读/无 MQ Redis 的最终证据；handoff/S01.md 与证据索引
+- 允许改动：仅测试与文档；如性能超阈且确认是本批引入，才做当前查询优化并复测
+- 禁止：改业务语义、引入新依赖、降低原门槛
+- 退出门禁：全量离线 + 真实普通账号浏览器 + 性能报告；commit `test(mybatis): close mixed persistence acceptance`
+
+### S01-B · 合同版本列表迁移与筛选（已完成）
+- 批次 / 授权 / UTC：S01-B / 用户授权 S00+S01 / 2026-12-17T09:20Z
+- base HEAD / branch / dirty：A2 提交后工作树 / `main` / 干净
+- 上一批：A2 PASSED（96 项 0F/0E/7S；浏览器 18 项）
+- 业务入口：`GET /api/tariffs` → `ContractRepository.list`（只读）迁移到 `ContractVersionQueryMapper`；新增 `GET /api/tariffs/search`；`/tariffs` 页面筛选与翻页
+- 目标：terms/previous_terms 保持 `::text` 字符串；evidence_reviewed 按当前版本与 terms_snapshot 等值；candidate/previous join 含 space；原排序 `start_date desc,revision_no desc,id`；筛选 carrier/contract/status/effectiveOn（起止日含端，不自动限定 PUBLISHED）；envelope 与分页契约同案件
+- 允许改动：`contract/` 读模型与 DTO、`web/TariffController`、`workspace.js` tariffs 页、相关测试
+- 禁止：合同写/审核/发布/撤回/附件/document task 迁移；计价选择改成分页结果；改状态机或重叠保护
+- 测试 ID：MB-17～MB-20（含双合同、多修订、无 candidate、证据未复核、撤回、边界日期、跨租户、旧接口兼容）
+- 退出门禁：定向 + 全量离线 + 合同普通账号浏览器；commit `feat(mybatis): migrate and filter contract version queries`
+
+### S01-A2 · 案件筛选与稳定分页（已完成）
+- 批次 / 授权 / UTC：S01-A2 / 用户授权 S00+S01 / 2026-12-17T08:05Z
+- base HEAD / branch / dirty：A1 提交后工作树 / `main` / 干净
+- 上一批：A1 PASSED（95 项 0F/0E/7S；在线 API 10 端点形状与 S00 全等）
+- 业务入口：`GET /api/cases`（保留不变）+ 新增 `GET /api/cases/search`；案件页筛选区
+- 目标：status（含旧 DISPUTE_SENT 别名）、空间内 tracking 精确、id 精确、submitted_by/created_by、时间范围（含边界与非法值）、稳定排序 `updated_at desc, id desc`、limit 1/50/200、offset 翻页无重无漏；筛选值经参数绑定且白名单校验；返回 `{rows,total,offset,limit}`
+- 允许改动：`dispute/` 查询与 DTO、`web/Cases.java` 新增端点、`workspace.js`/`index.html` 案件页筛选与分页、相关测试
+- 禁止：改 `/api/cases` 语义、改金额/状态机/权限、SQL 拼接、引入前端框架
+- 测试 ID：MB-12～MB-16（含非法 status/时间、漏页、越权、只读角色）
+- 退出门禁：定向 + 全量离线 + 案件普通账号浏览器；commit `feat(mybatis): add case filters and stable pagination`
+
+### S01-A1 · 案件读模型等价迁移（已完成）
+- 批次 / 授权 / UTC：S01-A1 / 用户授权 S00+S01 / 2026-12-17T07:05Z
+- base HEAD / branch / dirty：A0 之后工作树 / `main` / 无用户改动
+- 上一批：A0 PASSED（94 项 0F/0E/7S；JAR `1013BF58…A726`）
+- 业务入口：`GET /api/cases`、`GET /api/cases/{id}` → `CaseApplicationService.cases/detail` → `CaseRepository.cases/detail` → 新 `CaseQueryMapper`
+- 目标：列表/详情改由 MyBatis 显式 DTO + 显示适配器输出，Map 键/类型/时间/金额/空值/排序与 S00 快照一致；`eligible`、`caseSql` 写路径、`lockCase`、全部状态/权限动作不动
+- 允许改动：`dispute/`（新增 mapper、DTO、适配器；`CaseRepository` 仅替换列表/详情读实现）、`src/main/resources/mappers/`、相关测试装配
+- 禁止：写路径改 MyBatis、加迁移、改金额/状态/权限、`eligible` 改写、生产双查询
+- 测试 ID：MB-07～MB-11（旧 SQL oracle 同数据对照 + 全链路）
+- 退出门禁：定向 + 全量离线 + 案件普通账号浏览器；commit `refactor(mybatis): migrate case list and detail read models`
+
+### S01-A0 · 租户安全混合持久层（已完成）
+- 批次 / 授权 / UTC：S01-A0 / 用户明确授权 S00+S01 / 2026-12-17T06:20Z
+- base HEAD / branch / dirty：`8f87530` / `main` / 仅未跟踪 `v2_plan/`，不 stash/reset
+- 上一批交接与证据：S00 `reports/tech-upgrade/S00/20261217-053500/`（93 项 0 失败 0 错误 7 跳过；API/SQL 基线；JAR `D88F3BB6…062D`）
+- 业务入口：`CaseRepository.cases/detail`、`ContractRepository.list`（只读）→ MyBatis；写路径、锁、复算、eligible 全部保留 Spring JDBC
+- 目标：引入与 Boot 4.1.3 正式兼容的 MyBatis，Mapper 仅 SELECT、无二级缓存、STATEMENT 一级缓存；事务/连接与 `TenantDataSource`+`TenantTransactions` 一致；不新增业务 DataSource、不改迁移
+- 允许改动：`pom.xml`、`application.properties`、新的 `MyBatis*Configuration`、测试装配；不迁移业务查询
+- 禁止：MQ/Redis、状态机/金额/权限、迁移 V1–V34、`RuntimeDatabaseGuard`、全项目格式化
+- 测试 ID：MB-00～MB-06（真实 PG16、runtime role、实际 Bean）
+- 退出门禁：定向 + 全量离线 + 相关普通账号浏览器；commit `build(mybatis): configure tenant-safe mixed persistence`
+
+
+## 验收矩阵状态
+09-test-matrix.md 为规格，不写执行状态。每批在报告中逐项记录 ID、PASS/FAIL/BLOCKED/N/A、证据、原因；台账只保存索引及汇总。任何 N/A 必须说明为何不适用，不得用于绕过关键项。
+
+## 历史必须保留的风险/未验项（来源为原文档，不是本次测量）
+- R4-06-04 含库单批 10万票/10万收费行 113.8s，≤60s未达。
+- 历史 93 离线测试 0失败0错误7跳过；11组普通账号浏览器；29验收28通过。新基线需要核查实测。
+- LIVE 30份无授权未执行、IDEA GUI 操作未完成；冻结留出 OCR 3份全字段失败不改标准。
+- 历史简历 70,108 请求/P95 266.2ms 需原始报告方可重新核实。
+
+## 追加执行记录（不得覆盖历史）
+每条：UTC 时间 / 批次 / 状态变化 / 真实 HEAD / tested tree / 命令与报告路径 / 失败与修复 / 下一条可执行动作。
+
+- 2026-12-17T07:54:30Z / S02-A / NOT_STARTED→BLOCKED（前置核查）/ `643d6451bc1e02b65caaae53739d4a01c3f18533` / 无业务源码变更、无新 tested tree / 本次授权已登记；互斥策略确认请求尚无回复；Docker 普通访问 permission denied，提权只读核查被自动审批服务 403 阻断、未执行 / 报告 `reports/tech-upgrade/S02-A/20261217-075430/summary.md`，恢复入口 `handoff/S02.md` / MQ-01～29 本轮无 PASS，B/C/D 未启动，无 commit/push。
+
+- 2026-12-17T05:26Z～06:20Z / S00 / NOT_STARTED→PASSED / HEAD `8f87530` / tested tree=HEAD / `mvnw.cmd -B verify -Daudit.testcontainers=true` → 93 tests 0F 0E 7S；`Start-R4Preview.ps1 -Reuse` 8096 健康（JAR `D88F3BB6…062D`，库 `audit_r4_preview`，V34）；浏览器重跑 4 组（案件 R4-04-05、合同 R4-03-05、安全矩阵 R4-02-02、18 页溢出 R4-06-02）全部通过；API 10 端点与只读 EXPLAIN 快照落盘 / 证据 `reports/tech-upgrade/S00/20261217-053500/` / 失败：无；未复测 7 组历史浏览器与 7 项开关跳过按未验保留 / 下一步：S01-A0。
+- 2026-12-17T06:20Z～07:05Z / S01-A0 / NOT_STARTED→PASSED / HEAD `0effb24`（源码树 8f87530+A0 diff）/ mybatis-spring-boot 4.1.0（Spring Boot 4.1.0、mybatis 3.5.19、mybatis-spring 4.1.0）；新增 `MyBatisPersistenceConfiguration`、测试探针与 `MyBatisPersistenceTest`（MB-00～06 真实 PG16 通过）；`verify` 94 项 0F/0E/7S；8096 重跑案件浏览器 12 步通过；JAR `1013BF58…A726` / 证据 `reports/tech-upgrade/S01-A0/20261217-054500/` / 失败修复：dataset 唯一键、断言集合、异常未断言、`classpath:` 空目录 → `classpath*:` / 下一步：S01-A1。
+- 2026-12-17T07:05Z～08:05Z / S01-A1 / NOT_STARTED→PASSED / HEAD `76881ac` / `CaseQueryMapper`+4 行模型+`CaseRows` 适配器替换列表/详情 JDBC；`CaseReadModelParityTest` 旧 SQL oracle 与 Mapper 同数据逐字段（含键顺序、UUID、Timestamp、BigDecimal、allocations 计数、最新修订）全等；新增 `UuidTypeHandler`（mybatis 3.5.19 无内置 UUID 处理器）；`verify` 95 项 0F/0E/7S；在线 API 10 端点状态与形状与 S00 全等；案件浏览器 12 步通过；JAR `1F14B86C…39C6` / 证据 `reports/tech-upgrade/S01-A1/20261217-061500/` / 下一步：S01-A2。
+- 2026-12-17T08:05Z～09:20Z / S01-A2 / NOT_STARTED→PASSED / HEAD `989caf7` / 新增 `/api/cases/search`（envelope、白名单、UTC 日期含端、ILIKE 转义、readSnapshot 同快照、`updated_at desc,id desc`）与案件页中文筛选/分页/深链接；`CaseSearchTest` MB-12～15 真实 PG16；浏览器 18 项（含 XSS、空页、400、旧数组）；R4 案件脚本的全局文本等待收敛到 `*-detail`/`#message`（断言未改）；`verify` 96 项 0F/0E/7S；JAR `B6F9E1F8…C16F` 与运行实例同哈希 / 证据 `reports/tech-upgrade/S01-A2/20261217-083000/` / 下一步：S01-B。
+- 2026-12-17T09:20Z～10:20Z / S01-B / NOT_STARTED→PASSED / HEAD `312a686` / `ContractVersionQueryMapper`+`ContractVersionRow`+`ContractRows` 替换 list；新增 `/api/tariffs/search` 与页面筛选/翻页；`ContractReadModelParityTest` 旧 oracle 逐字段全等、effectiveOn 含端点、跨租户与撤权；D01 合同流程与 16 项筛选浏览器通过；线上 22 键及顺序与 S00 相同；`verify` 97 项 0F/0E/7S；JAR `E9484489…FB4B` / 证据 `reports/tech-upgrade/S01-B/20261217-093000/` / 失败修复：publish_check、边界预期、`box()` 括号、种子计数 / 下一步：S01-C。
+- 2026-12-17T10:20Z～11:10Z / S01-C / NOT_STARTED→PASSED / HEAD `9affad2` / 新增门控性能对照（5000 案/1000 版本，20 预热+200 样本×3 轮：案件 Mapper p95 39.34/35.80/32.16 vs 旧 39.99/34.42/34.01；合同 12.66/12.09/12.33 vs 199.73 冷离群/11.91/11.73）与 MB-22 只读/无缓存/无双读/无 MQ Redis 检查；`verify` 99 项 0F/0E/8S（性能门控跳过）；4 组浏览器全通过；交接 `handoff/S01.md` / 证据 `reports/tech-upgrade/S01-C/20261217-102000/` / S01 阶段 PASSED，停止开发，等待 S02 授权。
+
+- 2026-12-17T10:18Z / S02-A / IN_PROGRESS→READY_TO_COMMIT / base643d645 / tested production fingerprint924C3C315522D26C36E4EAB93DB7D2D3EB43C9624DBCF5F3B964F148F5260398 / 最终verify退出0（121/0F/0E/8S）、9组浏览器退出0、真实35→37升级及重启恢复通过；报告reports/tech-upgrade/S02-A/20261217-100610/summary.md SHA256 AD163528F61D71C5FE71A5D7189D3100DA0B1C3013322D8A31B5F1D3B5E92552，artifacts.sha256 SHA256 92A389C44DC6DA908113A659C0CBCFD28A22164896E93532A979CC7B2EC820E2（证据本地保存，忽略大文件，文档报告副本handoff/S02-A.md）。未授权LIVE/IDEA与原容量/性能门控项不计PASS，完整S02负载与故障留C/D。下一动作本地A提交、登记SHA、开B卡。

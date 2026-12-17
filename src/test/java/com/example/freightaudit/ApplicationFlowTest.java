@@ -59,6 +59,29 @@ class ApplicationFlowTest {
     }
     @BeforeEach void setup() {mvc=MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();}
     UUID imported() throws Exception {return store.importDataset(Files.readString(Path.of("fixtures/upstream/dataset.json")),"test");}
+    @Test void legacyStartupRecoveryLeavesLeasedRelationExecutionUntouched() throws Exception {
+        String name="lease_"+UUID.randomUUID().toString().substring(0,8),space="user:"+name;
+        store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,space);
+        publishedRelationContract(space,name,"C-LEASE",1000,0,0,0,com.example.freightaudit.contract.ContractTerms.PEAK_BUNDLED);
+        var imported=importRelations(user(name).roles("OWNER"),name,"CN","C-LEASE",
+            ParcelRelationImportService.WAREHOUSE_HEADER+"\nLEASE1,2026-10-15,500,10,10,10,否,否",
+            ParcelRelationImportService.BILLS_HEADER+"\nOCT1,L1,LEASE1,BASE,500,1000");
+        UUID input=UUID.fromString(imported.path("id").asText());
+        UUID run=UUID.randomUUID();
+        store.jdbc().update("""
+            insert into audit_run(id,space,dataset_id,input_revision_id,status,rule_version,as_of_date,initiated_by,
+             input_digest,implementation_id,total_units,input_manifest,request_actor,request_organization_role,request_kind,
+             lease_owner,lease_expires_at,fencing_token,cancel_requested)
+            select ?,r.space,r.dataset_id,r.input_revision_id,'RUNNING',r.rule_version,r.as_of_date,r.initiated_by,
+             r.input_digest,r.implementation_id,r.total_units,r.input_manifest,r.request_actor,r.request_organization_role,r.request_kind,
+             'live-other-process',clock_timestamp()+interval '10 minutes',1,true
+            from audit_run r join parcel_input_revision i on i.space=r.space and i.published_run_id=r.id where i.id=?
+            """,run,input);
+        var before=store.jdbc().queryForMap("select status,lease_owner,lease_expires_at,fencing_token,chunk_offset,cancel_requested from audit_run where id=?",run);
+        batch.recoverOrphans(launcher);
+        assertEquals(before,store.jdbc().queryForMap("select status,lease_owner,lease_expires_at,fencing_token,chunk_offset,cancel_requested from audit_run where id=?",run));
+        assertEquals(0,store.jdbc().queryForObject("select count(*) from audit_event where resource_id=? and action in ('ORPHAN_RECOVERED','ORPHAN_RUN_RECOVERED')",Integer.class,run.toString()));
+    }
     @Test void scheduledRetriesExhaustWithVisibleFailure() throws Exception {
         UUID data=imported();
         store.jdbc().update("update dataset set scheduled=true where id=?",data);

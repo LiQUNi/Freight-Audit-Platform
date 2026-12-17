@@ -26,6 +26,16 @@ public class TenantAccess {
         var rows=jdbc.queryForList("select space from audit_identity_space(?,?,?)",String.class,context.actor(),context.organization()?context.tenant():null,context.organizationRole());
         if(rows.size()!=1||!context.tenant().equals(rows.getFirst()))throw new AccessDeniedException("账号或成员权限已撤销");
     }
+    /** Recheck the exact action that created this calculation request. */
+    public void requireReconciliation(TenantContext context,String kind){
+        revalidate(context);
+        String role=context.organization()?context.organizationRole():jdbc.queryForObject(
+            "select role from audit_login(?) where enabled",String.class,context.actor());
+        boolean allowed=java.util.Set.of("OWNER","ADMIN","LOGISTICS").contains(role)
+            ||("BILL_CONFIRM".equals(kind)&&"MANAGER".equals(role))
+            ||("DUPLICATE_REVIEW".equals(kind)&&"REVIEWER".equals(role));
+        if(!allowed)throw new AccessDeniedException("复算请求者已无权执行该业务动作");
+    }
     /** Rebuilds a tenant context for a queued background task from its recorded uploader identity. */
     public TenantContext worker(String space,String actor,String organizationRole){
         if(space==null||space.isBlank()||actor==null||actor.isBlank())throw new AccessDeniedException("后台任务缺少上传账号");

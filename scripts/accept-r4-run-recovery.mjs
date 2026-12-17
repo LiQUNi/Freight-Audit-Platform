@@ -73,9 +73,11 @@ try{
  await page.screenshot({path:output+'/run-completed-1366.png',fullPage:true});
  // Simulate an executor killed mid-batch: a RUNNING run with a dead owner and an old lease.
  const dead=sql(`insert into audit_run(id,dataset_id,status,rule_version,as_of_date,initiated_by,space,input_revision_id,
-  input_digest,implementation_id,total_units,chunk_offset,fencing_token,lease_owner,lease_expires_at)
+  input_digest,implementation_id,total_units,chunk_offset,fencing_token,lease_owner,lease_expires_at,
+  input_manifest,request_actor,request_organization_role,request_kind)
   select gen_random_uuid(),dataset_id,'RUNNING',rule_version,as_of_date,initiated_by,space,input_revision_id,
-  input_digest,implementation_id,total_units,0,1,'dead-worker',now()-interval '1 minute'
+  input_digest,implementation_id,total_units,0,1,'dead-worker',now()-interval '1 minute',
+  input_manifest,request_actor,request_organization_role,request_kind
   from audit_run where id='${published}' and space='${space}' returning id`);
  report.interruptedRun=dead;
  // A real restart runs the startup recovery and must locate the batch as interrupted.
@@ -112,9 +114,11 @@ try{
  await page.screenshot({path:output+'/run-completed-390.png',fullPage:true});
  // Cancel path: an interrupted batch is cancelled by the page without touching the published result.
  const cancelled=sql(`insert into audit_run(id,dataset_id,status,rule_version,as_of_date,initiated_by,space,input_revision_id,
-  input_digest,implementation_id,total_units,chunk_offset,fencing_token,error,lease_owner,lease_expires_at)
+  input_digest,implementation_id,total_units,chunk_offset,fencing_token,error,lease_owner,lease_expires_at,
+  input_manifest,request_actor,request_organization_role,request_kind)
   select gen_random_uuid(),dataset_id,'INTERRUPTED',rule_version,as_of_date,initiated_by,space,input_revision_id,
-  input_digest,implementation_id,total_units,500,1,'进程中断',null,null
+  input_digest,implementation_id,total_units,500,1,'进程中断',null,null,
+  input_manifest,request_actor,request_organization_role,request_kind
   from audit_run where id='${dead}' and space='${space}' returning id`);
  await page.setViewportSize({width:1366,height:900});
  await page.goto(base+'/relations?input='+input);

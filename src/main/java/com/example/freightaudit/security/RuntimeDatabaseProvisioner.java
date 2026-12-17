@@ -40,7 +40,7 @@ public class RuntimeDatabaseProvisioner {
                     statement.execute("revoke create on schema public from public");
                     statement.execute("grant usage on schema public to "+identifier);
                     var tables=new ArrayList<String>();
-                    try(var rows=statement.executeQuery("select quote_ident(c.relname) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind='r' and (c.relrowsecurity or c.relname like 'batch\\_%' escape '\\')")){
+                    try(var rows=statement.executeQuery("select quote_ident(c.relname) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind='r' and c.relname<>'reconciliation_resource_lock' and (c.relrowsecurity or c.relname like 'batch\\_%' escape '\\')")){
                         while(rows.next())tables.add(rows.getString(1));
                     }
                     for(String table:tables)statement.execute("grant select,insert,update,delete on "+table+" to "+identifier);
@@ -50,7 +50,8 @@ public class RuntimeDatabaseProvisioner {
                         "audit_login(text)","audit_platform_admin(text)","audit_member_role(text,text)","audit_initial_manager(text,text)",
                         "audit_invitation_consumed(text,text,text)","audit_account_invitable(text,text)","audit_register_account(text,text)",
                         "audit_document_queue()","audit_document_backlog()","audit_recover_document_tasks(boolean)",
-                        "audit_source_document_bytes()",
+                        "audit_source_document_bytes()","audit_lock_reconciliation_resources(text,jsonb)",
+                        "audit_assert_reconciliation_writable(text,jsonb)",
                         "audit_cancel_document_task(uuid,character varying)"))
                         statement.execute("grant execute on function "+function+" to "+identifier);
                 }

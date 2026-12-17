@@ -35,16 +35,16 @@ class ReconciliationRunTest {
         config.setMaximumPoolSize(4);config.setMinimumIdle(0);return new HikariDataSource(config);
     }
     static final class Scope implements AutoCloseable {
-        final String role;final HikariDataSource owner;final TenantAccess access;final JdbcTemplate jdbc;
+        final String role;final HikariDataSource owner,runtime;final TenantAccess access;final JdbcTemplate jdbc;
         final TenantTransactions tx;final ParcelRelationRepository relations;final ParcelRelationImportService importer;
         final AlertRepository alerts;final io.micrometer.core.instrument.simple.SimpleMeterRegistry meter;
-        Scope(String role,HikariDataSource owner,TenantAccess access,JdbcTemplate jdbc,TenantTransactions tx,
+        Scope(String role,HikariDataSource owner,HikariDataSource runtime,TenantAccess access,JdbcTemplate jdbc,TenantTransactions tx,
                 ParcelRelationRepository relations,ParcelRelationImportService importer,AlertRepository alerts,
                 io.micrometer.core.instrument.simple.SimpleMeterRegistry meter){
-            this.role=role;this.owner=owner;this.access=access;this.jdbc=jdbc;this.tx=tx;this.relations=relations;
+            this.role=role;this.owner=owner;this.runtime=runtime;this.access=access;this.jdbc=jdbc;this.tx=tx;this.relations=relations;
             this.importer=importer;this.alerts=alerts;this.meter=meter;
         }
-        public void close(){owner.close();}
+        public void close(){runtime.close();owner.close();}
     }
     static Scope scope(String prefix,String... users) throws Exception {
         HikariDataSource owner=pool(pg.getUsername(),pg.getPassword());var admin=new JdbcTemplate(owner);
@@ -66,7 +66,7 @@ class ReconciliationRunTest {
         var meter=new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
         var alerts=new AlertRepository(jdbc,meter);
         var importer=new ParcelRelationImportService(relations,access,alerts);
-        return new Scope(role,owner,access,jdbc,tx,relations,importer,alerts,meter);
+        return new Scope(role,owner,runtime,access,jdbc,tx,relations,importer,alerts,meter);
     }
     static void login(TenantAccess access,String user){
         SecurityContextHolder.getContext().setAuthentication(UsernamePasswordAuthenticationToken.authenticated(user,null,List.of()));
@@ -184,7 +184,7 @@ class ReconciliationRunTest {
             var owner=scope.access.current();
             scope.relations.inWrite(owner,()->{
                 scope.importer.rateChunk(owner,fresh,input,0,500);
-                scope.relations.commitChunk(owner,fresh,stale,500,500,600);
+                scope.relations.commitChunk(owner,fresh,stale,"executor-a",500,500,600);
                 return null;
             });
             assertEquals(500,admin.queryForObject("select count(*) from charge_assessment where run_id=?",Integer.class,fresh));
@@ -194,7 +194,7 @@ class ReconciliationRunTest {
             assertEquals(stale+1,((Number)second.get("token")).longValue());
             assertEquals(500,((Number)second.get("offset")).intValue());
             // The revived stale generation writes nothing and is rejected at the checkpoint.
-            assertEquals(0,scope.relations.commitChunk(scope.access.current(),fresh,stale,1000,1000,600));
+            assertEquals(0,scope.relations.commitChunk(scope.access.current(),fresh,stale,"executor-a",1000,1000,600));
             assertEquals(500,admin.queryForObject("select chunk_offset from audit_run where id=?",Integer.class,fresh));
             // Generation B finishes the remaining chunks from the checkpoint.
             admin.update("update audit_run set lease_expires_at=now()-interval '1 second' where id=?",fresh);
@@ -254,7 +254,7 @@ class ReconciliationRunTest {
             UUID input=UUID.fromString(String.valueOf(scope.importer.confirm("D09 恢复","TEST","C-RUN",warehouse,bills,hash).get("id")));
             UUID run=scope.relations.inWrite(scope.access.current(),()->scope.importer.prepareRun(scope.access.current(),input));
             admin.update("update audit_run set status='RUNNING',lease_owner='dead-worker',lease_expires_at=now() where id=?",run);
-            assertEquals(1,scope.relations.recoverRuns(true));
+            assertEquals(1,scope.relations.recoverRuns());
             assertEquals("INTERRUPTED",admin.queryForObject("select status from audit_run where id=?",String.class,run));
             assertNull(admin.queryForObject("select lease_owner from audit_run where id=?",String.class,run));
             assertTrue(admin.queryForObject("select error from audit_run where id=?",String.class,run).contains("检查点"));

@@ -8,9 +8,9 @@ import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
 /**
- * D09: on startup every RUNNING reconciliation run is locatable again. A run whose
- * cancel was requested becomes CANCELLED; any other run becomes INTERRUPTED with its
- * checkpoint intact and can be continued from the page.
+ * Recover expired, unlocked execution leases on startup and during periodic scans.
+ * A pending cancellation becomes CANCELLED; other expired runs become INTERRUPTED
+ * with checkpoints intact. Live leases remain owned by their current executor.
  */
 @Component
 public class ReconciliationRecovery {
@@ -23,10 +23,11 @@ public class ReconciliationRecovery {
     }
 
     @EventListener(ApplicationReadyEvent.class)
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelayString="${audit.reconciliation.recovery-ms:30000}")
     public void ready(){
         if(!enabled)return;
         try{
-            int recovered=relations.recoverRuns(true);
+            int recovered=relations.recoverRuns();
             if(recovered>0)log.info("恢复{}个未完成的复算批次",recovered);
         }catch(Exception failure){
             log.warn("复算批次启动恢复未完成：{}",failure.toString());
