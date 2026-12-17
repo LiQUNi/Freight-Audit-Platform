@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.ProbeMapper">
+  <select id="tenant" resultType="string">
+    select current_setting('audit.tenant', true)
+  </select>
+  <select id="actor" resultType="string">
+    select current_setting('audit.actor', true)
+  </select>
+  <select id="currentUser" resultType="string">
+    select current_user
+  </select>
+  <select id="backendPid" resultType="java.lang.Integer">
+    select pg_backend_pid()
+  </select>
+  <select id="datasetCount" resultType="java.lang.Integer">
+    select count(*) from dataset
+  </select>
+  <select id="datasets" resultType="map">
+    select id, name from dataset order by name
+  </select>
+  <select id="datasetName" resultType="string">
+    select name from dataset where id = #{id}::uuid
+  </select>
+</mapper>

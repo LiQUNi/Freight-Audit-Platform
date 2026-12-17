@@ -5,8 +5,8 @@
 | 批次 | 状态 | Base/实现 commit | 证据索引 | 阻塞/下一步 |
 |---|---|---|---|---|
 | S00 | PASSED | base `8f87530`；文档 commit 见执行记录 | `reports/tech-upgrade/S00/20261217-053500/`（summary.md、test-results/baseline-verify.log、api/api-baseline.json、db/sql-baseline.log） | 完成；下一步 S01-A0 |
-| S01-A0 | IN_PROGRESS | base `8f87530` | — | 兼容版本与混合持久层 |
-| S01-A1 | NOT_STARTED | — | — | A0 后 |
+| S01-A0 | PASSED | base `8f87530`；实现 commit 见执行记录 | `reports/tech-upgrade/S01-A0/20261217-054500/`（summary.md、dependency-tree.log、verify.log） | 完成；下一步 S01-A1 |
+| S01-A1 | IN_PROGRESS | base `8f87530`+A0 | — | 案件列表/详情 DTO 迁移 |
 | S01-A2 | NOT_STARTED | — | — | A1 后 |
 | S01-B | NOT_STARTED | — | — | A2 后 |
 | S01-C | NOT_STARTED | — | — | B 后 |
@@ -22,7 +22,18 @@
 
 ## 当前工作卡（开工时从 templates/01 填入，仅一个）
 
-### S01-A0 · 租户安全混合持久层
+### S01-A1 · 案件读模型等价迁移
+- 批次 / 授权 / UTC：S01-A1 / 用户授权 S00+S01 / 2026-12-17T07:05Z
+- base HEAD / branch / dirty：A0 之后工作树 / `main` / 无用户改动
+- 上一批：A0 PASSED（94 项 0F/0E/7S；JAR `1013BF58…A726`）
+- 业务入口：`GET /api/cases`、`GET /api/cases/{id}` → `CaseApplicationService.cases/detail` → `CaseRepository.cases/detail` → 新 `CaseQueryMapper`
+- 目标：列表/详情改由 MyBatis 显式 DTO + 显示适配器输出，Map 键/类型/时间/金额/空值/排序与 S00 快照一致；`eligible`、`caseSql` 写路径、`lockCase`、全部状态/权限动作不动
+- 允许改动：`dispute/`（新增 mapper、DTO、适配器；`CaseRepository` 仅替换列表/详情读实现）、`src/main/resources/mappers/`、相关测试装配
+- 禁止：写路径改 MyBatis、加迁移、改金额/状态/权限、`eligible` 改写、生产双查询
+- 测试 ID：MB-07～MB-11（旧 SQL oracle 同数据对照 + 全链路）
+- 退出门禁：定向 + 全量离线 + 案件普通账号浏览器；commit `refactor(mybatis): migrate case list and detail read models`
+
+### S01-A0 · 租户安全混合持久层（已完成）
 - 批次 / 授权 / UTC：S01-A0 / 用户明确授权 S00+S01 / 2026-12-17T06:20Z
 - base HEAD / branch / dirty：`8f87530` / `main` / 仅未跟踪 `v2_plan/`，不 stash/reset
 - 上一批交接与证据：S00 `reports/tech-upgrade/S00/20261217-053500/`（93 项 0 失败 0 错误 7 跳过；API/SQL 基线；JAR `D88F3BB6…062D`）
@@ -47,3 +58,4 @@
 每条：UTC 时间 / 批次 / 状态变化 / 真实 HEAD / tested tree / 命令与报告路径 / 失败与修复 / 下一条可执行动作。
 
 - 2026-12-17T05:26Z～06:20Z / S00 / NOT_STARTED→PASSED / HEAD `8f87530` / tested tree=HEAD / `mvnw.cmd -B verify -Daudit.testcontainers=true` → 93 tests 0F 0E 7S；`Start-R4Preview.ps1 -Reuse` 8096 健康（JAR `D88F3BB6…062D`，库 `audit_r4_preview`，V34）；浏览器重跑 4 组（案件 R4-04-05、合同 R4-03-05、安全矩阵 R4-02-02、18 页溢出 R4-06-02）全部通过；API 10 端点与只读 EXPLAIN 快照落盘 / 证据 `reports/tech-upgrade/S00/20261217-053500/` / 失败：无；未复测 7 组历史浏览器与 7 项开关跳过按未验保留 / 下一步：S01-A0。
+- 2026-12-17T06:20Z～07:05Z / S01-A0 / NOT_STARTED→PASSED / HEAD `0effb24`（源码树 8f87530+A0 diff）/ mybatis-spring-boot 4.1.0（Spring Boot 4.1.0、mybatis 3.5.19、mybatis-spring 4.1.0）；新增 `MyBatisPersistenceConfiguration`、测试探针与 `MyBatisPersistenceTest`（MB-00～06 真实 PG16 通过）；`verify` 94 项 0F/0E/7S；8096 重跑案件浏览器 12 步通过；JAR `1013BF58…A726` / 证据 `reports/tech-upgrade/S01-A0/20261217-054500/` / 失败修复：dataset 唯一键、断言集合、异常未断言、`classpath:` 空目录 → `classpath*:` / 下一步：S01-A1。
