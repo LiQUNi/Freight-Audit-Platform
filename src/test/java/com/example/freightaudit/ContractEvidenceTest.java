@@ -69,7 +69,7 @@ class ContractEvidenceTest {
                 try(var runtime=pool(pg,"evidence_runtime",password);var scoped=new TenantDataSource(runtime)){
                     var jdbc=new JdbcTemplate(scoped);var access=new TenantAccess(jdbc);
                     var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access);
-                    var repo=new ContractRepository(jdbc,tx);login("alice");var alice=access.current();
+                    var repo=new ContractRepository(jdbc,tx,TestMappers.contracts(scoped));login("alice");var alice=access.current();
                     byte[] pdf=evidencePdf();UUID candidate;
                     try(var parsed=new DocumentParser().parse(pdf)){
                         assertEquals("READY",parsed.status);

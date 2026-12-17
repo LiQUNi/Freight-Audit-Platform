@@ -33,7 +33,7 @@ class ContractRepositoryTest {
                     var jdbc=new JdbcTemplate(scoped);
                     var access=new TenantAccess(jdbc);
                     var transactions=new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access);
-                    var repository=new ContractRepository(jdbc,transactions);
+                    var repository=new ContractRepository(jdbc,transactions,TestMappers.contracts(scoped));
                     assertThrows(org.springframework.security.access.AccessDeniedException.class,()->repository.list(null));
                     login("alice");var alice=access.current();
                     byte[] source="%PDF-synthetic-storage".getBytes(java.nio.charset.StandardCharsets.UTF_8);

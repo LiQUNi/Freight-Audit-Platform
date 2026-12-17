@@ -39,7 +39,7 @@ class ContractWorkflowTest {
                 try(var runtime=pool(pg,"workflow_runtime",password);var scoped=new TenantDataSource(runtime)){
                     var jdbc=new JdbcTemplate(scoped);var access=new TenantAccess(jdbc);
                     var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access);
-                    var repo=new ContractRepository(jdbc,tx);
+                    var repo=new ContractRepository(jdbc,tx,TestMappers.contracts(scoped));
                     var boss=login(access,"boss","MANAGER");
                     assertThrows(org.springframework.security.access.AccessDeniedException.class,()->repo.draft(boss,UUID.randomUUID(),terms("C1",LocalDate.of(2026,10,1),LocalDate.of(2026,10,15),5000),Json.write(terms("C1",LocalDate.of(2026,10,1),LocalDate.of(2026,10,15),5000).toJson())));
                     var buyer=login(access,"buyer","LOGISTICS");

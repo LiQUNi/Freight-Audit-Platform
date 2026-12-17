@@ -7,8 +7,9 @@
 | S00 | PASSED | base `8f87530`；文档 commit 见执行记录 | `reports/tech-upgrade/S00/20261217-053500/`（summary.md、test-results/baseline-verify.log、api/api-baseline.json、db/sql-baseline.log） | 完成；下一步 S01-A0 |
 | S01-A0 | PASSED | base `8f87530`；实现 commit `76881ac` | `reports/tech-upgrade/S01-A0/20261217-054500/`（summary.md、dependency-tree.log、verify.log） | 完成 |
 | S01-A1 | PASSED | A0 `76881ac`；实现 commit `989caf7` | `reports/tech-upgrade/S01-A1/20261217-061500/`（summary.md、verify.log、api/） | 完成 |
-| S01-A2 | PASSED | A1 `989caf7`；实现 commit 见执行记录 | `reports/tech-upgrade/S01-A2/20261217-083000/`（summary.md、verify.log、browser/） | 完成；下一步 S01-B |
-| S01-B | IN_PROGRESS | A2 | — | 合同版本列表迁移与筛选 |
+| S01-A2 | PASSED | A1 `989caf7`；实现 commit `312a686` | `reports/tech-upgrade/S01-A2/20261217-083000/`（summary.md、verify.log、browser/） | 完成 |
+| S01-B | PASSED | A2 `312a686`；实现 commit 见执行记录 | `reports/tech-upgrade/S01-B/20261217-093000/`（summary.md、verify.log、api/、browser/） | 完成；下一步 S01-C |
+| S01-C | IN_PROGRESS | B | — | 收口回归、性能对照、交接 |
 | S01-A2 | NOT_STARTED | — | — | A1 后 |
 | S01-B | NOT_STARTED | — | — | A2 后 |
 | S01-C | NOT_STARTED | — | — | B 后 |
@@ -24,7 +25,17 @@
 
 ## 当前工作卡（开工时从 templates/01 填入，仅一个）
 
-### S01-B · 合同版本列表迁移与筛选
+### S01-C · 收口与安全回归
+- 批次 / 授权 / UTC：S01-C / 用户授权 S00+S01 / 2026-12-17T10:20Z
+- base HEAD / branch / dirty：B 提交后工作树 / `main` / 干净
+- 上一批：B PASSED（97 项 0F/0E/7S；合同 D01 + 16 项筛选浏览器）
+- 业务入口：09 全部 MB 项与 BASE 全量
+- 目标：同形查询旧 JDBC/new Mapper 三轮性能对照与 EXPLAIN/SQL 计数；无二级缓存/无写迁移/无生产双读/无 MQ Redis 的最终证据；handoff/S01.md 与证据索引
+- 允许改动：仅测试与文档；如性能超阈且确认是本批引入，才做当前查询优化并复测
+- 禁止：改业务语义、引入新依赖、降低原门槛
+- 退出门禁：全量离线 + 真实普通账号浏览器 + 性能报告；commit `test(mybatis): close mixed persistence acceptance`
+
+### S01-B · 合同版本列表迁移与筛选（已完成）
 - 批次 / 授权 / UTC：S01-B / 用户授权 S00+S01 / 2026-12-17T09:20Z
 - base HEAD / branch / dirty：A2 提交后工作树 / `main` / 干净
 - 上一批：A2 PASSED（96 项 0F/0E/7S；浏览器 18 项）
@@ -85,3 +96,4 @@
 - 2026-12-17T06:20Z～07:05Z / S01-A0 / NOT_STARTED→PASSED / HEAD `0effb24`（源码树 8f87530+A0 diff）/ mybatis-spring-boot 4.1.0（Spring Boot 4.1.0、mybatis 3.5.19、mybatis-spring 4.1.0）；新增 `MyBatisPersistenceConfiguration`、测试探针与 `MyBatisPersistenceTest`（MB-00～06 真实 PG16 通过）；`verify` 94 项 0F/0E/7S；8096 重跑案件浏览器 12 步通过；JAR `1013BF58…A726` / 证据 `reports/tech-upgrade/S01-A0/20261217-054500/` / 失败修复：dataset 唯一键、断言集合、异常未断言、`classpath:` 空目录 → `classpath*:` / 下一步：S01-A1。
 - 2026-12-17T07:05Z～08:05Z / S01-A1 / NOT_STARTED→PASSED / HEAD `76881ac` / `CaseQueryMapper`+4 行模型+`CaseRows` 适配器替换列表/详情 JDBC；`CaseReadModelParityTest` 旧 SQL oracle 与 Mapper 同数据逐字段（含键顺序、UUID、Timestamp、BigDecimal、allocations 计数、最新修订）全等；新增 `UuidTypeHandler`（mybatis 3.5.19 无内置 UUID 处理器）；`verify` 95 项 0F/0E/7S；在线 API 10 端点状态与形状与 S00 全等；案件浏览器 12 步通过；JAR `1F14B86C…39C6` / 证据 `reports/tech-upgrade/S01-A1/20261217-061500/` / 下一步：S01-A2。
 - 2026-12-17T08:05Z～09:20Z / S01-A2 / NOT_STARTED→PASSED / HEAD `989caf7` / 新增 `/api/cases/search`（envelope、白名单、UTC 日期含端、ILIKE 转义、readSnapshot 同快照、`updated_at desc,id desc`）与案件页中文筛选/分页/深链接；`CaseSearchTest` MB-12～15 真实 PG16；浏览器 18 项（含 XSS、空页、400、旧数组）；R4 案件脚本的全局文本等待收敛到 `*-detail`/`#message`（断言未改）；`verify` 96 项 0F/0E/7S；JAR `B6F9E1F8…C16F` 与运行实例同哈希 / 证据 `reports/tech-upgrade/S01-A2/20261217-083000/` / 下一步：S01-B。
+- 2026-12-17T09:20Z～10:20Z / S01-B / NOT_STARTED→PASSED / HEAD `312a686` / `ContractVersionQueryMapper`+`ContractVersionRow`+`ContractRows` 替换 list；新增 `/api/tariffs/search` 与页面筛选/翻页；`ContractReadModelParityTest` 旧 oracle 逐字段全等、effectiveOn 含端点、跨租户与撤权；D01 合同流程与 16 项筛选浏览器通过；线上 22 键及顺序与 S00 相同；`verify` 97 项 0F/0E/7S；JAR `E9484489…FB4B` / 证据 `reports/tech-upgrade/S01-B/20261217-093000/` / 失败修复：publish_check、边界预期、`box()` 括号、种子计数 / 下一步：S01-C。

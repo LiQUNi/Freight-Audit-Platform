@@ -16,7 +16,11 @@ public class ContractRepository {
     private static final Set<String> REVISABLE=Set.of(DRAFT,RETURNED,PUBLISHED,WITHDRAWN);
     private final JdbcTemplate jdbc;
     private final TenantTransactions transactions;
-    public ContractRepository(JdbcTemplate jdbc,TenantTransactions transactions){this.jdbc=jdbc;this.transactions=transactions;}
+    private final com.example.freightaudit.contract.mapper.ContractVersionQueryMapper versions;
+    public ContractRepository(JdbcTemplate jdbc,TenantTransactions transactions,
+            com.example.freightaudit.contract.mapper.ContractVersionQueryMapper versions){
+        this.jdbc=jdbc;this.transactions=transactions;this.versions=versions;
+    }
 
     private String role(TenantContext tenant){
         return tenant.organization()?tenant.organizationRole():jdbc.queryForObject("select role from audit_login(?) where enabled",String.class,tenant.actor());
@@ -31,16 +35,21 @@ public class ContractRepository {
     }
 
     public List<Map<String,Object>> list(TenantContext tenant){
-        return transactions.read(tenant,()->jdbc.queryForList("""
-            select v.id,v.terms::text as terms,v.status,v.revision_no,v.supersedes_id,v.published_at,v.published_by,v.withdrawn_at,
-             v.author,v.candidate_id,v.route,v.service,v.currency,v.submitted_at,v.reviewed_at,v.return_reason,
-             c.source_filename,c.parse_status,v.evidence_required,
-             p.terms::text as previous_terms,p.revision_no as previous_revision,
-             exists(select 1 from tariff_field_review r where r.space=v.space and r.version_id=v.id and r.terms_snapshot=v.terms) as evidence_reviewed
-            from tariff_version v left join tariff_candidate c on c.space=v.space and c.id=v.candidate_id
-            left join tariff_version p on p.space=v.space and p.id=v.supersedes_id
-            where v.space=? order by v.start_date desc,v.revision_no desc,v.id
-            """,tenant.tenant()));
+        return transactions.read(tenant,()->versions.versions(tenant.tenant()).stream().map(ContractRows::listItem).toList());
+    }
+
+    /** Count and page in one repeatable-read snapshot with the same filter fragment. */
+    public Map<String,Object> search(TenantContext tenant,ContractSearchQuery filter){
+        return transactions.readSnapshot(tenant,()->{
+            long total=versions.count(tenant.tenant(),filter);
+            var items=versions.search(tenant.tenant(),filter).stream().map(ContractRows::listItem).toList();
+            var out=new LinkedHashMap<String,Object>();
+            out.put("items",items);
+            out.put("total",total);
+            out.put("offset",filter.offset());
+            out.put("limit",filter.limit());
+            return out;
+        });
     }
     public UUID draft(TenantContext tenant,UUID id,ContractTerms terms,String payload){
         terms.validate();

@@ -741,10 +741,26 @@ function showContractDiff(v){
  target.scrollIntoView({block:'start'});
 }
 async function tariffs(w){
- const versions=await api('/api/tariffs');
+ const offset=Math.max(0,parseInt(params.get('offset')||'0',10)||0);
+ const query=new URLSearchParams();
+ ['carrier','contract','status','effectiveOn'].forEach(k=>{const value=(params.get(k)||'').trim();if(value)query.set(k,value)});
+ query.set('offset',String(offset));query.set('limit','25');
+ const data=await api('/api/tariffs/search?'+query.toString());
+ const versions=data.items||[],total=data.total||0;
+ const contractFilterKeys=['carrier','contract','status','effectiveOn'];
+ const tariffHref=next=>{const q=new URLSearchParams();contractFilterKeys.forEach(k=>{const value=(params.get(k)||'').trim();if(value)q.set(k,value)});if(next)q.set('offset',String(next));const text=q.toString();return '/tariffs'+(text?'?'+text:'')};
+ const contractFilters='<form class="filters" id="contract-filters">'+
+  '<label>承运商<input name="carrier" maxlength="80" value="'+esc(params.get('carrier')||'')+'"></label>'+
+  '<label>合同业务号<input name="contract" maxlength="80" value="'+esc(params.get('contract')||'')+'"></label>'+
+  '<label>状态'+select('status',[['','全部'],...Object.entries(contractStatus).map(([k,v])=>[k,v])],params.get('status')||'')+'</label>'+
+  '<label>有效期包含日期<input type="date" name="effectiveOn" value="'+esc(params.get('effectiveOn')||'')+'"></label>'+
+  '<button>筛选</button>'+link('/tariffs','重置')+'</form>';
+ const contractPager='<div class="actions"><span>共 '+esc(total)+' 个版本'+(versions.length?'，本页 '+(offset+1)+'–'+(offset+versions.length)+' 个':'')+'</span>'+
+  (offset>0?link(tariffHref(Math.max(0,offset-25)),'上一页','btn'):'')+
+  (offset+versions.length<total?link(tariffHref(offset+25),'下一页','btn'):'')+'</div>';
  const canDraft=w.manage;
  root.innerHTML=box('中美小包合同 · 人民币','<p>起止日均含当天，按交运日期匹配版本；续重向上取整，旺季费按合同约定基数计算并四舍五入到分。发布后不可覆盖，撤回保留历史。</p>'+
- table('合同|路线 / 服务|生效日期|体积除数|首重 / 续重|偏远费|旺季费|修订|状态|操作',versions.map(v=>{
+ contractFilters+(versions.length?table('合同|路线 / 服务|生效日期|体积除数|首重 / 续重|偏远费|旺季费|修订|状态|操作',versions.map(v=>{
  const x=JSON.parse(v.terms),ops=[];
  if(w.manage&&['DRAFT','RETURNED','PUBLISHED','WITHDRAWN'].includes(v.status))ops.push('<button data-revise="'+esc(v.id)+'">更正（新修订）</button>');
  if(w.manage&&['DRAFT','RETURNED'].includes(v.status))ops.push('<button data-submit="'+esc(v.id)+'">送审</button>');
@@ -762,7 +778,13 @@ async function tariffs(w){
   remote?money((x.remoteFeeCents||0)/100):'不授权',
   x.peakBps?(x.peakBps/100+'% · '+(x.peakBase==='WEIGHT_PLUS_AUTHORIZED_REMOTE'?'含偏远':'仅基础')+' · '+(x.peakBillingMode==='SEPARATE_LINE'?'单列':'并入')):'0%',
   '第 '+(v.revision_no||1)+' 版',contractStatusLabel(v.status)+(v.reviewed_at?'<br><small>已复核</small>':'')+(v.return_reason?'<br><small>退回：'+esc(v.return_reason)+'</small>':''),'<div style="display:flex;flex-wrap:wrap;gap:4px;min-width:270px">'+(ops.join('')||'—')+'</div>']
- })),'1200px')+(canDraft?box(contractSource?'更正合同草稿（新修订）':'新增合同草稿',contractForm(contractDraft,contractSource)):'')+'<div id="rateAttachments"></div><div id="contractDiff"></div>';
+ }),'1200px'):'<p class="notice">没有符合条件的合同版本。</p>')+contractPager)+(canDraft?box(contractSource?'更正合同草稿（新修订）':'新增合同草稿',contractForm(contractDraft,contractSource)):'')+'<div id="rateAttachments"></div><div id="contractDiff"></div>';
+ const contractFilterForm=$('#contract-filters');
+ contractFilterForm.onsubmit=e=>{
+  e.preventDefault();const q=new URLSearchParams();
+  new FormData(contractFilterForm).forEach((value,key)=>{const text=String(value).trim();if(text)q.set(key,text)});
+  const text=q.toString();location.href='/tariffs'+(text?'?'+text:'');
+ };
  if($('#tariff')){
  const panel=document.createElement('section');
   panel.innerHTML='<h2>上传合同原件</h2><p>支持文本或扫描 PDF（最多 30 页）、DOCX（正文、表格、嵌图）以及 1 至 10 张按顺序的 PNG/JPEG 图片（单张 ≤10 MiB、整组 ≤50 MiB），PDF/DOCX 单文件不超过 20 MiB。上传后进入持久任务队列，由本地受限进程逐项解析；可关闭页面稍后回到本页查看。处理完成的原件用于填写费率并逐项复核。</p><form id="contractPdf"><input type="file" name="file" accept="application/pdf,.pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.png,.jpg,.jpeg,image/png,image/jpeg" multiple required><button>上传并处理</button></form><p id="sourceStatus" role="status"></p><p id="uploadProgress" role="status" hidden></p><div id="uploadTasks"></div>'+(w.model?'<h3>或粘贴合同条款</h3><textarea id="termsText" maxlength="6000" rows="5" placeholder="粘贴合同中的中美线路计费条款"></textarea><button id="suggest">提取并填写草稿</button>':'<p>模型未配置，请上传原件后手工填写草稿。</p>')+'<div id="quotes"></div>';

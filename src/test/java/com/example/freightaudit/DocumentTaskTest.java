@@ -67,7 +67,7 @@ class DocumentTaskTest {
         var runtime=pool(role,password);var scoped=new TenantDataSource(runtime);
         var jdbc=new JdbcTemplate(scoped);var access=new TenantAccess(jdbc);
         var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access);
-        var contracts=new ContractRepository(jdbc,tx);var tasks=new DocumentTaskRepository(jdbc,tx);
+        var contracts=new ContractRepository(jdbc,tx,TestMappers.contracts(scoped));var tasks=new DocumentTaskRepository(jdbc,tx);
         var parser=new DocumentParser();var uploads=new DocumentTaskService(tasks,access);
         var relations=new com.example.freightaudit.reconciliation.ParcelRelationRepository(jdbc,tx);
         var bills=new com.example.freightaudit.reconciliation.BillCandidateRepository(jdbc,tx);

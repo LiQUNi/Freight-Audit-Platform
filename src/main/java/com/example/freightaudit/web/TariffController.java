@@ -28,6 +28,16 @@ public class TariffController {
     @GetMapping
     public List<Map<String,Object>> list(){ return service.list(); }
 
+    /** Independent compatible path; the legacy array above keeps its shape and full size. */
+    @GetMapping("/search")
+    public Map<String,Object> search(@RequestParam(required=false) String carrier,
+            @RequestParam(required=false) String contract,@RequestParam(required=false) String status,
+            @RequestParam(required=false) String effectiveOn,@RequestParam(required=false) String offset,
+            @RequestParam(required=false) String limit){
+        return service.search(com.example.freightaudit.contract.ContractSearchQuery.parse(carrier,contract,status,
+                effectiveOn,offset,limit));
+    }
+
     @GetMapping("/{id}/evidence")
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','MANAGER','LOGISTICS','REVIEWER')")
     public Map<String,Object> evidence(@PathVariable UUID id){return service.reviewDetails(id);}

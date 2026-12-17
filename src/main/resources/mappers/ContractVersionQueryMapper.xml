@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.contract.mapper.ContractVersionQueryMapper">
+
+  <resultMap id="contractVersionRow" type="com.example.freightaudit.contract.ContractVersionRow">
+    <constructor>
+      <idArg name="id" column="id" javaType="java.util.UUID" jdbcType="OTHER"/>
+      <arg name="terms" column="terms" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="status" column="status" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="revisionNo" column="revision_no" javaType="java.lang.Integer" jdbcType="INTEGER"/>
+      <arg name="supersedesId" column="supersedes_id" javaType="java.util.UUID" jdbcType="OTHER"/>
+      <arg name="publishedAt" column="published_at" javaType="java.sql.Timestamp" jdbcType="TIMESTAMP"/>
+      <arg name="publishedBy" column="published_by" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="withdrawnAt" column="withdrawn_at" javaType="java.sql.Timestamp" jdbcType="TIMESTAMP"/>
+      <arg name="author" column="author" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="candidateId" column="candidate_id" javaType="java.util.UUID" jdbcType="OTHER"/>
+      <arg name="route" column="route" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="service" column="service" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="currency" column="currency" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="submittedAt" column="submitted_at" javaType="java.sql.Timestamp" jdbcType="TIMESTAMP"/>
+      <arg name="reviewedAt" column="reviewed_at" javaType="java.sql.Timestamp" jdbcType="TIMESTAMP"/>
+      <arg name="returnReason" column="return_reason" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="sourceFilename" column="source_filename" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="parseStatus" column="parse_status" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="evidenceRequired" column="evidence_required" javaType="java.lang.Boolean" jdbcType="BOOLEAN"/>
+      <arg name="previousTerms" column="previous_terms" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="previousRevision" column="previous_revision" javaType="java.lang.Integer" jdbcType="INTEGER"/>
+      <arg name="evidenceReviewed" column="evidence_reviewed" javaType="java.lang.Boolean" jdbcType="BOOLEAN"/>
+      <arg name="carrier" column="carrier" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="contractNumber" column="contract" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="startDate" column="start_date" javaType="java.sql.Date" jdbcType="DATE"/>
+      <arg name="endDate" column="end_date" javaType="java.sql.Date" jdbcType="DATE"/>
+    </constructor>
+  </resultMap>
+
+  <sql id="versionColumns">
+    v.id,v.terms::text as terms,v.status,v.revision_no,v.supersedes_id,v.published_at,v.published_by,v.withdrawn_at,
+     v.author,v.candidate_id,v.route,v.service,v.currency,v.submitted_at,v.reviewed_at,v.return_reason,
+     c.source_filename,c.parse_status,v.evidence_required,
+     p.terms::text as previous_terms,p.revision_no as previous_revision,
+     exists(select 1 from tariff_field_review r where r.space=v.space and r.version_id=v.id and r.terms_snapshot=v.terms) as evidence_reviewed,
+     v.carrier,v.contract,v.start_date,v.end_date
+  </sql>
+
+  <sql id="versionJoins">
+    from tariff_version v
+    left join tariff_candidate c on c.space=v.space and c.id=v.candidate_id
+    left join tariff_version p on p.space=v.space and p.id=v.supersedes_id
+  </sql>
+
+  <sql id="versionFilter">
+    <if test="filter.carrier != null">and v.carrier=#{filter.carrier}</if>
+    <if test="filter.contract != null">and v.contract=#{filter.contract}</if>
+    <if test="filter.status != null">and v.status=#{filter.status}</if>
+    <if test="filter.effectiveOn != null">
+      and v.start_date &lt;= #{filter.effectiveOn} and v.end_date &gt;= #{filter.effectiveOn}
+    </if>
+  </sql>
+
+  <select id="versions" resultMap="contractVersionRow">
+    select <include refid="versionColumns"/>
+    <include refid="versionJoins"/>
+    where v.space=#{space} order by v.start_date desc,v.revision_no desc,v.id
+  </select>
+
+  <select id="search" resultMap="contractVersionRow">
+    select <include refid="versionColumns"/>
+    <include refid="versionJoins"/>
+    where v.space=#{space} <include refid="versionFilter"/>
+    order by v.start_date desc,v.revision_no desc,v.id
+    limit #{filter.limit} offset #{filter.offset}
+  </select>
+
+  <select id="count" resultType="long">
+    select count(*) from tariff_version v where v.space=#{space} <include refid="versionFilter"/>
+  </select>
+</mapper>

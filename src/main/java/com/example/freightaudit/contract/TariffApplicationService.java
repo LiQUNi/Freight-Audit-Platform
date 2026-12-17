@@ -18,6 +18,7 @@ public class TariffApplicationService {
     public List<Map<String,Object>> list(){
         return contracts.list(access.current());
     }
+    public Map<String,Object> search(ContractSearchQuery filter){return contracts.search(access.current(),filter);}
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','MANAGER','LOGISTICS','REVIEWER')")
     public Map<String,Object> reviewDetails(UUID id){return contracts.reviewDetails(access.current(),id);}
 
