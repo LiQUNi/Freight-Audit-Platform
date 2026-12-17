@@ -1,6 +1,6 @@
 # 技术升级执行台账（唯一状态源）
 
-初始化：本包仅规划，所有批次尚未开发、未运行测试、未提交 Git。上传源码锚点仅供比对：8f8753091105ca6db68213b3e232cd079d940c7d。当前真实 HEAD/分支/工作区：`main` @ `8f8753091105ca6db68213b3e232cd079d940c7d`，仅未跟踪 `v2_plan/`。当前授权：S00+S01（MyBatis）；不含 MQ/Redis。原 R4 状态仍以原 docs/13 第12节为准。
+当前：S00 与 S01（MyBatis）已完成并本地提交，S01 阶段 PASSED；S02 及以后未授权、未开发、未运行测试。上传源码锚点仅供比对：8f8753091105ca6db68213b3e232cd079d940c7d；阶段实现起点即该锚点。当前真实 HEAD/分支/工作区：`main`，见执行记录；未跟踪文件仅 `v2_plan/` 提交前的过渡状态。原 R4 状态仍以原 docs/13 第12节为准。
 
 | 批次 | 状态 | Base/实现 commit | 证据索引 | 阻塞/下一步 |
 |---|---|---|---|---|
@@ -8,8 +8,8 @@
 | S01-A0 | PASSED | base `8f87530`；实现 commit `76881ac` | `reports/tech-upgrade/S01-A0/20261217-054500/`（summary.md、dependency-tree.log、verify.log） | 完成 |
 | S01-A1 | PASSED | A0 `76881ac`；实现 commit `989caf7` | `reports/tech-upgrade/S01-A1/20261217-061500/`（summary.md、verify.log、api/） | 完成 |
 | S01-A2 | PASSED | A1 `989caf7`；实现 commit `312a686` | `reports/tech-upgrade/S01-A2/20261217-083000/`（summary.md、verify.log、browser/） | 完成 |
-| S01-B | PASSED | A2 `312a686`；实现 commit 见执行记录 | `reports/tech-upgrade/S01-B/20261217-093000/`（summary.md、verify.log、api/、browser/） | 完成；下一步 S01-C |
-| S01-C | IN_PROGRESS | B | — | 收口回归、性能对照、交接 |
+| S01-B | PASSED | A2 `312a686`；实现 commit `9affad2` | `reports/tech-upgrade/S01-B/20261217-093000/`（summary.md、verify.log、api/、browser/） | 完成 |
+| S01-C | PASSED | B `9affad2`；实现 commit 见执行记录 | `reports/tech-upgrade/S01-C/20261217-102000/`（summary.md、verify.log、performance/） | 完成；S01 阶段 PASSED，停止 |
 | S01-A2 | NOT_STARTED | — | — | A1 后 |
 | S01-B | NOT_STARTED | — | — | A2 后 |
 | S01-C | NOT_STARTED | — | — | B 后 |
@@ -25,7 +25,7 @@
 
 ## 当前工作卡（开工时从 templates/01 填入，仅一个）
 
-### S01-C · 收口与安全回归
+### S01-C · 收口与安全回归（已完成）
 - 批次 / 授权 / UTC：S01-C / 用户授权 S00+S01 / 2026-12-17T10:20Z
 - base HEAD / branch / dirty：B 提交后工作树 / `main` / 干净
 - 上一批：B PASSED（97 项 0F/0E/7S；合同 D01 + 16 项筛选浏览器）
@@ -97,3 +97,4 @@
 - 2026-12-17T07:05Z～08:05Z / S01-A1 / NOT_STARTED→PASSED / HEAD `76881ac` / `CaseQueryMapper`+4 行模型+`CaseRows` 适配器替换列表/详情 JDBC；`CaseReadModelParityTest` 旧 SQL oracle 与 Mapper 同数据逐字段（含键顺序、UUID、Timestamp、BigDecimal、allocations 计数、最新修订）全等；新增 `UuidTypeHandler`（mybatis 3.5.19 无内置 UUID 处理器）；`verify` 95 项 0F/0E/7S；在线 API 10 端点状态与形状与 S00 全等；案件浏览器 12 步通过；JAR `1F14B86C…39C6` / 证据 `reports/tech-upgrade/S01-A1/20261217-061500/` / 下一步：S01-A2。
 - 2026-12-17T08:05Z～09:20Z / S01-A2 / NOT_STARTED→PASSED / HEAD `989caf7` / 新增 `/api/cases/search`（envelope、白名单、UTC 日期含端、ILIKE 转义、readSnapshot 同快照、`updated_at desc,id desc`）与案件页中文筛选/分页/深链接；`CaseSearchTest` MB-12～15 真实 PG16；浏览器 18 项（含 XSS、空页、400、旧数组）；R4 案件脚本的全局文本等待收敛到 `*-detail`/`#message`（断言未改）；`verify` 96 项 0F/0E/7S；JAR `B6F9E1F8…C16F` 与运行实例同哈希 / 证据 `reports/tech-upgrade/S01-A2/20261217-083000/` / 下一步：S01-B。
 - 2026-12-17T09:20Z～10:20Z / S01-B / NOT_STARTED→PASSED / HEAD `312a686` / `ContractVersionQueryMapper`+`ContractVersionRow`+`ContractRows` 替换 list；新增 `/api/tariffs/search` 与页面筛选/翻页；`ContractReadModelParityTest` 旧 oracle 逐字段全等、effectiveOn 含端点、跨租户与撤权；D01 合同流程与 16 项筛选浏览器通过；线上 22 键及顺序与 S00 相同；`verify` 97 项 0F/0E/7S；JAR `E9484489…FB4B` / 证据 `reports/tech-upgrade/S01-B/20261217-093000/` / 失败修复：publish_check、边界预期、`box()` 括号、种子计数 / 下一步：S01-C。
+- 2026-12-17T10:20Z～11:10Z / S01-C / NOT_STARTED→PASSED / HEAD `9affad2` / 新增门控性能对照（5000 案/1000 版本，20 预热+200 样本×3 轮：案件 Mapper p95 39.34/35.80/32.16 vs 旧 39.99/34.42/34.01；合同 12.66/12.09/12.33 vs 199.73 冷离群/11.91/11.73）与 MB-22 只读/无缓存/无双读/无 MQ Redis 检查；`verify` 99 项 0F/0E/8S（性能门控跳过）；4 组浏览器全通过；交接 `handoff/S01.md` / 证据 `reports/tech-upgrade/S01-C/20261217-102000/` / S01 阶段 PASSED，停止开发，等待 S02 授权。
