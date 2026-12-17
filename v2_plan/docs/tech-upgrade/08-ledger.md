@@ -5,8 +5,9 @@
 | 批次 | 状态 | Base/实现 commit | 证据索引 | 阻塞/下一步 |
 |---|---|---|---|---|
 | S00 | PASSED | base `8f87530`；文档 commit 见执行记录 | `reports/tech-upgrade/S00/20261217-053500/`（summary.md、test-results/baseline-verify.log、api/api-baseline.json、db/sql-baseline.log） | 完成；下一步 S01-A0 |
-| S01-A0 | PASSED | base `8f87530`；实现 commit 见执行记录 | `reports/tech-upgrade/S01-A0/20261217-054500/`（summary.md、dependency-tree.log、verify.log） | 完成；下一步 S01-A1 |
-| S01-A1 | IN_PROGRESS | base `8f87530`+A0 | — | 案件列表/详情 DTO 迁移 |
+| S01-A0 | PASSED | base `8f87530`；实现 commit `76881ac` | `reports/tech-upgrade/S01-A0/20261217-054500/`（summary.md、dependency-tree.log、verify.log） | 完成 |
+| S01-A1 | PASSED | A0 `76881ac`；实现 commit 见执行记录 | `reports/tech-upgrade/S01-A1/20261217-061500/`（summary.md、verify.log、api/） | 完成；下一步 S01-A2 |
+| S01-A2 | IN_PROGRESS | A1 | — | `/api/cases/search` + 案件页筛选分页 |
 | S01-A2 | NOT_STARTED | — | — | A1 后 |
 | S01-B | NOT_STARTED | — | — | A2 后 |
 | S01-C | NOT_STARTED | — | — | B 后 |
@@ -22,7 +23,18 @@
 
 ## 当前工作卡（开工时从 templates/01 填入，仅一个）
 
-### S01-A1 · 案件读模型等价迁移
+### S01-A2 · 案件筛选与稳定分页
+- 批次 / 授权 / UTC：S01-A2 / 用户授权 S00+S01 / 2026-12-17T08:05Z
+- base HEAD / branch / dirty：A1 提交后工作树 / `main` / 干净
+- 上一批：A1 PASSED（95 项 0F/0E/7S；在线 API 10 端点形状与 S00 全等）
+- 业务入口：`GET /api/cases`（保留不变）+ 新增 `GET /api/cases/search`；案件页筛选区
+- 目标：status（含旧 DISPUTE_SENT 别名）、空间内 tracking 精确、id 精确、submitted_by/created_by、时间范围（含边界与非法值）、稳定排序 `updated_at desc, id desc`、limit 1/50/200、offset 翻页无重无漏；筛选值经参数绑定且白名单校验；返回 `{rows,total,offset,limit}`
+- 允许改动：`dispute/` 查询与 DTO、`web/Cases.java` 新增端点、`workspace.js`/`index.html` 案件页筛选与分页、相关测试
+- 禁止：改 `/api/cases` 语义、改金额/状态机/权限、SQL 拼接、引入前端框架
+- 测试 ID：MB-12～MB-16（含非法 status/时间、漏页、越权、只读角色）
+- 退出门禁：定向 + 全量离线 + 案件普通账号浏览器；commit `feat(mybatis): add case filters and stable pagination`
+
+### S01-A1 · 案件读模型等价迁移（已完成）
 - 批次 / 授权 / UTC：S01-A1 / 用户授权 S00+S01 / 2026-12-17T07:05Z
 - base HEAD / branch / dirty：A0 之后工作树 / `main` / 无用户改动
 - 上一批：A0 PASSED（94 项 0F/0E/7S；JAR `1013BF58…A726`）
@@ -59,3 +71,4 @@
 
 - 2026-12-17T05:26Z～06:20Z / S00 / NOT_STARTED→PASSED / HEAD `8f87530` / tested tree=HEAD / `mvnw.cmd -B verify -Daudit.testcontainers=true` → 93 tests 0F 0E 7S；`Start-R4Preview.ps1 -Reuse` 8096 健康（JAR `D88F3BB6…062D`，库 `audit_r4_preview`，V34）；浏览器重跑 4 组（案件 R4-04-05、合同 R4-03-05、安全矩阵 R4-02-02、18 页溢出 R4-06-02）全部通过；API 10 端点与只读 EXPLAIN 快照落盘 / 证据 `reports/tech-upgrade/S00/20261217-053500/` / 失败：无；未复测 7 组历史浏览器与 7 项开关跳过按未验保留 / 下一步：S01-A0。
 - 2026-12-17T06:20Z～07:05Z / S01-A0 / NOT_STARTED→PASSED / HEAD `0effb24`（源码树 8f87530+A0 diff）/ mybatis-spring-boot 4.1.0（Spring Boot 4.1.0、mybatis 3.5.19、mybatis-spring 4.1.0）；新增 `MyBatisPersistenceConfiguration`、测试探针与 `MyBatisPersistenceTest`（MB-00～06 真实 PG16 通过）；`verify` 94 项 0F/0E/7S；8096 重跑案件浏览器 12 步通过；JAR `1013BF58…A726` / 证据 `reports/tech-upgrade/S01-A0/20261217-054500/` / 失败修复：dataset 唯一键、断言集合、异常未断言、`classpath:` 空目录 → `classpath*:` / 下一步：S01-A1。
+- 2026-12-17T07:05Z～08:05Z / S01-A1 / NOT_STARTED→PASSED / HEAD `76881ac` / `CaseQueryMapper`+4 行模型+`CaseRows` 适配器替换列表/详情 JDBC；`CaseReadModelParityTest` 旧 SQL oracle 与 Mapper 同数据逐字段（含键顺序、UUID、Timestamp、BigDecimal、allocations 计数、最新修订）全等；新增 `UuidTypeHandler`（mybatis 3.5.19 无内置 UUID 处理器）；`verify` 95 项 0F/0E/7S；在线 API 10 端点状态与形状与 S00 全等；案件浏览器 12 步通过；JAR `1F14B86C…39C6` / 证据 `reports/tech-upgrade/S01-A1/20261217-061500/` / 下一步：S01-A2。

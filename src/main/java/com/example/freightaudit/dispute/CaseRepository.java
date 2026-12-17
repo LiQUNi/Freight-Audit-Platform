@@ -16,28 +16,15 @@ import org.springframework.stereotype.Repository;
 public class CaseRepository {
     private final JdbcTemplate db;
     private final TenantTransactions transactions;
-    public CaseRepository(JdbcTemplate db,TenantTransactions transactions){this.db=db;this.transactions=transactions;}
+    private final com.example.freightaudit.dispute.mapper.CaseQueryMapper queries;
+    public CaseRepository(JdbcTemplate db,TenantTransactions transactions,
+            com.example.freightaudit.dispute.mapper.CaseQueryMapper queries){
+        this.db=db;this.transactions=transactions;this.queries=queries;
+    }
 
+    /** Read model from MyBatis; the write paths below stay on Spring JDBC. */
     public List<Map<String,Object>> cases(TenantContext tenant){
-        return transactions.read(tenant,()->{
-            var rows=db.queryForList("""
-                select c.id,c.status,c.case_source,c.version,c.updated_at,c.title,c.created_by,c.submitted_by,
-                 c.tracking_snapshot,c.tracking_id,c.run_id,
-                 coalesce(c.claim_amount,s.recoverable,0) as claim,
-                 coalesce(c.currency,s.currency) as currency,
-                 d.accepted,d.rejected,d.reference as decision_reference,
-                 coalesce(p.paid,0) as paid,
-                 (select count(*) from case_allocation a where a.space=c.space and a.case_id=c.id and a.state<>'RELEASED') as allocations
-                from dispute_case c
-                left join shipment_result s on s.space=c.space and s.run_id=c.run_id and s.tracking_id=c.tracking_id
-                left join carrier_decision d on d.space=c.space and d.case_id=c.id
-                left join lateral (select sum(e.amount) as paid from refund_entry e
-                   where e.space=c.space and e.case_id=c.id) p on true
-                where c.space=? order by c.updated_at desc
-                """,tenant.tenant());
-            for(var row:rows)decorate(row);
-            return rows;
-        });
+        return transactions.read(tenant,()->queries.cases(tenant.tenant()).stream().map(CaseRows::listItem).toList());
     }
 
     public List<Map<String,Object>> eligible(TenantContext tenant,UUID input){
@@ -99,30 +86,12 @@ public class CaseRepository {
         });
     }
 
+    /** Fixed three queries (record, allocations, entries); unknown id keeps the old 404 body. */
     public Map<String,Object> detail(TenantContext tenant,UUID id){
         return transactions.read(tenant,()->{
-            var row=db.queryForMap(caseSql()+" where c.space=? and c.id=?",tenant.tenant(),id);
-            decorate(row);
-            row.put("allocations",db.queryForList("""
-                select a.id,a.amount,a.state,d.id as difference_id,d.obligation_key,d.confirmed_amount,d.reason,
-                 cl.id as charge_line_id,cl.external_line_id,st.statement_number,
-                 cr.fee_code,cr.original_amount,cr.revision,ps.tracking_normalized
-                from case_allocation a
-                join confirmed_difference d on d.space=a.space and d.id=a.difference_id
-                join charge_line cl on cl.space=d.space and cl.id=d.charge_line_id
-                join carrier_statement st on st.space=cl.space and st.id=cl.statement_id
-                left join lateral (select r.fee_code,r.original_amount,r.revision,r.shipment_id
-                   from charge_revision r where r.space=d.space and r.charge_line_id=d.charge_line_id
-                   order by r.revision desc limit 1) cr on true
-                left join parcel_shipment ps on ps.space=cl.space and ps.id=cr.shipment_id
-                where a.space=? and a.case_id=? order by a.created_at
-                """,tenant.tenant(),id));
-            row.put("entries",db.queryForList("""
-                select e.id,e.reference,e.amount,e.reversal_of,e.actor,e.note,e.created_at,
-                 exists(select 1 from refund_entry b where b.space=e.space and b.reversal_of=e.id) as reversed
-                from refund_entry e where e.space=? and e.case_id=? order by e.created_at,e.id
-                """,tenant.tenant(),id));
-            return row;
+            var row=queries.detail(tenant.tenant(),id);
+            if(row==null)throw new org.springframework.dao.EmptyResultDataAccessException("记录不存在",1);
+            return CaseRows.detail(row,queries.allocations(tenant.tenant(),id),queries.entries(tenant.tenant(),id));
         });
     }
 
@@ -501,19 +470,6 @@ public class CaseRepository {
                where e.space=c.space and e.case_id=c.id) p on true
             """;
     }
-    private static void decorate(Map<String,Object> row){
-        BigDecimal claim=bd(row.get("claim"));
-        BigDecimal paid=bd(row.get("paid"));
-        row.put("claim",claim);
-        row.put("paid",paid);
-        BigDecimal target=row.get("accepted")==null?claim:bd(row.get("accepted"));
-        row.put("remaining",target.subtract(paid));
-        row.put("pendingReceipt",row.get("accepted")==null&&"REGISTERED".equals(row.get("status")));
-        Object tracking=row.get("tracking_snapshot");
-        row.put("tracking",tracking!=null?tracking:row.get("tracking_id"));
-        if("DISPUTE_SENT".equals(row.get("status")))row.put("statusLabel","REGISTERED");
-    }
-
     private Map<String,Object> lockCase(TenantContext tenant,UUID id){
         return db.queryForMap(caseSql()+" where c.space=? and c.id=? for update of c",tenant.tenant(),id);
     }

@@ -50,6 +50,8 @@ public class MyBatisPersistenceConfiguration {
         configuration.setLocalCacheScope(LocalCacheScope.STATEMENT);
         configuration.setCacheEnabled(false);
         configuration.setDefaultStatementTimeout(30);
+        configuration.getTypeHandlerRegistry().register(java.util.UUID.class, org.apache.ibatis.type.JdbcType.OTHER,
+                new UuidTypeHandler());
         return configuration;
     }
 }

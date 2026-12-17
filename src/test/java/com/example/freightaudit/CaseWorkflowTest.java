@@ -41,7 +41,10 @@ class CaseWorkflowTest {
                     var alerts=new com.example.freightaudit.security.AlertRepository(jdbc,
                         new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
                     var cases=new CaseApplicationService(new CaseRepository(jdbc,
-                        new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access)),access,alerts);
+                        new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access),
+                        new org.mybatis.spring.SqlSessionTemplate(
+                            com.example.freightaudit.security.MyBatisPersistenceConfiguration.sessionFactory(scoped))
+                            .getMapper(com.example.freightaudit.dispute.mapper.CaseQueryMapper.class)),access,alerts);
                     assertEquals(0,jdbc.queryForObject("select count(*) from pg_class where relowner=(select oid from pg_roles where rolname=current_user)",Integer.class));
 
                     /* Personal owner: one allocation, full settlement, reversal reopens. */

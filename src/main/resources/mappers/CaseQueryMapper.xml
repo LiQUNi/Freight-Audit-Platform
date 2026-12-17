@@ -1,0 +1,146 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.dispute.mapper.CaseQueryMapper">
+
+  <!-- Column aliases stay identical to the previous JDBC query; every join carries space. -->
+  <resultMap id="caseListRow" type="com.example.freightaudit.dispute.CaseListRow">
+    <constructor>
+      <idArg name="id" column="id" javaType="java.util.UUID" jdbcType="OTHER"/>
+      <arg name="status" column="status" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="caseSource" column="case_source" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="version" column="version" javaType="java.lang.Long" jdbcType="BIGINT"/>
+      <arg name="updatedAt" column="updated_at" javaType="java.sql.Timestamp" jdbcType="TIMESTAMP"/>
+      <arg name="title" column="title" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="createdBy" column="created_by" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="submittedBy" column="submitted_by" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="trackingSnapshot" column="tracking_snapshot" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="trackingId" column="tracking_id" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="runId" column="run_id" javaType="java.util.UUID" jdbcType="OTHER"/>
+      <arg name="claim" column="claim" javaType="java.math.BigDecimal" jdbcType="NUMERIC"/>
+      <arg name="currency" column="currency" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="accepted" column="accepted" javaType="java.math.BigDecimal" jdbcType="NUMERIC"/>
+      <arg name="rejected" column="rejected" javaType="java.math.BigDecimal" jdbcType="NUMERIC"/>
+      <arg name="decisionReference" column="decision_reference" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="paid" column="paid" javaType="java.math.BigDecimal" jdbcType="NUMERIC"/>
+      <arg name="allocations" column="allocations" javaType="java.lang.Long" jdbcType="BIGINT"/>
+    </constructor>
+  </resultMap>
+
+  <resultMap id="caseDetailRow" type="com.example.freightaudit.dispute.CaseDetailRow">
+    <constructor>
+      <idArg name="id" column="id" javaType="java.util.UUID" jdbcType="OTHER"/>
+      <arg name="status" column="status" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="caseSource" column="case_source" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="version" column="version" javaType="java.lang.Long" jdbcType="BIGINT"/>
+      <arg name="updatedAt" column="updated_at" javaType="java.sql.Timestamp" jdbcType="TIMESTAMP"/>
+      <arg name="title" column="title" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="createdBy" column="created_by" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="submittedBy" column="submitted_by" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="returnedReason" column="returned_reason" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="approvedBy" column="approved_by" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="approvedAt" column="approved_at" javaType="java.sql.Timestamp" jdbcType="TIMESTAMP"/>
+      <arg name="registeredAt" column="registered_at" javaType="java.sql.Timestamp" jdbcType="TIMESTAMP"/>
+      <arg name="registeredReference" column="registered_reference" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="closedAt" column="closed_at" javaType="java.sql.Timestamp" jdbcType="TIMESTAMP"/>
+      <arg name="closeReason" column="close_reason" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="reopenedAt" column="reopened_at" javaType="java.sql.Timestamp" jdbcType="TIMESTAMP"/>
+      <arg name="reopenReason" column="reopen_reason" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="trackingSnapshot" column="tracking_snapshot" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="trackingId" column="tracking_id" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="runId" column="run_id" javaType="java.util.UUID" jdbcType="OTHER"/>
+      <arg name="claim" column="claim" javaType="java.math.BigDecimal" jdbcType="NUMERIC"/>
+      <arg name="currency" column="currency" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="accepted" column="accepted" javaType="java.math.BigDecimal" jdbcType="NUMERIC"/>
+      <arg name="rejected" column="rejected" javaType="java.math.BigDecimal" jdbcType="NUMERIC"/>
+      <arg name="decisionReference" column="decision_reference" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="paid" column="paid" javaType="java.math.BigDecimal" jdbcType="NUMERIC"/>
+    </constructor>
+  </resultMap>
+
+  <resultMap id="caseAllocationRow" type="com.example.freightaudit.dispute.CaseAllocationRow">
+    <constructor>
+      <idArg name="id" column="id" javaType="java.util.UUID" jdbcType="OTHER"/>
+      <arg name="amount" column="amount" javaType="java.math.BigDecimal" jdbcType="NUMERIC"/>
+      <arg name="state" column="state" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="differenceId" column="difference_id" javaType="java.util.UUID" jdbcType="OTHER"/>
+      <arg name="obligationKey" column="obligation_key" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="confirmedAmount" column="confirmed_amount" javaType="java.math.BigDecimal" jdbcType="NUMERIC"/>
+      <arg name="reason" column="reason" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="chargeLineId" column="charge_line_id" javaType="java.util.UUID" jdbcType="OTHER"/>
+      <arg name="externalLineId" column="external_line_id" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="statementNumber" column="statement_number" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="feeCode" column="fee_code" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="originalAmount" column="original_amount" javaType="java.math.BigDecimal" jdbcType="NUMERIC"/>
+      <arg name="revision" column="revision" javaType="java.lang.Integer" jdbcType="INTEGER"/>
+      <arg name="trackingNormalized" column="tracking_normalized" javaType="java.lang.String" jdbcType="VARCHAR"/>
+    </constructor>
+  </resultMap>
+
+  <resultMap id="refundEntryRow" type="com.example.freightaudit.dispute.RefundEntryRow">
+    <constructor>
+      <idArg name="id" column="id" javaType="java.util.UUID" jdbcType="OTHER"/>
+      <arg name="reference" column="reference" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="amount" column="amount" javaType="java.math.BigDecimal" jdbcType="NUMERIC"/>
+      <arg name="reversalOf" column="reversal_of" javaType="java.util.UUID" jdbcType="OTHER"/>
+      <arg name="actor" column="actor" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="note" column="note" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="createdAt" column="created_at" javaType="java.sql.Timestamp" jdbcType="TIMESTAMP"/>
+      <arg name="reversed" column="reversed" javaType="java.lang.Boolean" jdbcType="BOOLEAN"/>
+    </constructor>
+  </resultMap>
+
+  <select id="cases" resultMap="caseListRow">
+    select c.id,c.status,c.case_source,c.version,c.updated_at,c.title,c.created_by,c.submitted_by,
+     c.tracking_snapshot,c.tracking_id,c.run_id,
+     coalesce(c.claim_amount,s.recoverable,0) as claim,
+     coalesce(c.currency,s.currency) as currency,
+     d.accepted,d.rejected,d.reference as decision_reference,
+     coalesce(p.paid,0) as paid,
+     (select count(*) from case_allocation a where a.space=c.space and a.case_id=c.id and a.state!='RELEASED') as allocations
+    from dispute_case c
+    left join shipment_result s on s.space=c.space and s.run_id=c.run_id and s.tracking_id=c.tracking_id
+    left join carrier_decision d on d.space=c.space and d.case_id=c.id
+    left join lateral (select sum(e.amount) as paid from refund_entry e
+       where e.space=c.space and e.case_id=c.id) p on true
+    where c.space=#{space} order by c.updated_at desc
+  </select>
+
+  <select id="detail" resultMap="caseDetailRow">
+    select c.id,c.status,c.case_source,c.version,c.updated_at,c.title,c.created_by,c.submitted_by,
+     c.returned_reason,c.approved_by,c.approved_at,c.registered_at,c.registered_reference,
+     c.closed_at,c.close_reason,c.reopened_at,c.reopen_reason,c.tracking_snapshot,c.tracking_id,c.run_id,
+     coalesce(c.claim_amount,s.recoverable,0) as claim,
+     coalesce(c.currency,s.currency) as currency,
+     d.accepted,d.rejected,d.reference as decision_reference,
+     coalesce(p.paid,0) as paid
+    from dispute_case c
+    left join shipment_result s on s.space=c.space and s.run_id=c.run_id and s.tracking_id=c.tracking_id
+    left join carrier_decision d on d.space=c.space and d.case_id=c.id
+    left join lateral (select sum(e.amount) as paid from refund_entry e
+       where e.space=c.space and e.case_id=c.id) p on true
+    where c.space=#{space} and c.id=#{id}
+  </select>
+
+  <select id="allocations" resultMap="caseAllocationRow">
+    select a.id,a.amount,a.state,d.id as difference_id,d.obligation_key,d.confirmed_amount,d.reason,
+     cl.id as charge_line_id,cl.external_line_id,st.statement_number,
+     cr.fee_code,cr.original_amount,cr.revision,ps.tracking_normalized
+    from case_allocation a
+    join confirmed_difference d on d.space=a.space and d.id=a.difference_id
+    join charge_line cl on cl.space=d.space and cl.id=d.charge_line_id
+    join carrier_statement st on st.space=cl.space and st.id=cl.statement_id
+    left join lateral (select r.fee_code,r.original_amount,r.revision,r.shipment_id
+       from charge_revision r where r.space=d.space and r.charge_line_id=d.charge_line_id
+       order by r.revision desc limit 1) cr on true
+    left join parcel_shipment ps on ps.space=cl.space and ps.id=cr.shipment_id
+    where a.space=#{space} and a.case_id=#{caseId} order by a.created_at
+  </select>
+
+  <select id="entries" resultMap="refundEntryRow">
+    select e.id,e.reference,e.amount,e.reversal_of,e.actor,e.note,e.created_at,
+     exists(select 1 from refund_entry b where b.space=e.space and b.reversal_of=e.id) as reversed
+    from refund_entry e where e.space=#{space} and e.case_id=#{caseId} order by e.created_at,e.id
+  </select>
+</mapper>
+
+
