@@ -23,7 +23,7 @@ function seed(){
  const sql=`insert into tariff_version(id,space,carrier,contract,start_date,end_date,divisor,terms,author,status,published_at,published_by) values(gen_random_uuid(),'user:${username}','CN','C-D04',date '2026-10-01',date '2026-10-31',5000,'${JSON.stringify(terms)}'::jsonb,'${username}','PUBLISHED',now(),'${username}')`;
  execFileSync('docker',['exec',state.container,'psql','-U','freight','-d',state.database,'-v','ON_ERROR_STOP=1','-c',sql],{encoding:'utf8'});
 }
-async function waitText(page,text){await page.waitForFunction(t=>document.body.textContent.includes(t),text,{timeout:20000});}
+async function waitText(page,text){await page.waitForFunction(t=>{const panels=[...document.querySelectorAll('[id$="-detail"]')].map(node=>node.textContent).join(' ');const message=document.querySelector('#message');return (panels+' '+(message&&!message.hidden?message.textContent:'')).includes(t)},text,{timeout:20000});}
 async function act(page,op){
  await page.locator('form[data-op='+op+'] button').click();
 }

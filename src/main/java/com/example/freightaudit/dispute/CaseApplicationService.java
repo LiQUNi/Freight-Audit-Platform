@@ -24,6 +24,8 @@ public class CaseApplicationService {
 
     public List<Map<String,Object>> cases(){return repository.cases(access.current());}
 
+    public Map<String,Object> search(CaseSearchQuery filter){return repository.search(access.current(),filter);}
+
     public List<Map<String,Object>> eligible(UUID input){return eligible(input,0,200);}
 
     public List<Map<String,Object>> eligible(UUID input,int offset,int limit){

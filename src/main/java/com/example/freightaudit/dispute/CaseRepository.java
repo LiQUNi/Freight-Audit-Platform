@@ -86,6 +86,20 @@ public class CaseRepository {
         });
     }
 
+    /** Count and page share one repeatable-read snapshot and one predicate fragment. */
+    public Map<String,Object> search(TenantContext tenant,CaseSearchQuery filter){
+        return transactions.readSnapshot(tenant,()->{
+            long total=queries.countCases(tenant.tenant(),filter);
+            var items=queries.searchCases(tenant.tenant(),filter).stream().map(CaseRows::listItem).toList();
+            var out=new LinkedHashMap<String,Object>();
+            out.put("items",items);
+            out.put("total",total);
+            out.put("offset",filter.offset());
+            out.put("limit",filter.limit());
+            return out;
+        });
+    }
+
     /** Fixed three queries (record, allocations, entries); unknown id keeps the old 404 body. */
     public Map<String,Object> detail(TenantContext tenant,UUID id){
         return transactions.read(tenant,()->{

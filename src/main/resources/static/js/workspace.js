@@ -474,19 +474,49 @@ async function tracesPage(w){
  if(form)form.onsubmit=e=>{e.preventDefault();const value=new FormData(form).get('business');location.href='/traces'+(value?'?business='+encodeURIComponent(value):'')};
 }
 function where(state){return state==='OPEN'?'待处理':state==='ACKNOWLEDGED'?'已确认':'已恢复'}
+const caseFilterKeys=['status','source','tracking','q','from','to'];
+const caseStatusChoices=[['PENDING_REVIEW','待复核'],['DISPUTE_SENT','已登记提交'],['DRAFT','草稿'],['RETURNED','已退回'],['APPROVED','已批准'],['REGISTERED','已登记'],['IN_PROGRESS','处理中'],['CLOSED','已结案'],['CANCELLED','已取消']];
+function caseHref(offset){
+ const query=new URLSearchParams();
+ caseFilterKeys.forEach(k=>{const value=(params.get(k)||'').trim();if(value)query.set(k,value)});
+ if(offset)query.set('offset',String(offset));
+ const text=query.toString();
+ return '/cases'+(text?'?'+text:'');
+}
 async function casesPage(w){
- const list=await api('/api/cases');
+ const offset=Math.max(0,parseInt(params.get('offset')||'0',10)||0);
+ const query=new URLSearchParams();
+ caseFilterKeys.forEach(k=>{const value=(params.get(k)||'').trim();if(value)query.set(k==='from'?'updatedFrom':k==='to'?'updatedTo':k,value)});
+ query.set('offset',String(offset));query.set('limit','25');
+ const data=await api('/api/cases/search?'+query.toString()),list=data.items||[],total=data.total||0;
  const id=params.get('case');
  const rows=list.map(c=>[
   esc(c.title||'—')+'<br><small>'+esc(String(c.tracking||''))+'</small>',
   esc(c.case_source==='RELATION'?'新关系':'旧案件'),esc(String(c.currency||'')),
   money(c.claim)+' 元',c.accepted==null?'待回执':money(c.accepted)+' / '+money(c.rejected),
-  money(c.paid)+' 元',money(c.remaining)+' 元',caseStatus(c),link('/cases?case='+c.id,'查看处理')]);
+  money(c.paid)+' 元',money(c.remaining)+' 元',caseStatus(c),link('/cases?case='+enc(c.id),'查看处理')]);
  const intro=box('案件与核销','<p>案件只能从'+link('/relations','新关系复算')+'中已确认的可申诉差额建立。登记表示系统内提交，不等于承运商已送达；认可/驳回、每笔到账和冲正分别记录，净到账达到认可金额且无未决事项后才可结案。</p>'+
   '<p>企业空间须由经办建案送审、另一人复核，财务登记到账；个人空间可由所有者独立完成。</p>');
- root.innerHTML=intro+box('案件列表',table('案件|来源|币种|申诉|认可 / 驳回|净到账|待核销|状态|操作',rows,'1150px'))+'<div id="case-detail"></div>';
+ const filterForm='<form class="filters" id="case-filters">'+
+  '<label>状态'+select('status',[['','全部'],...caseStatusChoices],params.get('status')||'')+'</label>'+
+  '<label>来源'+select('source',[['','全部'],['LEGACY','旧案件'],['RELATION','新关系']],params.get('source')||'')+'</label>'+
+  '<label>运单号<input name="tracking" maxlength="120" value="'+esc(params.get('tracking')||'')+'"></label>'+
+  '<label>案件名称<input name="q" maxlength="120" value="'+esc(params.get('q')||'')+'"></label>'+
+  '<label>更新时间从<input type="date" name="from" value="'+esc(params.get('from')||'')+'"></label>'+
+  '<label>更新时间到<input type="date" name="to" value="'+esc(params.get('to')||'')+'"></label>'+
+  '<button>筛选</button>'+link('/cases','重置')+'</form>';
+ const pager='<div class="actions"><span>共 '+esc(total)+' 件'+(list.length?'，本页 '+(offset+1)+'–'+(offset+list.length)+' 件':'')+'</span>'+
+  (offset>0?link(caseHref(Math.max(0,offset-25)),'上一页','btn'):'')+
+  (offset+list.length<total?link(caseHref(offset+25),'下一页','btn'):'')+'</div>';
+ root.innerHTML=intro+box('案件列表',filterForm+(list.length?table('案件|来源|币种|申诉|认可 / 驳回|净到账|待核销|状态|操作',rows,'1150px'):'<p class="notice">没有符合条件的案件。</p>')+pager)+'<div id="case-detail"></div>';
+ const form=$('#case-filters');
+ form.onsubmit=e=>{
+  e.preventDefault();const query=new URLSearchParams();
+  new FormData(form).forEach((value,key)=>{const text=String(value).trim();if(text)query.set(key,text)});
+  const text=query.toString();location.href='/cases'+(text?'?'+text:'');
+ };
  if(id)await caseDetail(id);
- else if(list.length)root.querySelector('#case-detail').innerHTML=link('/cases?case='+list[0].id,'打开最近案件','btn');
+ else if(list.length)root.querySelector('#case-detail').innerHTML=link('/cases?case='+enc(list[0].id)+caseFilterKeys.map(k=>{const v=(params.get(k)||'').trim();return v?'&'+k+'='+enc(v):''}).join(''),'打开本页最近案件','btn');
 }
 async function caseDetail(id){
  const d=await api('/api/cases/'+enc(id)),a=d.actions||{};

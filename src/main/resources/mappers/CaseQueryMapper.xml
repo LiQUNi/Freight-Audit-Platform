@@ -90,20 +90,56 @@
   </resultMap>
 
   <select id="cases" resultMap="caseListRow">
-    select c.id,c.status,c.case_source,c.version,c.updated_at,c.title,c.created_by,c.submitted_by,
+    select <include refid="caseListColumns"/>
+    <include refid="caseListJoins"/>
+    where c.space=#{space} order by c.updated_at desc
+  </select>
+
+  <!-- One predicate fragment shared by list and count so both use the same filter semantics. -->
+  <sql id="caseFilter">
+    <if test="filter.status != null">and c.status=#{filter.status}</if>
+    <if test="filter.source != null">and c.case_source=#{filter.source}</if>
+    <if test="filter.tracking != null">
+      and coalesce(c.tracking_snapshot,c.tracking_id) ilike ('%'||#{filter.tracking}||'%') escape '\'
+    </if>
+    <if test="filter.title != null">and c.title ilike ('%'||#{filter.title}||'%') escape '\'</if>
+    <if test="filter.updatedFrom != null">
+      and c.updated_at &gt;= (#{filter.updatedFrom}::date::timestamp at time zone 'UTC')
+    </if>
+    <if test="filter.updatedTo != null">
+      and c.updated_at &lt; ((#{filter.updatedTo}::date + 1)::timestamp at time zone 'UTC')
+    </if>
+  </sql>
+
+  <select id="searchCases" resultMap="caseListRow">
+    select <include refid="caseListColumns"/>
+    <include refid="caseListJoins"/>
+    where c.space=#{space} <include refid="caseFilter"/>
+    order by c.updated_at desc,c.id desc
+    limit #{filter.limit} offset #{filter.offset}
+  </select>
+
+  <select id="countCases" resultType="long">
+    select count(*) from dispute_case c where c.space=#{space} <include refid="caseFilter"/>
+  </select>
+
+  <sql id="caseListColumns">
+    c.id,c.status,c.case_source,c.version,c.updated_at,c.title,c.created_by,c.submitted_by,
      c.tracking_snapshot,c.tracking_id,c.run_id,
      coalesce(c.claim_amount,s.recoverable,0) as claim,
      coalesce(c.currency,s.currency) as currency,
      d.accepted,d.rejected,d.reference as decision_reference,
      coalesce(p.paid,0) as paid,
      (select count(*) from case_allocation a where a.space=c.space and a.case_id=c.id and a.state!='RELEASED') as allocations
+  </sql>
+
+  <sql id="caseListJoins">
     from dispute_case c
     left join shipment_result s on s.space=c.space and s.run_id=c.run_id and s.tracking_id=c.tracking_id
     left join carrier_decision d on d.space=c.space and d.case_id=c.id
     left join lateral (select sum(e.amount) as paid from refund_entry e
        where e.space=c.space and e.case_id=c.id) p on true
-    where c.space=#{space} order by c.updated_at desc
-  </select>
+  </sql>
 
   <select id="detail" resultMap="caseDetailRow">
     select c.id,c.status,c.case_source,c.version,c.updated_at,c.title,c.created_by,c.submitted_by,

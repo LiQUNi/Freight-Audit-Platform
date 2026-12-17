@@ -112,7 +112,7 @@ class CaseReadModelParityTest {
                             .filter(ms -> ms.getId().startsWith("com.example.freightaudit.dispute.mapper."))
                             .collect(java.util.stream.Collectors.toMap(ms -> ms.getId(), ms -> ms, (first, second) -> first))
                             .values();
-                    assertEquals(4, disputeStatements.size());
+                    assertEquals(6, disputeStatements.size());
                     assertTrue(disputeStatements.stream().allMatch(ms -> ms.getSqlCommandType() == SqlCommandType.SELECT));
                     assertTrue(configuration.getCacheNames().isEmpty());
                 } finally {

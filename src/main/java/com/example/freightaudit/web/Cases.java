@@ -14,6 +14,16 @@ public class Cases {
     @GetMapping("/api/cases")
     List<Map<String,Object>> cases(){return service.cases();}
 
+    /** Independent compatible path: the legacy array above keeps its shape and size. */
+    @GetMapping("/api/cases/search")
+    Map<String,Object> search(@RequestParam(required=false) String status,@RequestParam(required=false) String source,
+            @RequestParam(required=false) String tracking,@RequestParam(required=false) String q,
+            @RequestParam(required=false) String updatedFrom,@RequestParam(required=false) String updatedTo,
+            @RequestParam(required=false) String offset,@RequestParam(required=false) String limit){
+        return service.search(com.example.freightaudit.dispute.CaseSearchQuery.parse(status,source,tracking,q,
+                updatedFrom,updatedTo,offset,limit));
+    }
+
     @GetMapping("/api/cases/eligible")
     List<Map<String,Object>> eligible(@RequestParam UUID input,@RequestParam(defaultValue="0") int offset,
             @RequestParam(defaultValue="200") int limit){return service.eligible(input,offset,limit);}
