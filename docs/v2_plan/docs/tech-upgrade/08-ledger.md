@@ -1,6 +1,6 @@
 # 技术升级执行台账（唯一状态源）
 
-当前：用户本次明确授权 S02-D（完整 S02 最后批次），要求完成部署、多实例与验证后本地提交并停止，不进入 S03/Redis。S02-A PASSED（提交 `07b99cd2303d4cded6f8aa05332cd851f8f61477`）；S02-B PASSED（提交 `551a8dca335d5c6d0f2b82a5f94f86f7a32345b9`）；S02-C PASSED（提交 `037282882fb865ea1ac27783900a9f4ff4675273`）；S02-D 已实现并完成全部门禁，状态 READY_TO_COMMIT，待本地实现提交 `test(mq): verify redelivery leases and workload isolation` 后由纯文档补录真实 SHA 与 PASSED（S02 阶段交接见 `handoff/S02.md`、报告 `handoff/S02-D-report.md`）。最终 JAR `7DA00512FB3232D16C8243888C38D02644A3FAE264AFBCE542EC47549200FFC3`；全量 verify 152/0F/0E/8S；16 场景集群 16/16；Compose 4 检查通过；14 组浏览器 14/14；1200 票提交 P95 降幅 DB 64.93%/Rabbit 69.04%、执行 P95 -13.53%/-0.12%；十万票执行 137.8/169.1/171.5s，历史 113.8s/≤60s 未达保留。base HEAD `8a850d39e608395aa1ac79bd7e5d476d8cb2bfa4`，`main`；用户已有 AGENTS.md 修改和计划目录从 v2_plan/ 移至 docs/v2_plan/ 的未提交改动全部保留，不代为提交。S03/S04 未授权。下表重复的 S01-A2/B/C NOT_STARTED 为原模板遗留，实际完成依据对应 PASSED 行、Git 提交和报告，不重做。原 R4 状态仍以原 docs/13 第12节为准。
+当前：用户本次明确授权 S02-D（完整 S02 最后批次），要求完成部署、多实例与验证后本地提交并停止，不进入 S03/Redis。S02-A PASSED（提交 `07b99cd2303d4cded6f8aa05332cd851f8f61477`）；S02-B PASSED（提交 `551a8dca335d5c6d0f2b82a5f94f86f7a32345b9`）；S02-C PASSED（提交 `037282882fb865ea1ac27783900a9f4ff4675273`）；S02-D PASSED，实际实现提交 `8f21e1a5093bb4ef783159ed0de5970ab0a3cea3`（`test(mq): verify redelivery leases and workload isolation`，45 文件显式暂存、staged diff --check 通过、用户改动未暂存）；S02 阶段 A～D 已全部 PASSED，按用户要求停止，不进入 S03/S04（阶段交接见 `handoff/S02.md`、报告 `handoff/S02-D-report.md`）。最终 JAR `7DA00512FB3232D16C8243888C38D02644A3FAE264AFBCE542EC47549200FFC3`；全量 verify 152/0F/0E/8S；16 场景集群 16/16；Compose 4 检查通过；14 组浏览器 14/14；1200 票提交 P95 降幅 DB 64.93%/Rabbit 69.04%、执行 P95 -13.53%/-0.12%；十万票执行 137.8/169.1/171.5s，历史 113.8s/≤60s 未达保留。base HEAD `8a850d39e608395aa1ac79bd7e5d476d8cb2bfa4`，`main`；用户已有 AGENTS.md 修改和计划目录从 v2_plan/ 移至 docs/v2_plan/ 的未提交改动全部保留，不代为提交。S03/S04 未授权。下表重复的 S01-A2/B/C NOT_STARTED 为原模板遗留，实际完成依据对应 PASSED 行、Git 提交和报告，不重做。原 R4 状态仍以原 docs/13 第12节为准。
 
 | 批次 | 状态 | Base/实现 commit | 证据索引 | 阻塞/下一步 |
 |---|---|---|---|---|
@@ -16,7 +16,7 @@
 | S02-A | PASSED | base `643d645`；实现 `07b99cd2303d4cded6f8aa05332cd851f8f61477` | `reports/tech-upgrade/S02-A/20261217-100610/`；`handoff/S02-A.md` | 121项0F/0E/8S；MQ-01～08通过；9组浏览器通过；本地提交完成 |
 | S02-B | PASSED | base `07b99cd`；实现 `551a8dca335d5c6d0f2b82a5f94f86f7a32345b9` | `reports/tech-upgrade/S02-B/20261217-140926/`；`handoff/S02-B-report.md` | MQ-09～17通过；137项0F/0E/8S；10组浏览器；3轮DB基线；本地提交完成 |
 | S02-C | PASSED | base `551a8dca335d5c6d0f2b82a5f94f86f7a32345b9`；实现 `037282882fb865ea1ac27783900a9f4ff4675273` | `reports/tech-upgrade/S02-C/20261218-025940/`；`handoff/S02-C-report.md`；`handoff/S02-A-C-handoff.md` | 本地实现提交完成；完整148+补充11分别记分母，14组浏览器；本Agent止C，D未开工 |
-| S02-D | READY_TO_COMMIT | base `8a850d3`；待本地实现提交（SHA 提交后补录） | `reports/tech-upgrade/S02-D/20261218174500/`；`handoff/S02-D-report.md`；`handoff/S02.md` | 16/16 集群、Compose、14 组浏览器、152 项全量、三轮+十万票实测完成；提交 `test(mq): verify redelivery leases and workload isolation` 后更新 PASSED；不进入 S03 |
+| S02-D | PASSED | base `8a850d3`；实现 `8f21e1a5093bb4ef783159ed0de5970ab0a3cea3` | `reports/tech-upgrade/S02-D/20261218174500/`；`handoff/S02-D-report.md`；`handoff/S02.md` | 16/16 集群、Compose、14 组浏览器、152 项全量、三轮+十万票实测完成；本地提交完成；S02 阶段 PASSED，停止不进入 S03 |
 | S03-A | NOT_STARTED | — | — | S02 收口、另行授权 |
 | S03-B | NOT_STARTED | — | — | 缓存 GO |
 | S03-C | NOT_STARTED | — | — | 共享额度 GO |
@@ -25,7 +25,7 @@
 
 ## 当前工作卡（开工时从 templates/01 填入，仅一个）
 
-### S02-D · 部署、多实例与验证（READY_TO_COMMIT）
+### S02-D · 部署、多实例与验证（PASSED）
 - 批次 / 授权：S02-D / 用户本次明确授权 S02-D（完整 S02 最后批次）；A/B/C 已 PASSED（C 实现提交 `037282882fb865ea1ac27783900a9f4ff4675273`），不重做、不进入 S03/Redis。
 - base HEAD / branch / dirty：`8a850d39e608395aa1ac79bd7e5d476d8cb2bfa4` / `main` / 用户已有 `AGENTS.md` 修改与 `docs/v2_plan` 计划迁移未提交，全部保护，不 stash/reset/暂存。
 - 上一批交接与证据：`handoff/S02-A-C-handoff.md`、`handoff/S02-C-report.md`、`reports/tech-upgrade/S02-C/20261218-025940/`；C 最终完整 148 项 0F/0E/8S、同源 Rabbit 11 项、14 组浏览器；JAR `59D51C39…B2E591`，V45 冻结。
@@ -188,3 +188,5 @@
 - 最终文档EOF格式检查修正（不改变测试结果）：summary SHAD334422248165BC7A57376E2BABED0F2F8B40CC434EA1997364B220BA533D4D4；artifacts.sha256 SHA5B90215A019E9DAF3FC19071E3B8C28F3C1B8E27B7FFEC49B0E37368DD8723EB。环境停止事实、C实际SHA及D未开始不变。
 
 - 2026-12-18T19:20+08:00 / S02-D IN_PROGRESS→READY_TO_COMMIT / base `8a850d39e608395aa1ac79bd7e5d476d8cb2bfa4` / 最终 JAR `7DA00512FB3232D16C8243888C38D02644A3FAE264AFBCE542EC47549200FFC3`；最终 verify exit 0（152 tests/0F/0E/8S）；16 场景真实多进程集群 16/16 exit 0；Compose 隔离部署 4 项检查通过；14 组普通账号浏览器 14/14 exit 0；性能三轮 1200 票 submit P95 降幅 DB 64.93%/Rabbit 69.04%、execution P95 -13.53%/-0.12%，十万票执行 137.8/169.1/171.5s（历史 113.8s/≤60s 未达保留）。新增前向 V46/V47/V48（V1–V45 冻结）；真实缺陷修复：V47→V48 租户级 dispatch horizon 对齐、worker fencing 失去执行权跳过 finish 交恢复链、health 超时与角色隔离。首次 verify 1F/25E、集群 lease-expiry/broker-restart 首跑失败及修复日志均保留。证据 `reports/tech-upgrade/S02-D/20261218174500/`（summary.md/commands.txt/artifacts.sha256）；报告 `handoff/S02-D-report.md`、阶段交接 `handoff/S02.md`。未暂存用户 AGENTS.md 与 docs/v2_plan 其它迁移；下一动作显式暂存本批文件、staged diff/秘密检查并本地实现提交 `test(mq): verify redelivery leases and workload isolation`，随后纯文档补录真实 SHA/PASSED，停止不进入 S03。
+
+- 2026-12-18T19:36+08:00 / S02-D READY_TO_COMMIT→PASSED / 实际实现 commit `8f21e1a5093bb4ef783159ed0de5970ab0a3cea3`（45 文件，`git diff --cached --check` 通过，无敏感信息，用户 `AGENTS.md`、`v2_plan/` 迁移与 docs/v2_plan 其它未跟踪文件未暂存，未 amend/push/merge）。S02-A～D 全部 PASSED；本纯文档提交仅补录真实 SHA、报告/交接状态与台账索引，不改主源码/JAR/测试，按 07 不重复同源回归。按用户要求停止，不自动进入 S03/Redis；S03 启动条件见 `handoff/S02.md` 第 6 节。

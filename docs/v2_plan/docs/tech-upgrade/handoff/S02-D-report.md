@@ -1,6 +1,6 @@
-# S02-D 验收报告（READY_TO_COMMIT）
+# S02-D 验收报告（PASSED）
 
-- 批次 / 状态：S02-D（部署、多实例与验证，S02 最后批次）/ READY_TO_COMMIT（提交后由纯文档补录实际 SHA 与 PASSED）
+- 批次 / 状态：S02-D（部署、多实例与验证，S02 最后批次）/ PASSED；实际实现 commit `8f21e1a5093bb4ef783159ed0de5970ab0a3cea3`（`test(mq): verify redelivery leases and workload isolation`），随后纯文档提交补录 SHA 与状态。
 - 授权边界：用户本次明确授权 S02-D；完成并提交后停止，不进入 S03/Redis。
 - base / branch：`8a850d39e608395aa1ac79bd7e5d476d8cb2bfa4` / `main`；用户已有 `AGENTS.md` 修改及 `v2_plan/` → `docs/v2_plan/` 迁移保持未暂存，不 stash/reset/提交。
 - 最终 JAR：`target/freight-audit-platform-1.0.0.jar`，SHA256 `7DA00512FB3232D16C8243888C38D02644A3FAE264AFBCE542EC47549200FFC3`（已同步为 `target/java-freight-audit-1.0.0.jar` 供既有启动/镜像脚本使用）；对比基线为 S02-A 同步 JAR `12D5A81B80E6A91FB268CBB52102DDDA79F2A6AEE88B96579A8828D22AF08111`（commit `07b99cd`）。
@@ -105,4 +105,4 @@ S02-C 结束时只有单个完整 web 进程承载 HTTP、文档任务、seed、
 
 - 差异检查：仅本批源码/测试/脚本/Compose/README/.run/台账/报告/交接；用户 `AGENTS.md` 与 `docs/v2_plan` 其他迁移文件未暂存；无真实密码/密钥/模型输入/原件进入 Git 或证据；日志脱敏。
 - 提交门禁：最终全量 verify、16 场景集群、Compose、14 组浏览器、三轮/十万票性能证据齐全；显式暂存文件后 `git diff --cached --check`/`--stat` 通过。
-- 实际实现 commit：提交后由纯文档补录真实 SHA 并更新台账为 PASSED；本报告不自引用提交 SHA。下一阶段 S03 需用户另行授权，不得自动进入。
+- 实际实现 commit：`8f21e1a5093bb4ef783159ed0de5970ab0a3cea3`（45 文件显式暂存，staged diff --check 通过，无敏感凭据，用户改动未暂存）；纯文档提交补录真实 SHA 并更新台账为 PASSED。S02 阶段 A～D 全部 PASSED；下一阶段 S03 需用户另行授权，不得自动进入。
