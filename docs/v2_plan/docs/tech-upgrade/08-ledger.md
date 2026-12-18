@@ -1,6 +1,6 @@
 # 技术升级执行台账（唯一状态源）
 
-当前：用户本次明确授权完整 **S03**（S03-A → B/C 按决策 → D），严格按 `05-redis.md`；S03-A 已产出采样报告与 ADR：缓存 NO-GO/NOT_NEEDED（S03-B 不开发），共享模型配额 GO（S03-C 待 A 提交后开工），S03-A 状态 READY_TO_COMMIT（实现/文档提交见执行记录），完成后停止不进入 S04。历史：S02-A～D 全部 PASSED（D 实现提交 `8f21e1a5093bb4ef783159ed0de5970ab0a3cea3`，S02 阶段交接 `handoff/S02.md`）；S01 全部 PASSED；最终 S02 JAR `7DA00512FB3232D16C8243888C38D02644A3FAE264AFBCE542EC47549200FFC3`（本轮 S03-A 采样即该 JAR）；历史 152 tests/0F/0E/8S、16/16 集群、Compose、14/14 浏览器、1200/十万票数据均保留。base HEAD `beb968ed3d9b750956138e0bd066278508de9d46`，`main`；用户已有 `AGENTS.md` 修改与 `v2_plan/`→`docs/v2_plan/` 计划迁移未提交，全部保留、不代为提交。下表重复的 S01-A2/B/C NOT_STARTED 为原模板遗留，实际完成依据 PASSED 行与提交。原 R4 状态仍以原 docs/13 第12节为准。
+当前：用户本次明确授权完整 **S03**（S03-A → B/C 按决策 → D），严格按 `05-redis.md`；S03-A PASSED（提交 `ad883fd0bd961418ced8c7fde7b6756c42023575`，`docs(redis): record cache and shared quota feasibility`）：缓存 NO-GO/NOT_NEEDED（S03-B 不开发），共享模型配额 GO；**S03-C IN_PROGRESS**（工作卡 `handoff/S03-C-work-card.md`，仅替换现有 DemoQuota 已保护路径计数，保持原政策），完成后按 D 收口并停止不进入 S04。历史：S02-A～D 全部 PASSED（D 实现提交 `8f21e1a5093bb4ef783159ed0de5970ab0a3cea3`，S02 阶段交接 `handoff/S02.md`）；S01 全部 PASSED；最终 S02 JAR `7DA00512FB3232D16C8243888C38D02644A3FAE264AFBCE542EC47549200FFC3`（本轮 S03-A 采样即该 JAR）；历史 152 tests/0F/0E/8S、16/16 集群、Compose、14/14 浏览器、1200/十万票数据均保留。base HEAD `beb968ed3d9b750956138e0bd066278508de9d46`，`main`；用户已有 `AGENTS.md` 修改与 `v2_plan/`→`docs/v2_plan/` 计划迁移未提交，全部保留、不代为提交。下表重复的 S01-A2/B/C NOT_STARTED 为原模板遗留，实际完成依据 PASSED 行与提交。原 R4 状态仍以原 docs/13 第12节为准。
 
 | 批次 | 状态 | Base/实现 commit | 证据索引 | 阻塞/下一步 |
 |---|---|---|---|---|
@@ -17,15 +17,30 @@
 | S02-B | PASSED | base `07b99cd`；实现 `551a8dca335d5c6d0f2b82a5f94f86f7a32345b9` | `reports/tech-upgrade/S02-B/20261217-140926/`；`handoff/S02-B-report.md` | MQ-09～17通过；137项0F/0E/8S；10组浏览器；3轮DB基线；本地提交完成 |
 | S02-C | PASSED | base `551a8dca335d5c6d0f2b82a5f94f86f7a32345b9`；实现 `037282882fb865ea1ac27783900a9f4ff4675273` | `reports/tech-upgrade/S02-C/20261218-025940/`；`handoff/S02-C-report.md`；`handoff/S02-A-C-handoff.md` | 本地实现提交完成；完整148+补充11分别记分母，14组浏览器；本Agent止C，D未开工 |
 | S02-D | PASSED | base `8a850d3`；实现 `8f21e1a5093bb4ef783159ed0de5970ab0a3cea3` | `reports/tech-upgrade/S02-D/20261218174500/`；`handoff/S02-D-report.md`；`handoff/S02.md` | 16/16 集群、Compose、14 组浏览器、152 项全量、三轮+十万票实测完成；本地提交完成；S02 阶段 PASSED，停止不进入 S03 |
-| S03-A | READY_TO_COMMIT | base `beb968e`；交付 commit `docs(redis): record cache and shared quota feasibility`（SHA 提交后补录） | `reports/tech-upgrade/S03-A/20261218112602/`（summary.md、commands.txt、performance/s03a-sampling.json）；`handoff/S03-A-decision.md`、`handoff/S03-A-report.md` | 缓存 NO-GO/NOT_NEEDED；共享配额 GO；下一工作卡 `handoff/S03-C-work-card.md` |
+| S03-A | PASSED | base `beb968e`；交付 commit `ad883fd0bd961418ced8c7fde7b6756c42023575` | `reports/tech-upgrade/S03-A/20261218112602/`（summary.md、commands.txt、performance/s03a-sampling.json、artifacts.sha256）；`handoff/S03-A-decision.md`、`handoff/S03-A-report.md` | 缓存 NO-GO/NOT_NEEDED；共享配额 GO；下一工作卡 `handoff/S03-C-work-card.md`；本地提交完成 |
 | S03-B | NOT_NEEDED | —（ADR-S03-01） | `handoff/S03-A-decision.md`；采样报告 | 实测 `storedTotals` 仅 1/29 语句、1.05% SQL 时间，远未达 ≥20% P95/≥50% 查询量门槛；不引入缓存/依赖，无试验代码 |
-| S03-C | NOT_STARTED | — | 工作卡 `handoff/S03-C-work-card.md` | ADR GO（仅替换现有 DemoQuota 已保护路径计数，保持原政策）；S03-A 提交后开工 |
+| S03-C | IN_PROGRESS | base `ad883fd` | 工作卡 `handoff/S03-C-work-card.md` | ADR GO（仅替换现有 DemoQuota 已保护路径计数，保持原政策）；真实 Redis + 两 JVM 验收 |
 | S03-D | NOT_STARTED | — | — | B/C 收口（B 已 NOT_NEEDED） |
 | S04 | NOT_STARTED | — | — | S03 收口、另行授权 |
 
 ## 当前工作卡（开工时从 templates/01 填入，仅一个）
 
-### S03-A · 需求与收益门禁（READY_TO_COMMIT）
+### S03-C · 多实例共享模型配额（IN_PROGRESS）
+- 批次 / 授权 / UTC：S03-C / 用户本次明确授权完整 S03，按 `05-redis.md` 与 S03-A ADR（共享配额 GO）/ 2026-12-18T11:30Z 开工。
+- base HEAD / branch / dirty：`ad883fd0bd961418ced8c7fde7b6756c42023575` / `main` / 用户已有 `AGENTS.md` 与 `docs/v2_plan` 其它迁移未提交，全部保护，不 stash/reset/暂存。
+- 上一批交接与证据：S03-A PASSED（`handoff/S03-A-decision.md`、`handoff/S03-A-report.md`、`reports/tech-upgrade/S03-A/20261218112602/`）；S03-B NOT_NEEDED（ADR）。
+- 业务入口：`DemoQuota.acquire(session,ip)` 调用点 `AuditApplicationService.compatibleDispute/extract/extractForm/generate`（lines 158/184/201/234）与 `ContractExtractionApplicationService.candidate`（line 60，经 `extract`/`extractFile`）；`ModelGateway.generate` 仍只在这些受保护路径之后调用。
+- 当前真实行为及源码定位：`security/DemoQuota.java` 单 JVM `synchronized` 内存计数（UTC 150/session 5/IP 20/冷却 5s）；多实例实测两 JVM 各 20 允许（40 次 fake model 调用），IP 上限 20 被突破 2 倍；Redis 尚未引入。
+- 目标行为与兼容合同：保留原 `acquire(session,ip)` 语义与错误文案；新增 `audit.quota.mode=local|shared` 默认 `local`（原 DemoQuota，旧测试继续通过）；`shared` 使用真实 Redis Lua 一次原子完成全部检查+计数+冷却，Redis TIME 计算 UTC 日/毫秒，统一 hash tag，返回 ALLOWED/GLOBAL_LIMIT/SESSION_LIMIT/IP_LIMIT/COOLDOWN/UNAVAILABLE/RETRY_DAY；拒绝不扣计数，已批准上游失败仍计数不退还；共享模式 Redis down/超时/写拒绝/数据丢失 fail-closed，不静默回退每实例 local，结果未知不盲重试不重复扣、不发模型请求；key 用受控摘要不记录原 IP/session/token，日志只原因码，指标低基数无 IP/session/tenant 标签；Redis 隔离实例 noeviction/AOF/内存上限/密码/独立 volume；最小 PG 控制标记（下一未用 V49）检测当日数据丢失并阻断至 UTC 换日或可信恢复；不新增企业额度/收费政策，不改模型超时/脱敏/人工录入/未受保护路径。
+- 允许改动：`pom.xml`（Boot 4.1.3 兼容 Spring Data Redis/Lettuce 最小依赖）；`application.properties`（quota 配置默认 local，无凭据）；`security/DemoQuota.java` 或新增 `security/ModelQuota*`/Lua 资源/调用点最小适配；`RuntimeDatabaseProvisioner` 与 V49 控制标记表；必要健康/启动 readiness 检查；隔离 Redis Compose/脚本/README/配置样例；新增共享配额真实 Redis 测试；台账/报告/交接。
+- 禁止：改金额/规则/状态机/权限/RLS/审计/500 票检查点/发布指针/MQ；改 V1～V48；Redisson/分布式锁/会话迁移/企业收费额度/缓存所有 GET/向量库；改 ModelGateway 外部协议或超时；用户 8086/8087 与数据库；真实外部模型；push/merge/amend；INV-01～14 全部适用。
+- 依赖/迁移/配置/安全风险：Spring Data Redis 版本由 Boot 4.1.3 BOM 解析并记录依赖树；V49 仅最小全局控制标记表/授权，兼容历史/新库，不改业务表；Redis 密码只在 ignored `work/` 与运行环境，不进 Git/日志；默认 local 不影响原启动/无密钥离线。
+- 隔离环境：隔离 PG `audit-r4-preview-pg`（r4-isolated，127.0.0.1:55441，runtime `audit_r4_preview_runtime`）；新增隔离 Redis 容器（label `s03-isolated`，127.0.0.1 专用端口/volume，noeviction/AOF/密码）；应用验收 8099/8100；禁止 8086/8087。
+- 测试 ID / 断言：RD-10～RD-18、BASE-01～10 与旧 `SecurityBoundaryTest.quotaHasCooldownSessionIpGlobalAndUtcReset`、无密钥离线回归；两独立 JVM 并发 151+（全局恰 150，fake model 调用数相等）、session 5/IP 20/冷却 4999/5000ms/同 session 并发最多 1、UTC 日切/TTL/时钟偏差、模型失败仍计数、超时拒绝不发调用、down/写拒绝 fail-closed、重启 AOF 不丢/数据丢失阻断、原 PDF fallback/文本/人工/无 key、IP/session 欺骗与 key/log/metrics 隐私、local/shared 切换安全。
+- 退出门禁 / 预期 commit：RD-10～18 + BASE + 全量离线 + 真实两进程/Redis 故障与恢复证据；报告/台账/交接；commit `feat(redis): enforce shared model call quotas`；失败撤回共享保持 local，不空提交。
+- 下一动作：确认 Spring Data Redis 版本与隔离 Redis 容器，先建立失败测试/反例，再实现最小变更。
+
+### S03-A · 需求与收益门禁（PASSED）
 - 批次 / 授权 / UTC：S03-A / 用户本次明确授权完整 S03，按 `05-redis.md` 先做 A 决策 / 2026-12-18T11:23Z～11:26Z。
 - base HEAD / branch / dirty：`beb968ed3d9b750956138e0bd066278508de9d46` / `main` / 用户已有 `AGENTS.md` 与 `docs/v2_plan` 迁移未提交，全部保护，不 stash/reset/暂存。
 - 上一批交接与证据：`handoff/S02.md`、`handoff/S02-D-report.md`、`reports/tech-upgrade/S02-D/20261218174500/`；S02 全部 PASSED，同源 JAR `7DA00512…FFC3` 可复用。
@@ -206,3 +221,5 @@
 - 2026-12-18T19:36+08:00 / S02-D READY_TO_COMMIT→PASSED / 实际实现 commit `8f21e1a5093bb4ef783159ed0de5970ab0a3cea3`（45 文件，`git diff --cached --check` 通过，无敏感信息，用户 `AGENTS.md`、`v2_plan/` 迁移与 docs/v2_plan 其它未跟踪文件未暂存，未 amend/push/merge）。S02-A～D 全部 PASSED；本纯文档提交仅补录真实 SHA、报告/交接状态与台账索引，不改主源码/JAR/测试，按 07 不重复同源回归。按用户要求停止，不自动进入 S03/Redis；S03 启动条件见 `handoff/S02.md` 第 6 节。
 
 - 2026-12-18T11:26Z / S03-A IN_PROGRESS→READY_TO_COMMIT / base `beb968ed3d9b750956138e0bd066278508de9d46` / 新增 `scripts/sample-s03a-resources.mjs`、`handoff/S03-A-decision.md`、`handoff/S03-A-report.md`、`handoff/S03-C-work-card.md`；无生产源码/迁移/依赖变更。隔离 PG + 真实 JVM 8099/8100 实测：detail 3 轮×60 固定分布 0 错误、P95 73.85/65.70/61.29 ms、29.00～29.02 语句/请求、storedTotals 1 条/请求 0.238 ms 占 SQL 时间 1.05%，EXPLAIN 0.070/0.101 ms，fallback 16.273/1098.705 ms；statistics 仅 completeRun/legacy AuditBatch 写入，V23 不保护 statistics（runtime UPDATE 实测成功并回滚），状态改写被拒；两 JVM 各 20 允许+1 拒绝、fake model 40 次，IP 上限 20 被突破 2 倍。决策：缓存 NO-GO→S03-B NOT_NEEDED，共享配额 GO→S03-C 待开工。证据 `reports/tech-upgrade/S03-A/20261218112602/`（summary.md、commands.txt、performance/s03a-sampling.json、artifacts.sha256）。下一动作：显式暂存 S03-A 文档/脚本并本地提交 `docs(redis): record cache and shared quota feasibility`，随后纯文档补录 SHA/PASSED 并开 S03-C。
+
+- 2026-12-18T11:30Z / S03-A READY_TO_COMMIT→PASSED / 实际交付 commit `ad883fd0bd961418ced8c7fde7b6756c42023575`（5 文件显式暂存：脚本 + 台账 + ADR + 报告 + S03-C 工作卡；`git diff --cached --check` 通过；无生产源码/迁移/依赖；用户 `AGENTS.md` 与 docs/v2_plan 迁移未暂存；未 amend/push/merge）。S03-C 开卡 `handoff/S03-C-work-card.md`，状态 IN_PROGRESS；本纯文档提交仅补录 SHA 并开 C 卡，不改主源码/JAR/测试，按 07 不重复同源回归。下一动作：S03-C 依赖兼容核查、隔离 Redis 与失败反例，再最小实现。
