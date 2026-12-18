@@ -52,6 +52,8 @@ public class RuntimeDatabaseProvisioner {
                         "audit_document_queue()","audit_document_backlog()","audit_recover_document_tasks(boolean)",
                         "audit_source_document_bytes()","audit_lock_reconciliation_resources(text,jsonb)",
                         "audit_assert_reconciliation_writable(text,jsonb)","audit_lock_dispatch_capacity(text)","audit_claim_reconciliation_dispatch(text)",
+                        "audit_claim_reconciliation_dispatch_for(text,uuid)","audit_claim_reconciliation_outbox(text)",
+                        "audit_message_dispatch(uuid,uuid,uuid,bigint)","audit_reconcile_reconciliation_outbox(boolean)",
                         "audit_cancel_document_task(uuid,character varying)"))
                         statement.execute("grant execute on function "+function+" to "+identifier);
                 }

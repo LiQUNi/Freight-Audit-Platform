@@ -18,7 +18,7 @@ class ReconciliationDispatchProcessTest {
     @Test void committedReadyIntentSurvivesDispatcherKillAndReplacementJvmPublishes() throws Exception {
         try(var s=scope("dispatch_process","dispatch_process_owner")){
             var admin=new JdbcTemplate(s.owner);
-            admin.execute("grant select,insert,update,delete on reconciliation_dispatch to "+s.role);
+            admin.execute("grant select,insert,update,delete on reconciliation_dispatch,reconciliation_outbox to "+s.role);
             contract(admin,"user:dispatch_process_owner","TEST","C-RUN");login(s.access,"dispatch_process_owner");
             var warehouse=warehouse(2);var bills=bills(2);
             String hash=Objects.toString(s.importer.preview("TEST","C-RUN",warehouse,bills).get("hash"));

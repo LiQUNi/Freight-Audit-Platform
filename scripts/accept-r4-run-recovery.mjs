@@ -84,7 +84,7 @@ try{
  report.interruptedRun=dead;
  // A real restart runs the startup recovery and must locate the batch as interrupted.
  execFileSync('pwsh',['-NoProfile','-Command',`Stop-Process -Id ${Number(state.pid)} -Force`]);
- execFileSync('pwsh',['-NoProfile','-File','scripts/Start-R4Preview.ps1','-Reuse'],{stdio:'ignore'});
+ execFileSync('pwsh',['-NoProfile','-File','scripts/Start-R4Preview.ps1','-Reuse','-ReconciliationMode',state.reconciliationMode||'db','-RabbitPort',String(state.rabbitPort||56796)],{stdio:'ignore'});
  const restarted=JSON.parse(readFileSync('work/r4/preview/state.json','utf8').replace(/^\uFEFF/,''));
  assert.notEqual(restarted.pid,state.pid,'preview restarted');
  assert.equal(sql(`select status from audit_run where id='${dead}'`),'INTERRUPTED');

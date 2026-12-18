@@ -96,7 +96,9 @@ class MixedPersistencePerformanceTest {
         var contractList = methodBody(contractSource, "public List<Map<String,Object>> list(TenantContext tenant){");
         assertTrue(contractList.contains("versions.versions("), "contract list goes through the mapper");
         assertFalse(contractList.contains("jdbc.queryForList"), "contract list has no JDBC read path");
-        assertThrows(ClassNotFoundException.class, () -> Class.forName("org.springframework.amqp.core.AmqpTemplate"));
+        // S02 explicitly introduces AMQP outside these S01 read repositories.
+        assertFalse((caseSource + contractSource).contains("org.springframework.amqp"),
+                "S01 read repositories must remain independent of S02 message transport");
         assertThrows(ClassNotFoundException.class, () -> Class.forName("org.springframework.data.redis.core.RedisTemplate"));
         assertThrows(ClassNotFoundException.class, () -> Class.forName("io.lettuce.core.RedisClient"));
     }

@@ -11,6 +11,7 @@ const state=JSON.parse(readFileSync('work/r4/preview/state.json','utf8').replace
 const users=JSON.parse(readFileSync('work/r4/preview/users.json','utf8').replace(/^\uFEFF/,''));
 const suffix=randomUUID().slice(0,8),username='d03_'+suffix,password=randomUUID(),readonly='d03view_'+suffix;
 const errors=[],report={base,output,synthetic:true,username,steps:[],errors};
+const diagnostics=[];report.http=[];
 const save=()=>writeFileSync(output+'/browser.json',JSON.stringify(report,null,2));
 save();
 const warehouse='运单号,交运日期,实重克,长厘米,宽厘米,高厘米,允许偏远费,已取消\nCN001,2026-10-15,500,10,10,10,否,否\n';
@@ -51,6 +52,14 @@ try{
  const page=await browser.newPage({locale:'zh-CN',viewport:{width:1366,height:900}});
  page.setDefaultTimeout(20000);
  page.on('pageerror',e=>errors.push('pageerror: '+e.message));
+ page.on('response',response=>{
+  if(response.request().method()!=='POST'||!response.url().includes('/api/relations/'))return;
+  diagnostics.push((async()=>{
+   let data={};try{data=await response.json();}catch{}
+   report.http.push({at:new Date().toISOString(),url:response.url(),status:response.status(),
+    id:data.id,run:data.run,runs:data.runs,state:data.status,detail:data.detail});save();
+  })());
+ });
  await page.goto(base+'/login');
  await page.getByText('立即注册').click();
  for(const [key,value] of Object.entries({username,password,confirmPassword:password}))await page.locator('[name='+key+']').fill(value);
@@ -78,9 +87,13 @@ try{
  assert.ok(pendingText.includes('补收 / 冲销待关联'),'adjustment panel');
  assert.ok(pendingText.includes('待关联原收费 OCT1/L1')||pendingText.includes('OCT1 / L1'),'proposed original');
  await page.locator('.adjust-form input[name=reason]').fill('补收对应十月基础费，确认关联');
+ const adjustmentSubmitted=page.waitForResponse(response=>response.url().includes('/api/relations/adjustments/')&&response.url().endsWith('/confirm')&&response.request().method()==='POST');
  await page.locator('.adjust-form button[value=confirm]').click();
+ const adjustmentResponse=await adjustmentSubmitted;assert.equal(adjustmentResponse.status(),202);
+ const adjustmentCommand=await adjustmentResponse.json();assert.equal(adjustmentCommand.runs.length,2);
+ report.adjustmentRuns=adjustmentCommand.runs;
  await page.waitForFunction(()=>document.body.textContent.includes('已关联生效'),null,{timeout:20000});
- await waitForPublishedInput(page);
+ await waitForPublishedInput(page,undefined,undefined,adjustmentCommand.runs);
  const confirmedText=await page.locator('#relation-detail').innerText();
  assert.ok(confirmedText.includes('已关联生效'),'adjustment confirmed');
  assert.ok(confirmedText.includes('调整后净计费')&&confirmedText.includes('10.00 元'),'net billing 10');
@@ -94,9 +107,13 @@ try{
  assert.ok(duplicatePending.includes('疑似重复收费'),'duplicate panel');
  assert.ok(duplicatePending.includes('疑似重复'),'duplicate conclusion');
  await page.locator('.duplicate-form input[name=reason]').fill('与十月基础费为同一收费的重复列支');
+ const duplicateSubmitted=page.waitForResponse(response=>response.url().includes('/api/relations/duplicates/')&&response.url().endsWith('/review')&&response.request().method()==='POST');
  await page.locator('.duplicate-form button[value=CONFIRMED]').click();
+ const duplicateResponse=await duplicateSubmitted;assert.equal(duplicateResponse.status(),202);
+ const duplicateCommand=await duplicateResponse.json();assert.equal(duplicateCommand.runs.length,3);
+ report.duplicateRuns=duplicateCommand.runs;
  await page.waitForFunction(()=>document.body.textContent.includes('已确认重复'),null,{timeout:20000});
- await waitForPublishedInput(page);
+ await waitForPublishedInput(page,undefined,undefined,duplicateCommand.runs);
  const duplicateConfirmed=await page.locator('#relation-detail').innerText();
  assert.ok(duplicateConfirmed.includes('已确认重复'),'duplicate confirmed');
  assert.ok(duplicateConfirmed.includes('1 条 / 10.00 元'),'disputable duplicate amount');
@@ -136,6 +153,16 @@ try{
  assert.ok(viewerOverflow<=1,'viewer overflow '+viewerOverflow);
  await viewer.screenshot({path:output+'/viewer-readonly-390.png',fullPage:true});
  report.steps.push('viewer read-only 390');
+}catch(error){
+ await Promise.all(diagnostics);
+ report.failure={message:error.message};
+ const pages=browser.contexts().flatMap(context=>context.pages());
+ if(pages[0]){
+  report.failure.url=pages[0].url();
+  report.failure.text=await pages[0].locator('body').innerText().catch(()=> '页面已关闭');
+  await pages[0].screenshot({path:output+'/failure.png',fullPage:true}).catch(()=>{});
+ }
+ save();throw error;
 }finally{
  await browser.close();
 }

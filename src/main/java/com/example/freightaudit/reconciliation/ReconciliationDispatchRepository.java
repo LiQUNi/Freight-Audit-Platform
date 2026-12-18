@@ -36,7 +36,8 @@ public class ReconciliationDispatchRepository {
             if(!existing.isEmpty()){
                 var previous=existing.getFirst();
                 if("CLAIMED".equals(previous.get("state")))throw new IllegalStateException("调度正在处理该任务，请稍后刷新");
-                if(!"RESUME".equals(kind)||("RESUME".equals(previous.get("trigger_kind"))&&tenant.actor().equals(previous.get("actor"))))
+                boolean transportDead=jdbc.queryForObject("select exists(select 1 from reconciliation_outbox where space=? and dispatch_id=? and status='DEAD')",Boolean.class,tenant.tenant(),previous.get("id"));
+                if(!transportDead&&(!"RESUME".equals(kind)||("RESUME".equals(previous.get("trigger_kind"))&&tenant.actor().equals(previous.get("actor")))))
                     return (UUID)previous.get("id");
                 jdbc.update("update reconciliation_dispatch set state='DEAD',last_error_code='SUPERSEDED',updated_at=now() where space=? and id=?",tenant.tenant(),previous.get("id"));
             }

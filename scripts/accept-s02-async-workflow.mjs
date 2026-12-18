@@ -5,7 +5,7 @@ import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {base,output} from './isolated.mjs';
 import {waitForPublishedInput} from './reconciliation-wait.mjs';
-assert.equal(process.env.AUDIT_TASK,'S02-B');
+assert(['S02-B','S02-C'].includes(process.env.AUDIT_TASK));
 const state=JSON.parse(readFileSync('work/r4/preview/state.json','utf8').replace(/^\uFEFF/,''));
 const username='async_ui_'+randomUUID().slice(0,8),password=randomUUID();
 const report={synthetic:true,base,output,username,sha256:state.sha256,steps:[],polls:[],submissions:0,errors:[]};

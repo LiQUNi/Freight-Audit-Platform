@@ -1,7 +1,15 @@
-param([int]$Port=8096,[int]$DatabasePort=55441,[switch]$Reuse,[string]$FlightRecording='')
+param([int]$Port=8096,[int]$DatabasePort=55441,[switch]$Reuse,[string]$FlightRecording='',
+    [ValidateSet('db','rabbit')][string]$ReconciliationMode='db',[int]$RabbitPort=56796)
 $ErrorActionPreference='Stop'
 Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 if($Port -in 8086,8087 -or $DatabasePort -in 55435,55436,55437){throw '保留用户和历史验证端口'}
+if($ReconciliationMode -eq 'rabbit'){
+    $taskBroker=docker inspect freight-audit-s02-mq-rabbitmq-1 | ConvertFrom-Json
+    if($LASTEXITCODE -ne 0 -or $taskBroker.Config.Labels.'audit.scope' -ne 's02-isolated' -or
+        -not $taskBroker.State.Running -or $taskBroker.NetworkSettings.Ports.'5672/tcp'[0].HostIp -ne '127.0.0.1' -or
+        $taskBroker.NetworkSettings.Ports.'5672/tcp'[0].HostPort -ne "$RabbitPort"){throw '隔离消息服务身份或端口不符'}
+    if(-not $env:RABBITMQ_USER -or $env:RABBITMQ_USER -eq 'guest' -or $env:RABBITMQ_PASSWORD.Length -lt 16){throw '缺少隔离消息服务专用凭据'}
+}
 if(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue){throw '应用端口已占用，未修改已有实例'}
 $taskExisting=docker ps -aq --filter name=^audit-r4-preview-pg$
 if($taskExisting -and -not $Reuse){throw '已有R4数据库保留；核对后使用-Reuse'}
@@ -54,6 +62,7 @@ try{
         'spring.datasource.username'='freight';'spring.datasource.password'=$taskSecret
         'spring.flyway.enabled'=$true;'spring.batch.jdbc.initialize-schema'='always'
         'audit.bootstrap-only'=$true;'audit.runtime-role'='audit_r4_preview_runtime';'audit.runtime-password'=$taskRuntimePassword
+        'audit.reconciliation.mode'='db'
         'audit.admin-password'=$taskUsers.admin;'audit.reviewer-password'=$taskUsers.reviewer;'audit.viewer-password'=$taskUsers.viewer
         'audit.model-key'='';'audit.schedule.enabled'=$false;'audit.recover-on-startup'=$false
         'server.port'=0;'management.tracing.export.otlp.enabled'=$false
@@ -75,6 +84,9 @@ try{
         'audit.admin-password'=''
         'audit.runtime-password'=''
         'audit.schedule.enabled'=$false
+        'audit.reconciliation.mode'=$ReconciliationMode
+        'spring.rabbitmq.host'='127.0.0.1';'spring.rabbitmq.port'=$RabbitPort
+        'spring.rabbitmq.username'=$env:RABBITMQ_USER;'spring.rabbitmq.password'=$env:RABBITMQ_PASSWORD
         'management.tracing.export.otlp.enabled'=$false
     }|ConvertTo-Json -Compress
     $taskJavaArgs=@('-Xmx2g')
@@ -83,6 +95,8 @@ try{
     $taskProcess=Start-Process -FilePath (Get-Command java.exe).Source -ArgumentList $taskJavaArgs -WorkingDirectory (Get-Location).Path -WindowStyle Hidden -RedirectStandardOutput work/r4/preview/app.log -RedirectStandardError work/r4/preview/error.log -PassThru
 }finally{$env:SPRING_APPLICATION_JSON=$taskPriorJson}
 $taskState=@{pid=$taskProcess.Id;port=$Port;databasePort=$DatabasePort;container='audit-r4-preview-pg';database='audit_r4_preview';runtimeRole='audit_r4_preview_runtime';model=$false;jar=(Resolve-Path work/r4/preview/runtime.jar).Path;sha256=(Get-FileHash target/java-freight-audit-1.0.0.jar).Hash;started=(Get-Date -Format o)}
+$taskState.reconciliationMode=$ReconciliationMode
+$taskState.rabbitPort=$RabbitPort
 $taskState|ConvertTo-Json|Set-Content -Encoding utf8 work/r4/preview/state.json
 for($taskAttempt=0;$taskAttempt -lt 60;$taskAttempt++){
     if($taskProcess.HasExited){throw '预览进程退出，请查work/r4/preview日志'}

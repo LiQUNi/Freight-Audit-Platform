@@ -14,7 +14,7 @@ class ReconciliationDispatchRequestTest {
     @Test void requestsJoinGenerationAndOuterBusinessFailureRollsBackIntent() throws Exception {
         try(var s=scope("dispatch_request","dispatch_request_owner")) {
             var admin=new JdbcTemplate(s.owner);
-            admin.execute("grant select,insert,update,delete on reconciliation_dispatch to "+s.role);
+            admin.execute("grant select,insert,update,delete on reconciliation_dispatch,reconciliation_outbox to "+s.role);
             contract(admin,"user:dispatch_request_owner","TEST","C-RUN");
             login(s.access,"dispatch_request_owner");
             var warehouse=warehouse(2);var bills=bills(2);
@@ -50,7 +50,7 @@ class ReconciliationDispatchRequestTest {
     }
     @Test void fullTenantQueueRejectsWholeRunPreparationWithoutOrphanIntent() throws Exception {
         try(var s=scope("dispatch_full","dispatch_full_owner")){
-            var admin=new JdbcTemplate(s.owner);admin.execute("grant select,insert,update,delete on reconciliation_dispatch to "+s.role);
+            var admin=new JdbcTemplate(s.owner);admin.execute("grant select,insert,update,delete on reconciliation_dispatch,reconciliation_outbox to "+s.role);
             contract(admin,"user:dispatch_full_owner","TEST","C-RUN");login(s.access,"dispatch_full_owner");
             var warehouse=warehouse(2);var bills=bills(2);
             String hash=Objects.toString(s.importer.preview("TEST","C-RUN",warehouse,bills).get("hash"));

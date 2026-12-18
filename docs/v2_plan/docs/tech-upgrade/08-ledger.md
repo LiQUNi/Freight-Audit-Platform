@@ -1,6 +1,6 @@
 # 技术升级执行台账（唯一状态源）
 
-当前：用户已明确授权完整 S02 并单独批准 04-mq §3.2 保守互斥策略；Docker 权限已恢复。S02-A PASSED，提交07b99cd2303d4cded6f8aa05332cd851f8f61477；最终121项0F/0E/8S和9组浏览器通过；当前S02-B READY_TO_COMMIT；C/D 未开始，S03/S04 未授权。S01 收口实际提交为 `643d6451bc1e02b65caaae53739d4a01c3f18533`。当前 `main`，用户已有 AGENTS.md 修改和计划目录从 v2_plan/ 移至 docs/v2_plan/ 的未提交改动，全部保留，不代为提交。接续见 `handoff/S02.md`。下表重复的 S01-A2/B/C NOT_STARTED 为原模板遗留，实际完成依据对应 PASSED 行、Git 提交和报告，不重做。原 R4 状态仍以原 docs/13 第12节为准。
+当前：用户最新要求本Agent完成S02-C后停止、整理A～C正式交接，D由用户交其他Agent，禁止本Agent启动D。此前用户授权完整 S02 并单独批准 04-mq §3.2 保守互斥策略；Docker 权限已恢复。S02-A PASSED，提交07b99cd2303d4cded6f8aa05332cd851f8f61477；最终121项0F/0E/8S和9组浏览器通过；S02-B PASSED（提交551a8dca335d5c6d0f2b82a5f94f86f7a32345b9）；当前S02-C READY_TO_COMMIT，D未开始，S03/S04 未授权。S01 收口实际提交为 `643d6451bc1e02b65caaae53739d4a01c3f18533`。当前 `main`，用户已有 AGENTS.md 修改和计划目录从 v2_plan/ 移至 docs/v2_plan/ 的未提交改动，全部保留，不代为提交。接续见 `handoff/S02.md`。下表重复的 S01-A2/B/C NOT_STARTED 为原模板遗留，实际完成依据对应 PASSED 行、Git 提交和报告，不重做。原 R4 状态仍以原 docs/13 第12节为准。
 
 | 批次 | 状态 | Base/实现 commit | 证据索引 | 阻塞/下一步 |
 |---|---|---|---|---|
@@ -14,9 +14,9 @@
 | S01-B | NOT_STARTED | — | — | A2 后 |
 | S01-C | NOT_STARTED | — | — | B 后 |
 | S02-A | PASSED | base `643d645`；实现 `07b99cd2303d4cded6f8aa05332cd851f8f61477` | `reports/tech-upgrade/S02-A/20261217-100610/`；`handoff/S02-A.md` | 121项0F/0E/8S；MQ-01～08通过；9组浏览器通过；本地提交完成 |
-| S02-B | READY_TO_COMMIT | base `07b99cd` | `reports/tech-upgrade/S02-B/20261217-140926/`；`handoff/S02-B-report.md` | MQ-09～17通过；137项0F/0E/8S；10组浏览器；3轮DB基线；Git门禁 |
-| S02-C | NOT_STARTED | — | — | B 后 |
-| S02-D | NOT_STARTED | — | — | C 后 |
+| S02-B | PASSED | base `07b99cd`；实现 `551a8dca335d5c6d0f2b82a5f94f86f7a32345b9` | `reports/tech-upgrade/S02-B/20261217-140926/`；`handoff/S02-B-report.md` | MQ-09～17通过；137项0F/0E/8S；10组浏览器；3轮DB基线；本地提交完成 |
+| S02-C | READY_TO_COMMIT | base `551a8dca335d5c6d0f2b82a5f94f86f7a32345b9` | `handoff/S02-C-work-card.md` | 官方兼容核查、事务Outbox/单源调度实现与真实验收 |
+| S02-D | NOT_STARTED | — | — | 用户指定其他Agent接手；本Agent完成C即停止，不启动D |
 | S03-A | NOT_STARTED | — | — | S02 收口、另行授权 |
 | S03-B | NOT_STARTED | — | — | 缓存 GO |
 | S03-C | NOT_STARTED | — | — | 共享额度 GO |
@@ -150,3 +150,15 @@
 - 2026-12-18T02:05:57.6945421Z / S02-B验收环境接续 / 最后重启浏览器在隔离预检查发现DockerDesktopLinuxEngine管道不存在，退出1、未进入业务造数；已保存faults/recovery-environment-unavailable*，不计PASS。自主从已安装DockerDesktop用户目录隐藏启动，恢复29.8.2；只读核对原audit-r4-preview-pg标签r4-isolated、127.0.0.1:55441、原volume236928c...仍在，8096无监听。用相同Jar39629F0...调用Start-R4Preview -Reuse，未清库/重建volume，未触及8086/8087。继续最后重启验收与DB基线，无需重新授权。
 
 - 2026-12-18T02:12:36.9561603Z / S02-B IN_PROGRESS→READY_TO_COMMIT / MQ-09～17验收完成；最终137项0F/0E/8S、10组同构建普通账号浏览器退出0，3轮×5次1200票DB基线成功0错0超时，提交P95 1778.782/1520.831/494.076ms，端到端P95 5758.369/4622.043/2582.351ms（含观察延迟，不替代十万票，不称生产容量）。正式报告summary.md SHA047DCD77D19692DF1217D98F9C263F3D451E2DCF56EDDF85893FE8D3E1BD8FA0；artifacts.sha256 SHA46588DC798DE31ED7DE7768CBC6C466455CF2599FCC5E5155FEF62EC4650BFB1；副本handoff/S02-B-report.md。main仍base07b99cd，无B commit。下一动作显式暂存、核查diff/秘密/源一致、本地B提交，再开C卡。
+
+- 2026-12-18T02:16:00.9598630Z / B PASSED / 实际commit 551a8dca335d5c6d0f2b82a5f94f86f7a32345b9；staged40文件与工作卡清单一致，生产源码逐文件与tested-source一致，diff --check通过，用户改动未暂存。C开卡handoff/S02-C-work-card.md，尚无C验收PASS。
+
+- 2026-12-18T02:36:27.5262377Z / C IN_PROGRESS / 首次完整verify退出1、7:50；S01阶段AMQP缺失快照断言与当前S02授权冲突，及真实pause确认超时34.89s，两项均保留失败XML。已最小调整旧阶段断言范围，补握手/channel RPC超时，正在timeout-and-late-confirm.log定向复验；C尚未通过，不进D。
+
+- 2026-12-18T02:42:20.5990279Z / C IN_PROGRESS / timeout-and-late-confirm-retest.log 12项0F/0E/1S，Rabbit10项全部通过。随后逐04-mq §5.2补真实broker积压/空队列/未知状态观察与有限修复，避免有积压时按时间重复发布；当前verify-final.log为变更前093766...源码，只计中间证据。待当前命令结束，执行新对账反例与新源码完整回归；C不提交，D未开始。
+
+- 2026-12-18T02:51:04.8163833Z / C IN_PROGRESS / 新backlog-reconciliation.log 10项0F/0E/0S；093766...中间版完整148项0F/0E/8S已归档，不计最新源门禁。最终冻结04FAFAB530F13EDA308F4F28C25A9103508A77451E11C54735B18100628CAFAC，reports/tech-upgrade/S02-C/20261218-024731，verify-frozen.log正在运行；尚无C浏览器/提交。技术选择与已验证/待验证边界见handoff/S02-C-transport-decision.md。
+
+- 2026-12-18T03:03:52.9627355Z / 用户调整本Agent停止边界：‘完成S02C之后就停止，然后撰写交接报告，进行S02-A到S02-C的收尾，S02-D我会交给其他agent去做’。本Agent只完成C剩余验收/本地提交及A～C正式交接，不启动D、不派发Agent、不进入Redis；S02整体不得标PASSED。D接手人以后续用户指令和本台账接续。
+
+- 2026-12-18T07:08:53.9182900Z / C READY_TO_COMMIT / 完整verify148项0F/0E/8S + 同源/JAR新增后Rabbit整类11项0F/0E/0S，去重149非单次分母；14组普通账号最终均退出0，初次失败归档。V45/non-owner/rabbit，93 dispatch DONE与93 Outbox SENT，在途/ready/unacked0。正式报告reports/tech-upgrade/S02-C/20261218-025940/summary.md SHAAE2321D93EF3690E340C30C65972598A040736DE6916DBD258DBD3D0C6E76F3B；artifacts.sha256 SHA1779FF301008DDE228F6C3ABA7AB3F73E7CFFE280508CC886695E60BDFF9034B；doc副本handoff/S02-C-report.md。35文件diff/秘密/源一致预检通过，待显式staged检查及本地C提交；随后按用户要求A～C正式交接/文档提交并停止，D不启动。

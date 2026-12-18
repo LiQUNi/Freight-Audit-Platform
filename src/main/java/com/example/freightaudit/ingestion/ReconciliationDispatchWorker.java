@@ -17,18 +17,24 @@ public class ReconciliationDispatchWorker {
     private final ParcelRelationImportService importer;
     private final TenantAccess access;
     private final boolean enabled;
+    private final String mode;
     private final String owner=UUID.randomUUID().toString();
     private final AtomicInteger active=new AtomicInteger();
     private final ExecutorService pool=new ThreadPoolExecutor(2,2,0L,TimeUnit.MILLISECONDS,
         new SynchronousQueue<>(),new ThreadPoolExecutor.AbortPolicy());
     public ReconciliationDispatchWorker(ReconciliationDispatchRepository dispatch,ParcelRelationImportService importer,TenantAccess access,
+            boolean enabled,boolean bootstrap){this(dispatch,importer,access,enabled,bootstrap,"db");}
+    @org.springframework.beans.factory.annotation.Autowired
+    public ReconciliationDispatchWorker(ReconciliationDispatchRepository dispatch,ParcelRelationImportService importer,TenantAccess access,
             @Value("${audit.reconciliation.dispatch-enabled:true}") boolean enabled,
-            @Value("${audit.bootstrap-only:false}") boolean bootstrap){
-        this.dispatch=dispatch;this.importer=importer;this.access=access;this.enabled=enabled&&!bootstrap;
+            @Value("${audit.bootstrap-only:false}") boolean bootstrap,
+            @Value("${audit.reconciliation.mode:db}") String mode){
+        if(!Set.of("db","rabbit").contains(mode))throw new IllegalArgumentException("复算调度模式必须为db或rabbit");
+        this.dispatch=dispatch;this.importer=importer;this.access=access;this.enabled=enabled&&!bootstrap;this.mode=mode;
     }
     @Scheduled(fixedDelayString="${audit.reconciliation.poll-ms:1000}")
     public void poll(){
-        if(!enabled)return;
+        if(!enabled||!"db".equals(mode))return;
         try{
             while(active.get()<2){
                 var claim=dispatch.claim(owner);
@@ -41,10 +47,16 @@ public class ReconciliationDispatchWorker {
         }catch(org.springframework.dao.DataAccessException unavailable){log.warn("数据库复算调度暂不可用：{}",unavailable.getClass().getSimpleName());}
     }
     private void execute(String space,UUID id){
+        try{executeClaim(space,id,owner);}
+        catch(org.springframework.dao.DataAccessException unavailable){log.warn("复算调度结果待恢复 dispatch={}",id);}
+        finally{active.decrementAndGet();}
+    }
+    /** Synchronous handoff: caller ACKs only after this durable finish returns. */
+    public void executeClaim(String space,UUID id,String claimOwner){
         boolean temporary=false;
         String code="EXECUTION_REJECTED",diagnostic="复算执行未完成，请查看任务诊断后重试";
         try{
-            var row=dispatch.claimed(space,id,owner);
+            var row=dispatch.claimed(space,id,claimOwner);
             if(row==null)return;
             var tenant=access.worker(space,(String)row.get("actor"),(String)row.get("organization_role"));
             importer.executeRun(tenant,(UUID)row.get("input_revision_id"),(UUID)row.get("run_id"),(String)row.get("trigger_kind"));
@@ -57,9 +69,8 @@ public class ReconciliationDispatchWorker {
             log.warn("复算调度未完成 dispatch={} cause={}",id,rejected.getClass().getSimpleName());
         }
         finally{
-            try{dispatch.finish(space,id,owner,temporary,code,diagnostic);}
-            catch(org.springframework.dao.DataAccessException unavailable){log.warn("复算调度结果待恢复 dispatch={}",id);}
-            finally{org.springframework.security.core.context.SecurityContextHolder.clearContext();active.decrementAndGet();}
+            try{dispatch.finish(space,id,claimOwner,temporary,code,diagnostic);}
+            finally{org.springframework.security.core.context.SecurityContextHolder.clearContext();}
         }
     }
     private static boolean retryable(Throwable failure){

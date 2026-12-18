@@ -1,0 +1,24 @@
+name: freight-audit-s02-mq
+services:
+  rabbitmq:
+    image: rabbitmq:4.4.2-alpine@sha256:43337eefeadfb4e41a3ca19fc469f0bc93db4c318438767eea89c427c1bea657
+    hostname: audit-s02-rabbit
+    labels:
+      audit.scope: s02-isolated
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?Provide a dedicated non-guest user}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Provide a dedicated password of at least 16 characters}
+    ports:
+      - "127.0.0.1:${S02_RABBITMQ_PORT:-56796}:5672"
+    volumes:
+      - s02-rabbit-data:/var/lib/rabbitmq
+    healthcheck:
+      test: [CMD, rabbitmq-diagnostics, -q, ping]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+volumes:
+  s02-rabbit-data:
+    labels:
+      audit.scope: s02-isolated

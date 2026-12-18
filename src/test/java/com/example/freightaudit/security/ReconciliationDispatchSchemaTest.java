@@ -81,10 +81,14 @@ class ReconciliationDispatchSchemaTest {
                     }));
                     assertEquals("before",admin.queryForObject("select name from dataset where id=?",String.class,data));
                     assertEquals(0,admin.queryForObject("select count(*) from reconciliation_dispatch",Integer.class));
+                    assertEquals(0,admin.queryForObject("select count(*) from reconciliation_outbox",Integer.class),"outbox must roll back with source and dispatch");
                     tx.write(tenant,()->{insert(jdbc,space,dispatch,run,actor);return null;});
+                    assertEquals(1,tx.read(tenant,()->jdbc.queryForObject("select count(*) from reconciliation_outbox where dispatch_id=? and run_id=? and generation=1",Integer.class,dispatch,run)));
+                    assertEquals(true,admin.queryForObject("select relforcerowsecurity from pg_class where oid='reconciliation_outbox'::regclass",Boolean.class));
                     assertThrows(org.springframework.dao.DataAccessException.class,()->tx.write(tenant,()->{insert(jdbc,space,UUID.randomUUID(),run,actor);return null;}));
                     assertThrows(org.springframework.dao.DataAccessException.class,()->admin.update("insert into reconciliation_dispatch(space,id,run_id,generation,actor,trigger_kind) values('user:foreign',?,?,1,?,'IMPORT')",UUID.randomUUID(),run,actor));
                     assertEquals(0,jdbc.queryForObject("select count(*) from reconciliation_dispatch",Integer.class),"worker tenant must be cleared after transaction");
+                    assertEquals(0,jdbc.queryForObject("select count(*) from reconciliation_outbox",Integer.class),"outbox is not a tenant bypass directory");
                     assertEquals(1,tx.read(tenant,()->jdbc.queryForObject("select count(*) from reconciliation_dispatch",Integer.class)));
                 }
             }
