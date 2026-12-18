@@ -1,6 +1,6 @@
 # 技术升级执行台账（唯一状态源）
 
-当前：用户本次明确授权完整 **S03**（S03-A → B/C 按决策 → D），严格按 `05-redis.md`；S03-A PASSED（提交 `ad883fd0bd961418ced8c7fde7b6756c42023575`）：缓存 NO-GO/NOT_NEEDED（S03-B 不开发），共享模型配额 GO；**S03-C READY_TO_COMMIT**（实现+测试+验收+报告完成，提交 `feat(redis): enforce shared model call quotas` 后补录 SHA/PASSED，再做 S03-D 收口；不进入 S04）。历史：S02-A～D 全部 PASSED（D 实现提交 `8f21e1a5093bb4ef783159ed0de5970ab0a3cea3`，S02 阶段交接 `handoff/S02.md`）；S01 全部 PASSED；最终 S02 JAR `7DA00512FB3232D16C8243888C38D02644A3FAE264AFBCE542EC47549200FFC3`（本轮 S03-A 采样即该 JAR）；历史 152 tests/0F/0E/8S、16/16 集群、Compose、14/14 浏览器、1200/十万票数据均保留。base HEAD `beb968ed3d9b750956138e0bd066278508de9d46`，`main`；用户已有 `AGENTS.md` 修改与 `v2_plan/`→`docs/v2_plan/` 计划迁移未提交，全部保留、不代为提交。下表重复的 S01-A2/B/C NOT_STARTED 为原模板遗留，实际完成依据 PASSED 行与提交。原 R4 状态仍以原 docs/13 第12节为准。
+当前：用户本次明确授权完整 **S03**（S03-A → B/C 按决策 → D），严格按 `05-redis.md`；S03-A PASSED（`ad883fd0bd961418ced8c7fde7b6756c42023575`，缓存 NO-GO/NOT_NEEDED、S03-B 不开发）；S03-C PASSED（`b51057bf95987bc09116f0fe78b95ddf3cf812d5`，`feat(redis): enforce shared model call quotas`）；**S03-D IN_PROGRESS**（收口：Compose 部署/故障/回退、浏览器回归、文档/运维/限制、阶段交接与 `docs(redis): finalize S03 rollout and limitations`；完成后停止，不进入 S04）。历史：S02-A～D 全部 PASSED（D 实现提交 `8f21e1a5093bb4ef783159ed0de5970ab0a3cea3`，S02 阶段交接 `handoff/S02.md`）；S01 全部 PASSED；最终 S02 JAR `7DA00512FB3232D16C8243888C38D02644A3FAE264AFBCE542EC47549200FFC3`（本轮 S03-A 采样即该 JAR）；历史 152 tests/0F/0E/8S、16/16 集群、Compose、14/14 浏览器、1200/十万票数据均保留。base HEAD `beb968ed3d9b750956138e0bd066278508de9d46`，`main`；用户已有 `AGENTS.md` 修改与 `v2_plan/`→`docs/v2_plan/` 计划迁移未提交，全部保留、不代为提交。下表重复的 S01-A2/B/C NOT_STARTED 为原模板遗留，实际完成依据 PASSED 行与提交。原 R4 状态仍以原 docs/13 第12节为准。
 
 | 批次 | 状态 | Base/实现 commit | 证据索引 | 阻塞/下一步 |
 |---|---|---|---|---|
@@ -19,13 +19,25 @@
 | S02-D | PASSED | base `8a850d3`；实现 `8f21e1a5093bb4ef783159ed0de5970ab0a3cea3` | `reports/tech-upgrade/S02-D/20261218174500/`；`handoff/S02-D-report.md`；`handoff/S02.md` | 16/16 集群、Compose、14 组浏览器、152 项全量、三轮+十万票实测完成；本地提交完成；S02 阶段 PASSED，停止不进入 S03 |
 | S03-A | PASSED | base `beb968e`；交付 commit `ad883fd0bd961418ced8c7fde7b6756c42023575` | `reports/tech-upgrade/S03-A/20261218112602/`（summary.md、commands.txt、performance/s03a-sampling.json、artifacts.sha256）；`handoff/S03-A-decision.md`、`handoff/S03-A-report.md` | 缓存 NO-GO/NOT_NEEDED；共享配额 GO；下一工作卡 `handoff/S03-C-work-card.md`；本地提交完成 |
 | S03-B | NOT_NEEDED | —（ADR-S03-01） | `handoff/S03-A-decision.md`；采样报告 | 实测 `storedTotals` 仅 1/29 语句、1.05% SQL 时间，远未达 ≥20% P95/≥50% 查询量门槛；不引入缓存/依赖，无试验代码 |
-| S03-C | READY_TO_COMMIT | base `ad883fd`；待提交 `feat(redis): enforce shared model call quotas` | `reports/tech-upgrade/S03-C/20261218120608/`（summary.md、commands.txt、quota/acceptance.json、test-results/verify.log、dependency-tree.txt、artifacts.sha256）；`handoff/S03-C-report.md`、`handoff/S03-C-control-marker-work-card.md` | JAR `9B0825B7…5B49`；162 tests 0F/0E/8S；16 组两 JVM 场景通过；V49 控制标记；仅共享配额替换原已保护路径，默认 local |
-| S03-D | NOT_STARTED | — | — | B/C 收口（B NOT_NEEDED，C 提交后开工） |
+| S03-C | PASSED | base `ad883fd`；实现 commit `b51057bf95987bc09116f0fe78b95ddf3cf812d5` | `reports/tech-upgrade/S03-C/20261218120608/`（summary.md、commands.txt、quota/acceptance.json、test-results/verify.log、dependency-tree.txt、artifacts.sha256）；`handoff/S03-C-report.md`、`handoff/S03-C-control-marker-work-card.md` | JAR `9B0825B7…5B49`；162 tests 0F/0E/8S；16 组两 JVM 场景通过；V49 控制标记；仅共享配额替换原已保护路径，默认 local；本地提交完成 |
+| S03-D | IN_PROGRESS | base `b51057b` | 待建 Compose/回滚/浏览器/阶段交接证据 | B NOT_NEEDED、C PASSED；收口后停止不进入 S04 |
 | S04 | NOT_STARTED | — | — | S03 收口、另行授权 |
 
 ## 当前工作卡（开工时从 templates/01 填入，仅一个）
 
-### S03-C · 多实例共享模型配额（READY_TO_COMMIT）
+### S03-D · S03 收口、部署与阶段交接（IN_PROGRESS）
+- 批次 / 授权 / UTC：S03-D / 用户本次明确授权完整 S03，按 `05-redis.md` §6 / 2026-12-18T12:10Z。
+- base HEAD / branch / dirty：`b51057bf95987bc09116f0fe78b95ddf3cf812d5` / `main` / 用户已有 `AGENTS.md` 与 `docs/v2_plan` 其他迁移未提交，全部保护不暂存。
+- 上一批交接与证据：S03-A PASSED（缓存 NOT_NEEDED）；S03-C PASSED（共享配额实现，162 tests 0F/0E/8S，16 组两 JVM 验收，`reports/tech-upgrade/S03-C/20261218120608/`）。
+- 业务入口与当前行为：默认 `MODEL_QUOTA_MODE=local` 保持原 DemoQuota；`shared` 使用 Redis `freight:{modelquota}` Lua + PG `audit_quota_day` 控制标记，fail-closed；无缓存分支/依赖；无企业额度；未改业务状态机/金额/权限/RLS/MQ。
+- 允许改动：新增 `compose.s03.yml`、`scripts/verify-s03-compose.mjs`、S03-D 浏览器运行脚本/隔离 harness 允许 S03-D 任务名、README/.env.example S03 配置/运维/备份恢复/回退/限制、阶段交接 `handoff/S03-D-report.md` 与 `handoff/S03.md`、台账；仅测试脚本/文档/部署配置，业务源码不改（除非发现范围内缺陷）。
+- 禁止：改 V1～V49、改业务规则/金额/权限/RLS/状态机/未授权产品决策、自动 push/merge/amend、用户 8086/8087、真实外部模型、FLUSHALL、删除隔离数据卷。
+- 环境：隔离 PG `audit-r4-preview-pg`（r4-isolated 55441）；隔离 Redis `freight-audit-s03c-redis`（s03-isolated 56379）；隔离 RabbitMQ `freight-audit-s02-mq-rabbitmq-1`（s02-isolated 56796）；预览 8096；Compose 独立项目 `freight-audit-s03`（DB 55443/Rabbit 56798/Redis 56380/web 8090/web2 8091）；fake gateway 18080；所有凭据只在 ignored work/。
+- 测试 ID / 断言：RD-19（收口/两 flag 独立/清理/报告/重复运行）、S03-D Compose 启动/故障/回退/备份恢复演练、BASE-03/普通账号浏览器相关流程（14 组沿用 S02-D 套件在最终 JAR 上回归）、无密钥离线回归、全量 verify 复用同源码证据；证据 `reports/tech-upgrade/S03-D/<ts>/`。
+- 退出门禁 / 预期 commit：Compose 验证（两 web 容器共享计数、Redis 故障 fail-closed、重启保留、显式 local 回退、卷保留）、浏览器 14/14（或记录失败项与原因）、README/运维/限制完整、阶段交接 `handoff/S03.md`、台账 PASSED 与真实 SHA；commit `docs(redis): finalize S03 rollout and limitations`；完成后停止，不进入 S04。
+- 下一动作：写 S03-D 工作卡文件/Compose/验证脚本并运行；随后浏览器回归与文档收口。
+
+### S03-C · 多实例共享模型配额（PASSED）
 - 批次 / 授权 / UTC：S03-C / 用户本次明确授权完整 S03，按 `05-redis.md` 与 S03-A ADR（共享配额 GO）/ 2026-12-18T11:30Z 开工。
 - base HEAD / branch / dirty：`ad883fd0bd961418ced8c7fde7b6756c42023575` / `main` / 用户已有 `AGENTS.md` 与 `docs/v2_plan` 其它迁移未提交，全部保护，不 stash/reset/暂存。
 - 上一批交接与证据：S03-A PASSED（`handoff/S03-A-decision.md`、`handoff/S03-A-report.md`、`reports/tech-upgrade/S03-A/20261218112602/`）；S03-B NOT_NEEDED（ADR）。
@@ -224,5 +236,7 @@
 - 2026-12-18T11:26Z / S03-A IN_PROGRESS→READY_TO_COMMIT / base `beb968ed3d9b750956138e0bd066278508de9d46` / 新增 `scripts/sample-s03a-resources.mjs`、`handoff/S03-A-decision.md`、`handoff/S03-A-report.md`、`handoff/S03-C-work-card.md`；无生产源码/迁移/依赖变更。隔离 PG + 真实 JVM 8099/8100 实测：detail 3 轮×60 固定分布 0 错误、P95 73.85/65.70/61.29 ms、29.00～29.02 语句/请求、storedTotals 1 条/请求 0.238 ms 占 SQL 时间 1.05%，EXPLAIN 0.070/0.101 ms，fallback 16.273/1098.705 ms；statistics 仅 completeRun/legacy AuditBatch 写入，V23 不保护 statistics（runtime UPDATE 实测成功并回滚），状态改写被拒；两 JVM 各 20 允许+1 拒绝、fake model 40 次，IP 上限 20 被突破 2 倍。决策：缓存 NO-GO→S03-B NOT_NEEDED，共享配额 GO→S03-C 待开工。证据 `reports/tech-upgrade/S03-A/20261218112602/`（summary.md、commands.txt、performance/s03a-sampling.json、artifacts.sha256）。下一动作：显式暂存 S03-A 文档/脚本并本地提交 `docs(redis): record cache and shared quota feasibility`，随后纯文档补录 SHA/PASSED 并开 S03-C。
 
 - 2026-12-18T11:30Z / S03-A READY_TO_COMMIT→PASSED / 实际交付 commit `ad883fd0bd961418ced8c7fde7b6756c42023575`（5 文件显式暂存：脚本 + 台账 + ADR + 报告 + S03-C 工作卡；`git diff --cached --check` 通过；无生产源码/迁移/依赖；用户 `AGENTS.md` 与 docs/v2_plan 迁移未暂存；未 amend/push/merge）。S03-C 开卡 `handoff/S03-C-work-card.md`，状态 IN_PROGRESS；本纯文档提交仅补录 SHA 并开 C 卡，不改主源码/JAR/测试，按 07 不重复同源回归。下一动作：S03-C 依赖兼容核查、隔离 Redis 与失败反例，再最小实现。
+
+- 2026-12-18T12:10Z / S03-C READY_TO_COMMIT→PASSED / 实际实现 commit `b51057bf95987bc09116f0fe78b95ddf3cf812d5`（14 文件显式暂存：pom/application.properties/V49/quota-core.lua/SharedQuotaStore/SharedModelQuota/DemoQuota/AuditApplicationService health/SharedModelQuotaIntegrationTest/MixedPersistencePerformanceTest/accept-s03c-quota.mjs/S03-C 两份 handoff/台账；`git diff --cached --check` 通过；无敏感信息；用户 AGENTS.md 与 docs/v2_plan 其它迁移未暂存；未 amend/push/merge）。S03-D 开卡 IN_PROGRESS；本纯文档提交补录 SHA 并开 D 卡，不改主源码/JAR/测试，按 07 复用同源码 162 tests 与 16 组验收证据。
 
 - 2026-12-18T12:06Z / S03-C IN_PROGRESS→READY_TO_COMMIT / base `ad883fd` / 实现：`pom.xml`（spring-boot-starter-data-redis 4.1.3/lettuce 7.5.2）、`application.properties`（quota mode 默认 local、key-secret、Redis 200ms、无真实凭据）、`SharedQuotaStore.java`、`SharedModelQuota.java`、`DemoQuota.java`（local 原算法/文案不变，shared 委托）、`redis/quota-core.lua`（Redis TIME + 单 hash `freight:{modelquota}` + HMAC 摘要 key + UTC 日 150/5/20/冷却 5000ms + TTL 次日+3600）、`V49__model_quota_day_control.sql`（独立工作卡 `S03-C-control-marker-work-card.md`，全局控制表/强制 RLS）、`AuditApplicationService.health` 增 `quota/quota_mode`、新增 `SharedModelQuotaIntegrationTest`（9 用例真实 PG16+Redis7）、更新 `MixedPersistencePerformanceTest` 两条与授权冲突的 Redis 类不存在断言为 S01 读仓库不引用 Redis/Lettuce（保留无缓存断言，依据 ADR-S03-01）、新增 `scripts/accept-s03c-quota.mjs`。全量 verify：162 tests/0F/0E/8S BUILD SUCCESS（`reports/tech-upgrade/S03-C/20261218120608/test-results/verify.log`）。两 JVM 验收 exit 0（16 场景：160 并发全局恰 150、fake model 150；IP 20 共享且伪造 XFF 无效；冷却 5.15s；模型失败仍计数；CLIENT PAUSE 超时 fake 0；Redis down/策略/AOF/内存拒绝 fail-closed；AOF 重启计数保留；DEL 数据丢失阻断；PDF 原件 fallback 字节一致；指标/日志无原始 session/IP；local 无 Redis；缺密钥/非法模式 fail-closed）。JAR `9B0825B74A3352E05ED0D796ADBC17FDA9DC716D813B190EAB14E00FA64B5B49`；证据 `reports/tech-upgrade/S03-C/20261218120608/`（summary.md、commands.txt、quota/acceptance.json、dependency-tree.txt、artifacts.sha256）；报告 `handoff/S03-C-report.md`。下一动作：显式暂存并本地提交 `feat(redis): enforce shared model call quotas`，纯文档补录 SHA/PASSED 并开 S03-D。
