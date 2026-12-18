@@ -85,6 +85,8 @@ public class AuditApplicationService {
         out.put("scheduling_reason",database?String.valueOf(scheduling.getOrDefault("reason","")):"DATABASE_UNAVAILABLE");
         out.put("role",scheduling.get("role"));
         out.put("mode",scheduling.get("mode"));
+        out.put("quota",quota.healthStatus());
+        out.put("quota_mode",quota.mode());
         return out;
     }
     

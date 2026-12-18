@@ -99,8 +99,11 @@ class MixedPersistencePerformanceTest {
         // S02 explicitly introduces AMQP outside these S01 read repositories.
         assertFalse((caseSource + contractSource).contains("org.springframework.amqp"),
                 "S01 read repositories must remain independent of S02 message transport");
-        assertThrows(ClassNotFoundException.class, () -> Class.forName("org.springframework.data.redis.core.RedisTemplate"));
-        assertThrows(ClassNotFoundException.class, () -> Class.forName("io.lettuce.core.RedisClient"));
+        // S03 explicitly introduces Redis/Lettuce only for shared model quota; S01 read repositories stay cacheless and Redis-free.
+        assertFalse((caseSource + contractSource).contains("org.springframework.data.redis"),
+                "S01 read repositories must remain independent of S03 quota transport");
+        assertFalse((caseSource + contractSource).contains("io.lettuce"),
+                "S01 read repositories must remain independent of S03 Redis client");
     }
 
     private static String methodBody(String source, String signature) {
