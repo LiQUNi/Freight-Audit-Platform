@@ -28,6 +28,9 @@ public class ErrorAdvice {
     @ExceptionHandler(org.springframework.dao.DataAccessException.class)
     ResponseEntity<?> sourceConflict(org.springframework.dao.DataAccessException error,jakarta.servlet.http.HttpServletRequest request){
         for(Throwable cause=error;cause!=null;cause=cause.getCause())
+            if(cause instanceof java.sql.SQLException sql&&"P0207".equals(sql.getSQLState()))
+                return response(409,"当前工作空间正在提交复算，请稍后重试",request);
+        for(Throwable cause=error;cause!=null;cause=cause.getCause())
             if(cause instanceof java.sql.SQLException sql&&"P0206".equals(sql.getSQLState()))
                 return response(409,"相关源事实正在更新或复算，请待完成或取消后重试",request);
         throw error;

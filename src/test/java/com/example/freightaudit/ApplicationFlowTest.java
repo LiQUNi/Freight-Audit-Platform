@@ -488,9 +488,10 @@ class ApplicationFlowTest {
         String hash=preview.path("hash").asText();
         var imported=Json.parse(mvc.perform(multipart("/api/relations/import").file(file.apply("warehouse",warehouse))
             .file(file.apply("bills",bills)).param("name","关系复算").param("carrier","TEST").param("contract","C-R1")
-            .param("confirmation",hash).with(owner).with(csrf())).andExpect(status().isOk())
+            .param("confirmation",hash).with(owner).with(csrf())).andExpect(status().isAccepted())
             .andReturn().getResponse().getContentAsString());
         UUID input=UUID.fromString(imported.path("id").asText());
+        awaitSpaceRuns(owner);
         mvc.perform(multipart("/api/relations/import").file(file.apply("warehouse",warehouse)).file(file.apply("bills",bills))
             .param("name","已变更").param("carrier","TEST").param("contract","C-R1").param("confirmation","not-the-hash")
             .with(owner).with(csrf())).andExpect(status().isBadRequest());
@@ -860,10 +861,10 @@ class ApplicationFlowTest {
         var wrongShipment=relationAdjustment(detail,"NOV1","L5","SUPPLEMENT");
         mvc.perform(post("/api/relations/adjustments/"+supplement101.path("id").asText()+"/confirm")
             .param("target",supplement101.path("proposed_revision_id").asText()).param("reason","补收对应十月基础费")
-            .with(owner).with(csrf())).andExpect(status().isOk());
+            .with(owner).with(csrf())).andExpect(status().isAccepted()).andDo(result->awaitSpaceRuns(owner));
         mvc.perform(post("/api/relations/adjustments/"+credit101.path("id").asText()+"/confirm")
             .param("target",credit101.path("proposed_revision_id").asText()).param("reason","冲销当月多计")
-            .with(owner).with(csrf())).andExpect(status().isOk());
+            .with(owner).with(csrf())).andExpect(status().isAccepted()).andDo(result->awaitSpaceRuns(owner));
         mvc.perform(post("/api/relations/adjustments/"+credit103.path("id").asText()+"/confirm")
             .param("target",credit103.path("proposed_revision_id").asText()).param("reason","冲销超过原净额")
             .with(owner).with(csrf())).andExpect(status().isBadRequest());
@@ -872,7 +873,7 @@ class ApplicationFlowTest {
             .with(owner).with(csrf())).andExpect(status().isBadRequest());
         mvc.perform(post("/api/relations/adjustments/"+supplement102.path("id").asText()+"/confirm")
             .param("target",supplement102.path("proposed_revision_id").asText()).param("reason","补收至合同应收")
-            .with(owner).with(csrf())).andExpect(status().isOk());
+            .with(owner).with(csrf())).andExpect(status().isAccepted()).andDo(result->awaitSpaceRuns(owner));
         mvc.perform(post("/api/relations/adjustments/"+supplement102.path("id").asText()+"/confirm")
             .param("target",supplement102.path("proposed_revision_id").asText()).param("reason","重复提交")
             .with(owner).with(csrf())).andExpect(status().isBadRequest());
@@ -935,7 +936,7 @@ class ApplicationFlowTest {
         assertEquals(0,Json.n(detail.path("totals"),"eligible_total").signum());
         mvc.perform(post("/api/relations/duplicates/"+duplicate.path("charge").path("charge_revision_id").asText()+"/review")
             .param("decision","CONFIRMED").param("canonical",duplicate.path("canonical").path("charge_line_id").asText())
-            .param("reason","与十月账单为同一基础费重复列支").with(owner).with(csrf())).andExpect(status().isOk());
+            .param("reason","与十月账单为同一基础费重复列支").with(owner).with(csrf())).andExpect(status().isAccepted()).andDo(result->awaitSpaceRuns(owner));
         var after=relationDetail(owner,input);
         assertEquals("CONFIRMED",after.path("duplicates").get(0).path("review").path("state").asText());
         assertEquals(0,new java.math.BigDecimal("10.00").compareTo(Json.n(after.path("totals"),"expected_total")));
@@ -947,7 +948,7 @@ class ApplicationFlowTest {
         assertEquals(0,new java.math.BigDecimal("10.00").compareTo(Json.n(assessment,"difference")));
         mvc.perform(post("/api/relations/duplicates/"+duplicate.path("charge").path("charge_revision_id").asText()+"/review")
             .param("decision","CONFIRMED").param("canonical",duplicate.path("canonical").path("charge_line_id").asText())
-            .param("reason","重复提交").with(owner).with(csrf())).andExpect(status().isOk());
+            .param("reason","重复提交").with(owner).with(csrf())).andExpect(status().isAccepted()).andDo(result->awaitSpaceRuns(owner));
         mvc.perform(post("/api/relations/duplicates/"+duplicate.path("charge").path("charge_revision_id").asText()+"/review")
             .param("decision","REJECTED").param("canonical",duplicate.path("canonical").path("charge_line_id").asText())
             .param("reason","试图改判").with(owner).with(csrf())).andExpect(status().isConflict());
@@ -970,7 +971,7 @@ class ApplicationFlowTest {
         assertEquals("OCT1",duplicate.path("canonical").path("statement_number").asText());
         mvc.perform(post("/api/relations/duplicates/"+duplicate.path("charge").path("charge_revision_id").asText()+"/review")
             .param("decision","REJECTED").param("canonical",duplicate.path("canonical").path("charge_line_id").asText())
-            .param("reason","两张账单对应不同增值服务，排除重复").with(owner).with(csrf())).andExpect(status().isOk());
+            .param("reason","两张账单对应不同增值服务，排除重复").with(owner).with(csrf())).andExpect(status().isAccepted()).andDo(result->awaitSpaceRuns(owner));
         var after=relationDetail(owner,input);
         assertEquals("REJECTED",after.path("duplicates").get(0).path("review").path("state").asText());
         assertEquals("UNRATEABLE",after.path("duplicates").get(0).path("assessment").path("calculation_state").asText());
@@ -1006,7 +1007,7 @@ class ApplicationFlowTest {
             .path("assessments").get(0).path("findings").get(0).path("code").asText());
         mvc.perform(post("/api/relations/adjustments/"+target.path("id").asText()+"/confirm")
             .param("target",target.path("proposed_revision_id").asText()).param("reason","原票已到，确认补收")
-            .with(owner).with(csrf())).andExpect(status().isOk());
+            .with(owner).with(csrf())).andExpect(status().isAccepted()).andDo(result->awaitSpaceRuns(owner));
         var after=relationDetail(owner,secondInput);
         assertEquals(0,new java.math.BigDecimal("10.00").compareTo(Json.n(after.path("totals"),"net_billed_total")));
         assertEquals(0,new java.math.BigDecimal("10.00").compareTo(Json.n(after.path("totals"),"expected_total")));
@@ -1027,7 +1028,7 @@ class ApplicationFlowTest {
         String warehouse=ParcelRelationImportService.WAREHOUSE_HEADER+"\nCN300,2026-10-15,500,10,10,10,否,否";
         String first=ParcelRelationImportService.BILLS_HEADER+"\nOCT1,L1,CN300,BASE,500,1000";
         importRelations(owner,"身份一","CN","C-ID",warehouse,first);
-        var same=importRelations(owner,"身份一再次","CN","C-ID",warehouse,first);
+        var same=importRelations(owner,"身份一再次","CN","C-ID",warehouse,first,200);
         assertTrue(same.path("duplicate").asBoolean());
         var revised=importRelations(owner,"身份二","CN","C-ID",warehouse,
             ParcelRelationImportService.BILLS_HEADER+"\nOCT1,L1,CN300,BASE,500,1200");
@@ -1058,7 +1059,23 @@ class ApplicationFlowTest {
     }
     private com.fasterxml.jackson.databind.JsonNode relationDetail(
             org.springframework.test.web.servlet.request.RequestPostProcessor owner,UUID input) throws Exception {
+        awaitSpaceRuns(owner);
         return Json.parse(mvcResult(mvc.perform(get("/api/relations/"+input).with(owner)).andExpect(status().isOk()).andReturn()));
+    }
+    private void awaitSpaceRuns(org.springframework.test.web.servlet.request.RequestPostProcessor owner) throws Exception {
+        long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
+        while(true){
+            var list=Json.parse(mvcResult(mvc.perform(get("/api/relations").with(owner)).andExpect(status().isOk()).andReturn()));
+            boolean active=false;
+            for(var row:list){
+                String status=row.path("run_status").asText();
+                assertNotEquals("FAILED",status,row.path("run_error").asText());
+                active|=Set.of("QUEUED","RUNNING").contains(status);
+            }
+            if(!active)return;
+            assertTrue(System.nanoTime()<deadline,"actual dispatch did not reach terminal state within 60 seconds");
+            Thread.sleep(50);
+        }
     }
     private static String mvcResult(org.springframework.test.web.servlet.MvcResult result) throws Exception {
         return result.getResponse().getContentAsString();
@@ -1066,13 +1083,19 @@ class ApplicationFlowTest {
     private com.fasterxml.jackson.databind.JsonNode importRelations(
             org.springframework.test.web.servlet.request.RequestPostProcessor owner,String name,String carrier,String contract,
             String warehouse,String bills) throws Exception {
+        return importRelations(owner,name,carrier,contract,warehouse,bills,202);
+    }
+    private com.fasterxml.jackson.databind.JsonNode importRelations(
+            org.springframework.test.web.servlet.request.RequestPostProcessor owner,String name,String carrier,String contract,
+            String warehouse,String bills,int expectedStatus) throws Exception {
         var preview=mvc.perform(multipart("/api/relations/preview").file(relationFile("warehouse",warehouse))
             .file(relationFile("bills",bills)).param("carrier",carrier).param("contract",contract)
             .with(owner).with(csrf())).andExpect(status().isOk()).andReturn();
         String hash=Json.s(Json.parse(mvcResult(preview)),"hash");
         var imported=mvc.perform(multipart("/api/relations/import").file(relationFile("warehouse",warehouse))
             .file(relationFile("bills",bills)).param("name",name).param("carrier",carrier).param("contract",contract)
-            .param("confirmation",hash).with(owner).with(csrf())).andExpect(status().isOk()).andReturn();
+            .param("confirmation",hash).with(owner).with(csrf())).andExpect(status().is(expectedStatus)).andReturn();
+        awaitSpaceRuns(owner);
         return Json.parse(mvcResult(imported));
     }
     private static com.fasterxml.jackson.databind.JsonNode relationAdjustment(com.fasterxml.jackson.databind.JsonNode detail,

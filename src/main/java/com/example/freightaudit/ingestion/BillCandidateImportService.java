@@ -200,13 +200,14 @@ public class BillCandidateImportService {
                     BigDecimal.valueOf(line.amountCents()).movePointLeft(2),!line.kind().equals("ORIGINAL"));
                 importer.importBillRow(tenant,carrier,input,run,document,row,stmt,"账单候选");
             }
-            relations.freezeRunInput(tenant,run);
+            importer.freezeAndDispatch(tenant,run,"BILL_CONFIRM");
             bills.confirmed(tenant,bill,input);
             relations.event(tenant,"BILL_CANDIDATE_CONFIRMED",bill.toString(),Map.of("input",input.toString(),
                 "run",run.toString(),"lines",lines.size(),"shipments",copied));
             return new LinkedHashMap<String,Object>(Map.of("bill",bill,"id",input,"run",run,"lines",lines.size(),"shipments",copied));
         });
-        importer.executeRun(tenant,(UUID)prepared.get("id"),(UUID)prepared.get("run"));
+        importer.executePrepared(tenant,(UUID)prepared.get("id"),(UUID)prepared.get("run"));
+        prepared.put("status","QUEUED");
         return prepared;
     }
 

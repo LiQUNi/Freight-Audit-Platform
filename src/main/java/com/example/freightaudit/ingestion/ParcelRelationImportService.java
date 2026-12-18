@@ -38,10 +38,15 @@ public class ParcelRelationImportService {
     private final ParcelRelationRepository relations;
     private final TenantAccess access;
     private final AlertRepository alerts;
+    private final ReconciliationDispatchRepository dispatch;
     /** P1: contract terms are parsed once per run, not once per 500-row chunk. */
     private final ThreadLocal<Map<UUID,ContractTerms>> runTerms=new ThreadLocal<>();
     public ParcelRelationImportService(ParcelRelationRepository relations,TenantAccess access,AlertRepository alerts){
-        this.relations=relations;this.access=access;this.alerts=alerts;
+        this(relations,access,alerts,null);
+    }
+    @org.springframework.beans.factory.annotation.Autowired
+    public ParcelRelationImportService(ParcelRelationRepository relations,TenantAccess access,AlertRepository alerts,ReconciliationDispatchRepository dispatch){
+        this.relations=relations;this.access=access;this.alerts=alerts;this.dispatch=dispatch;
     }
 
     private record Version(UUID id,LocalDate from,LocalDate through,ContractTerms terms) {}
@@ -146,12 +151,7 @@ public class ParcelRelationImportService {
             if(!confirmation.equals(hash))throw new IllegalArgumentException("内容已变更，请重新预览后再确认");
             UUID existing=relations.existingDataset(tenant,hash);
             UUID input=existing==null?null:relations.inputForDataset(tenant,existing);
-            if(input!=null){
-                var head=relations.input(tenant,input);
-                if("PUBLISHED".equals(head.get("status")))return new Prepared(input,null,true);
-                UUID run=prepareRun(tenant,input);
-                return new Prepared(input,run,false);
-            }
+            if(input!=null)return reusePrepared(tenant,input);
             String warehouseSha=sha256(warehouse),billsSha=sha256(bills);
             var manifest=MAPPER.createObjectNode().put("carrier",carrier).put("contract",contract).put("hash",hash);
             manifest.putObject("warehouse").put("sha256",warehouseSha).put("rows",counters[0]);
@@ -159,22 +159,30 @@ public class ParcelRelationImportService {
                 .put("statements",counters[2]).put("adjustments",counters[3]);
             UUID dataset=relations.dataset(tenant,UUID.randomUUID(),name,hash,write(manifest),tenant.actor());
             UUID created=relations.inputForDataset(tenant,dataset);
-            if(created==null)created=relations.insertInput(tenant,dataset,carrier,contract,tenant.actor());
+            if(created!=null)return reusePrepared(tenant,created);
+            created=relations.insertInput(tenant,dataset,carrier,contract,tenant.actor());
             UUID warehouseDoc=sourceDocument(tenant,"WAREHOUSE",warehouseSha,warehouse);
             UUID billsDoc=sourceDocument(tenant,"INVOICE",billsSha,bills);
             insertWarehouse(tenant,carrier,created,warehouseDoc,warehouse);
             UUID run=prepareRun(tenant,created,false,"IMPORT");
             insertBills(tenant,carrier,created,run,billsDoc,bills);
-            relations.freezeRunInput(tenant,run);
-            return new Prepared(created,run,false);
+            freezeAndDispatch(tenant,run,"IMPORT");
+            return new Prepared(created,run,false,"QUEUED");
         });
         if(prepared.duplicate())return Map.of("id",prepared.input(),"duplicate",true);
         // The import transaction holds the confirmed source rows; rating runs in
         // separate chunk transactions after it, so a failure never publishes half a batch.
-        executeRun(tenant,prepared.input(),prepared.run());
-        return Map.of("id",prepared.input(),"run",prepared.run(),"duplicate",false);
+        if(dispatch==null)executeRun(tenant,prepared.input(),prepared.run());
+        return Map.of("id",prepared.input(),"run",prepared.run(),"duplicate",false,"status",dispatch==null?"COMPLETED":prepared.status());
     }
-    private record Prepared(UUID input,UUID run,boolean duplicate) {}
+    private record Prepared(UUID input,UUID run,boolean duplicate,String status) {}
+    private Prepared reusePrepared(TenantContext tenant,UUID input){
+        relations.lockInput(tenant,input);
+        var head=relations.input(tenant,input);
+        if("PUBLISHED".equals(head.get("status")))return new Prepared(input,null,true,"COMPLETED");
+        UUID run=prepareRun(tenant,input);
+        return new Prepared(input,run,false,Objects.toString(relations.run(tenant,run).get("status"),"QUEUED"));
+    }
 
     /* ---------- chunked run lifecycle (D09) ---------- */
 
@@ -195,8 +203,15 @@ public class ParcelRelationImportService {
         int total=relations.shipmentCount(tenant,input);
         UUID run=relations.startRun(tenant,dataset,input,tenant.actor(),LocalDate.now(Clock.systemUTC()),
             inputDigest,IMPLEMENTATION,total,kind);
-        if(sourcesComplete)relations.freezeRunInput(tenant,run);
+        if(sourcesComplete)freezeAndDispatch(tenant,run,kind);
         return run;
+    }
+    void freezeAndDispatch(TenantContext tenant,UUID run,String kind){
+        relations.freezeRunInput(tenant,run);
+        if(dispatch!=null)dispatch.request(tenant,run,kind);
+    }
+    void executePrepared(TenantContext tenant,UUID input,UUID run){
+        if(dispatch==null)executeRun(tenant,input,run);
     }
     /**
      * Runs or resumes the chunks of one run. Each chunk commits its assessments and the
@@ -344,12 +359,13 @@ public class ParcelRelationImportService {
                 String.valueOf(head.get("contract_number")),contracts.usable());
             if(!expected.equals(String.valueOf(head.get("input_digest"))))
                 throw new IllegalArgumentException("输入或合同版本已变化，不能沿用旧检查点；请重新复算");
-            return new Resume(run,input);
+            if(dispatch!=null)dispatch.request(tenant,run,"RESUME");
+            return new Resume(run,input,dispatch==null?"COMPLETED":Objects.toString(relations.run(tenant,run).get("status"),"QUEUED"));
         });
-        executeRun(tenant,resume.input(),resume.run(),"RESUME");
-        return Map.of("id",resume.input(),"run",resume.run(),"status","COMPLETED");
+        if(dispatch==null)executeRun(tenant,resume.input(),resume.run(),"RESUME");
+        return Map.of("id",resume.input(),"run",resume.run(),"status",resume.status());
     }
-    private record Resume(UUID run,UUID input) {}
+    private record Resume(UUID run,UUID input,String status) {}
     /** Requests cancellation; a running batch flips to CANCELLED only after its chunk closes. */
     public Map<String,Object> cancel(UUID run){
         var tenant=access.current();
@@ -1112,14 +1128,17 @@ public class ParcelRelationImportService {
             if(changed!=1)throw new ConcurrentModificationException("该补收/冲销已被其他操作处理，请刷新");
             relations.event(tenant,"ADJUSTMENT_CONFIRMED",id.toString(),Map.of("target",latest.get("id").toString(),
                 "shipment",targetShipment.toString(),"net",net.toPlainString()));
-            return new Change(Map.of("id",id,"state","CONFIRMED","net",net),
-                relations.inputsForShipment(tenant,List.of(sourceShipment)));
+            return planChange(tenant,Map.of("id",id,"state","CONFIRMED","net",net),
+                relations.inputsForShipment(tenant,List.of(sourceShipment)),"ADJUST_CONFIRM");
         });
-        var runs=recalculate(tenant,confirmed.inputs(),"ADJUST_CONFIRM");
-        var out=new LinkedHashMap<>(confirmed.result());out.put("runs",runs);
+        var runs=confirmed.runs();executeLegacy(tenant,runs);
+        var out=new LinkedHashMap<>(confirmed.result());out.put("runs",runs);if(!runs.isEmpty())out.put("status","QUEUED");
         return out;
     }
-    private record Change(Map<String,Object> result,List<UUID> inputs) {}
+    private record Change(Map<String,Object> result,List<UUID> runs) {}
+    private Change planChange(TenantContext tenant,Map<String,Object> result,List<UUID> inputs,String kind){
+        return new Change(result,prepareRuns(tenant,inputs,kind));
+    }
 
     public Map<String,Object> rejectAdjustment(UUID id,String reason){
         if(reason==null||reason.isBlank())throw new IllegalArgumentException("请填写排除理由");
@@ -1134,11 +1153,11 @@ public class ParcelRelationImportService {
             int updated=relations.rejectAdjustment(tenant,id,reason,tenant.actor());
             if(updated!=1)throw new ConcurrentModificationException("该调整已被其他操作处理，请刷新");
             relations.event(tenant,"ADJUSTMENT_REJECTED",id.toString(),Map.of("reason",reason));
-            return new Change(Map.of("id",id,"state","REJECTED"),
-                shipment==null?List.<UUID>of():relations.inputsForShipment(tenant,List.of(shipment)));
+            return planChange(tenant,Map.of("id",id,"state","REJECTED"),
+                shipment==null?List.<UUID>of():relations.inputsForShipment(tenant,List.of(shipment)),"ADJUST_REJECT");
         });
-        var runs=recalculate(tenant,changed.inputs(),"ADJUST_REJECT");
-        var out=new LinkedHashMap<>(changed.result());out.put("runs",runs);
+        var runs=changed.runs();executeLegacy(tenant,runs);
+        var out=new LinkedHashMap<>(changed.result());out.put("runs",runs);if(!runs.isEmpty())out.put("status","QUEUED");
         return out;
     }
 
@@ -1173,10 +1192,10 @@ public class ParcelRelationImportService {
             if(inserted!=1)throw new ConcurrentModificationException("该收费行已被其他操作复核，请刷新");
             relations.event(tenant,"CONFIRMED".equals(decision)?"DUPLICATE_CONFIRMED":"DUPLICATE_REJECTED",
                 line.toString(),Map.of("canonical",canonical.toString(),"reason",reason));
-            return new Change(Map.of("id",line,"state",decision),relations.inputsForShipment(tenant,List.of(shipment)));
+            return planChange(tenant,Map.of("id",line,"state",decision),relations.inputsForShipment(tenant,List.of(shipment)),"DUPLICATE_REVIEW");
         });
-        var runs=recalculate(tenant,changed.inputs(),"DUPLICATE_REVIEW");
-        var out=new LinkedHashMap<>(changed.result());out.put("runs",runs);
+        var runs=changed.runs();executeLegacy(tenant,runs);
+        var out=new LinkedHashMap<>(changed.result());out.put("runs",runs);if(!runs.isEmpty())out.put("status","QUEUED");
         return out;
     }
 
@@ -1184,7 +1203,7 @@ public class ParcelRelationImportService {
         var tenant=access.current();
         var head=relations.inRead(tenant,()->relations.input(tenant,input));
         if(!"PUBLISHED".equals(head.get("status")))throw new IllegalArgumentException("只有已发布的输入才能重新复算");
-        return Map.of("id",input,"runs",recalculate(tenant,List.of(input),"RECALCULATE"));
+        return Map.of("id",input,"runs",recalculate(tenant,List.of(input),"RECALCULATE"),"status","QUEUED");
     }
 
     private Map<String,Object> resolveTarget(TenantContext tenant,Map<String,Object> adjustment,UUID targetRevision){
@@ -1204,12 +1223,25 @@ public class ParcelRelationImportService {
     }
 
     private List<UUID> recalculate(TenantContext tenant,List<UUID> inputs,String kind){
+        var runs=relations.inWrite(tenant,()->prepareRuns(tenant,inputs,kind));
+        executeLegacy(tenant,runs);
+        return runs;
+    }
+    private void executeLegacy(TenantContext tenant,List<UUID> runs){
+        if(dispatch!=null)return;
+        for(UUID run:runs){
+            var row=relations.inRead(tenant,()->relations.run(tenant,run));
+            executeRun(tenant,(UUID)row.get("input_revision_id"),run);
+        }
+    }
+    private List<UUID> prepareRuns(TenantContext tenant,List<UUID> inputs,String kind){
         var runs=new ArrayList<UUID>();
-        for(UUID input:new LinkedHashSet<>(inputs)){
+        var ordered=inputs.stream().distinct().sorted().toList();
+        for(UUID input:ordered)relations.lockInput(tenant,input);
+        for(UUID input:ordered){
             var head=relations.inRead(tenant,()->relations.input(tenant,input));
             if(!"PUBLISHED".equals(head.get("status")))continue;
             UUID run=relations.inWrite(tenant,()->prepareRun(tenant,input,true,kind));
-            executeRun(tenant,input,run);
             relations.inWrite(tenant,()->{
                 relations.event(tenant,"PARCEL_RELATION_RECALCULATE",input.toString(),Map.of("run",run.toString(),"trigger","D03"));
                 return null;

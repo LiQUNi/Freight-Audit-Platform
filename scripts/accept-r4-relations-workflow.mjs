@@ -4,6 +4,7 @@ import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {base,output} from './isolated.mjs';
+import {waitForPublishedInput} from './reconciliation-wait.mjs';
 
 const state=JSON.parse(readFileSync('work/r4/preview/state.json','utf8').replace(/^\uFEFF/,''));
 const users=JSON.parse(readFileSync('work/r4/preview/users.json','utf8').replace(/^\uFEFF/,''));
@@ -52,6 +53,7 @@ try{
  await page.screenshot({path:output+'/relations-preview-1366.png',fullPage:true});
  await page.locator('#relation-submit').click();
  await page.waitForURL(/\/relations\?input=/);
+ await waitForPublishedInput(page);
  await page.waitForFunction(()=>document.body.textContent.includes('合同应收合计'));
  const detailText=await page.locator('#relation-detail').innerText();
  for(const expected of ['132.96','84.60','24.12','CN001','CN002','9.12','MISSING_BASE_CHARGE','UNAUTHORIZED_SURCHARGE'])

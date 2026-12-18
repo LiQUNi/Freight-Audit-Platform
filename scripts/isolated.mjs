@@ -22,5 +22,5 @@ mkdirSync(output,{recursive:true});
 console.log(output);
 return {base,output};
 }
-const target=process.env.AUDIT_TASK==='S02-A'||process.env.AUDIT_TASK?.startsWith('R4-')?await import('./r4-isolated.mjs'):v3();
+const target=['S02-A','S02-B'].includes(process.env.AUDIT_TASK)||process.env.AUDIT_TASK?.startsWith('R4-')?await import('./r4-isolated.mjs'):v3();
 export const base=target.base,output=target.output;

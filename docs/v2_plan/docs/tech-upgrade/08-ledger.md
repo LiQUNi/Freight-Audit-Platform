@@ -1,6 +1,6 @@
 # 技术升级执行台账（唯一状态源）
 
-当前：用户已明确授权完整 S02 并单独批准 04-mq §3.2 保守互斥策略；Docker 权限已恢复。S02-A READY_TO_COMMIT，执行权、输入清单/资源行锁及身份重验已实现；最终121项0F/0E/8S和9组浏览器通过，正在Git门禁，未提交；B/C/D 未开始，S03/S04 未授权。S01 收口实际提交为 `643d6451bc1e02b65caaae53739d4a01c3f18533`。当前 `main`，用户已有 AGENTS.md 修改和计划目录从 v2_plan/ 移至 docs/v2_plan/ 的未提交改动，全部保留，不代为提交。接续见 `handoff/S02.md`。下表重复的 S01-A2/B/C NOT_STARTED 为原模板遗留，实际完成依据对应 PASSED 行、Git 提交和报告，不重做。原 R4 状态仍以原 docs/13 第12节为准。
+当前：用户已明确授权完整 S02 并单独批准 04-mq §3.2 保守互斥策略；Docker 权限已恢复。S02-A PASSED，提交07b99cd2303d4cded6f8aa05332cd851f8f61477；最终121项0F/0E/8S和9组浏览器通过；当前S02-B READY_TO_COMMIT；C/D 未开始，S03/S04 未授权。S01 收口实际提交为 `643d6451bc1e02b65caaae53739d4a01c3f18533`。当前 `main`，用户已有 AGENTS.md 修改和计划目录从 v2_plan/ 移至 docs/v2_plan/ 的未提交改动，全部保留，不代为提交。接续见 `handoff/S02.md`。下表重复的 S01-A2/B/C NOT_STARTED 为原模板遗留，实际完成依据对应 PASSED 行、Git 提交和报告，不重做。原 R4 状态仍以原 docs/13 第12节为准。
 
 | 批次 | 状态 | Base/实现 commit | 证据索引 | 阻塞/下一步 |
 |---|---|---|---|---|
@@ -13,8 +13,8 @@
 | S01-A2 | NOT_STARTED | — | — | A1 后 |
 | S01-B | NOT_STARTED | — | — | A2 后 |
 | S01-C | NOT_STARTED | — | — | B 后 |
-| S02-A | READY_TO_COMMIT | base `643d645`；待实现 commit | `reports/tech-upgrade/S02-A/20261217-100610/`；`handoff/S02-A.md` | 121项0F/0E/8S；MQ-01～08通过；9组浏览器通过；正在Git门禁 |
-| S02-B | NOT_STARTED | — | — | A 后 |
+| S02-A | PASSED | base `643d645`；实现 `07b99cd2303d4cded6f8aa05332cd851f8f61477` | `reports/tech-upgrade/S02-A/20261217-100610/`；`handoff/S02-A.md` | 121项0F/0E/8S；MQ-01～08通过；9组浏览器通过；本地提交完成 |
+| S02-B | READY_TO_COMMIT | base `07b99cd` | `reports/tech-upgrade/S02-B/20261217-140926/`；`handoff/S02-B-report.md` | MQ-09～17通过；137项0F/0E/8S；10组浏览器；3轮DB基线；Git门禁 |
 | S02-C | NOT_STARTED | — | — | B 后 |
 | S02-D | NOT_STARTED | — | — | C 后 |
 | S03-A | NOT_STARTED | — | — | S02 收口、另行授权 |
@@ -128,3 +128,25 @@
 - 2026-12-17T10:20Z～11:10Z / S01-C / NOT_STARTED→PASSED / HEAD `9affad2` / 新增门控性能对照（5000 案/1000 版本，20 预热+200 样本×3 轮：案件 Mapper p95 39.34/35.80/32.16 vs 旧 39.99/34.42/34.01；合同 12.66/12.09/12.33 vs 199.73 冷离群/11.91/11.73）与 MB-22 只读/无缓存/无双读/无 MQ Redis 检查；`verify` 99 项 0F/0E/8S（性能门控跳过）；4 组浏览器全通过；交接 `handoff/S01.md` / 证据 `reports/tech-upgrade/S01-C/20261217-102000/` / S01 阶段 PASSED，停止开发，等待 S02 授权。
 
 - 2026-12-17T10:18Z / S02-A / IN_PROGRESS→READY_TO_COMMIT / base643d645 / tested production fingerprint924C3C315522D26C36E4EAB93DB7D2D3EB43C9624DBCF5F3B964F148F5260398 / 最终verify退出0（121/0F/0E/8S）、9组浏览器退出0、真实35→37升级及重启恢复通过；报告reports/tech-upgrade/S02-A/20261217-100610/summary.md SHA256 AD163528F61D71C5FE71A5D7189D3100DA0B1C3013322D8A31B5F1D3B5E92552，artifacts.sha256 SHA256 92A389C44DC6DA908113A659C0CBCFD28A22164896E93532A979CC7B2EC820E2（证据本地保存，忽略大文件，文档报告副本handoff/S02-A.md）。未授权LIVE/IDEA与原容量/性能门控项不计PASS，完整S02负载与故障留C/D。下一动作本地A提交、登记SHA、开B卡。
+
+- 2026-12-17T13:19:27.6686069Z / S02-A PASSED / 实际commit07b99cd2303d4cded6f8aa05332cd851f8f61477；28个白名单文件，staged diff check通过，用户AGENTS与旧计划删除未暂存。S02-B IN_PROGRESS，工作卡handoff/S02-B-work-card.md；无MQ/Redis。
+
+- 2026-12-17T13:21:32.7074610Z / S02-B IN_PROGRESS / base07b99cd / 已按卡实现V38持久dispatch表，真实PG契约red（缺表，exit1）→green（1项0F/0E/0S，exit0）。日志reports/tech-upgrade/S02-B/resume/test-results/dispatch-schema-{red,green}.log。仅该局部通过，无B完成提交；dispatcher/数据库额度/重试/202/UI与MQ-09～17整体尚未完成。恢复入口handoff/S02-B.md，下一动作持久调度Repository及原子业务接入，不启动C。
+
+- 2026-12-17T13:39:13.7766761Z / S02-B IN_PROGRESS / 新增持久request Repository、V39租户容量锁、V40短事务跨JVM领取（全局2/租户1）、有界worker；真实dispatch-slots.log 3项0F/0E/0S；async-http.log 1项通过真实非owner runtime HTTP202→异步发布→重复200。已接confirm/resume/调整/重复全部prepare，事实与多input意图同事务，Controller 202/保留duplicate200，页面单轮询/多任务/停止和重试。原兼容回归首次34项2F：测试误将已发布重复当202、观察COMPLETED早于dispatch DONE；按明确202合同保留duplicate200且等待两边终态，async-compatibility-retest.log 34项0F/0E/1S。后续请求generation/重试/有界池等又有源码变更，不能用该旧局部结果作最终验收；正在verify-first-async.log，全量未结束、浏览器/故障/负载尚未验，禁止B完成提交或进入C。
+
+- 2026-12-17T13:54:41.9255028Z / S02-B 白名单必要依赖修复 / MQ-10真实可选target确认入口尚未到达第二dispatch failpoint，HTTP400；diagnostic日志S02_FAILPOINT_RESPONSE显示“只能关联原始收费”。调用链confirmAdjustment(target=null)→resolveTarget→ParcelRelationRepository.resolveOriginal：SQL已约束rc.line_kind=ORIGINAL却未SELECT该字段，后续target.get(line_kind)为null误拒绝。只增加rc.line_kind投影，不改原始收费资格/金额/角色/状态机，保持原JOIN/space/排序；补多input第二意图失败整体回滚/恢复真实API测试。无新增产品决策。
+
+- 2026-12-17T14:04:46.1461515Z / S02-B MQ-11真并发重复导入反例dispatch-identical-red.log：两个请求均在同一隔离DB插入dataset之前受控等待，释放后第二个从dataset ON CONFLICT得到已有dataset/input，却继续insertWarehouse，违反同input/shipment修订唯一键，HTTP500。最小修复confirm两处已有input分支统一锁input并复用原active/已发布结果，避免重写来源；不改hash、收费身份、金额、规则或状态机。同时request对已有活跃dispatch只复用，不抢有效执行租约；不是扩大产品范围。
+
+- 2026-12-17T14:12:05.2174653Z / S02-B MQ-13浏览器真实网络中断反例 / s02-async-workflow-red.log：已排队且旧发布可见，但#message显示Failed to fetch而非中文提示。只修改pollRelations网络catch中文文案，不改变API错误/权限/资金；当前verify-final-db.log编译/资源复制发生于该JS修复之前，不能称该日志覆盖最终UI源码。后续最终同构建完整验证与浏览器复验，禁止此处计B完成。
+
+- 2026-12-17T14:34:10.2253879Z / S02-B MQ-16真实SQLSTATE40001反例 / dispatch-real-transient-retest.log及临时TC只读实查：r=FAILED,error=CannotAcquireLockException,offset=500/1200；d=DEAD,attempts=1,EXECUTION_REJECTED，sequence=501。原A executeRun在故障状态/审计/告警原子落库后将非IllegalStateException包装为IllegalStateException；新worker只在直接DataAccessException分支识别，丢失内层瞬时分类。只补worker对cause链Transient/Recoverable DataAccess及限定SQLSTATE的识别，保留A外部错误语义、3次上限和checkpoint，不对任意Runtime自动重试。此前序列test_transient_row在运行角色bootstrap之后才创建，已单独给该测试序列USAGE/SELECT（前置assert无权限），未扩大生产runtime授权。最终源码变更后须重新全量/同构建浏览器，不能引用30502D JAR称已覆盖此修复。
+
+- 2026-12-17T15:02:43.7994923Z / S02-B仍IN_PROGRESS / cause链瞬时分类修复后真实40001/500检查点/attempts2与1200无重复 green通过；最终全量verify-final-cause.log正在运行，生产源指纹6BBB21A17CBAF748C326F4619EABB525E2C012CB1FF265078E91772ED6DBF844。137当前用例尚待最终全量，旧136两轮不代替。恢复入口handoff/S02-B.md最新15:01UTC节；原普通实例未动，无B完成commit、无C/D启动，无外部授权阻塞。
+
+- 2026-12-18T02:04:00.3386025Z / S02-B IN_PROGRESS / 核对真实HEAD仍07b99cd、无B暂存/commit；verify-final-cause.log退出0，137/0F/0E/8S，JAR39629F0A86F485AD0BFE5F7358DC64EFAE8A29C6EB1ADDCD9E14C55C36DE9A56已部署隔离8096/55441/V42。9组同构建浏览器退出0（async/关系/调整/互斥/案件/合同/安全/图片/账单表），旧async red退出1保留且不计PASS。尚缺最后真实重启浏览器、3轮DB baseline、证据收口与本地提交；C/D仍未启动。用户状态询问为继续任务中的核查，没有暂停/取消授权。
+
+- 2026-12-18T02:05:57.6945421Z / S02-B验收环境接续 / 最后重启浏览器在隔离预检查发现DockerDesktopLinuxEngine管道不存在，退出1、未进入业务造数；已保存faults/recovery-environment-unavailable*，不计PASS。自主从已安装DockerDesktop用户目录隐藏启动，恢复29.8.2；只读核对原audit-r4-preview-pg标签r4-isolated、127.0.0.1:55441、原volume236928c...仍在，8096无监听。用相同Jar39629F0...调用Start-R4Preview -Reuse，未清库/重建volume，未触及8086/8087。继续最后重启验收与DB基线，无需重新授权。
+
+- 2026-12-18T02:12:36.9561603Z / S02-B IN_PROGRESS→READY_TO_COMMIT / MQ-09～17验收完成；最终137项0F/0E/8S、10组同构建普通账号浏览器退出0，3轮×5次1200票DB基线成功0错0超时，提交P95 1778.782/1520.831/494.076ms，端到端P95 5758.369/4622.043/2582.351ms（含观察延迟，不替代十万票，不称生产容量）。正式报告summary.md SHA047DCD77D19692DF1217D98F9C263F3D451E2DCF56EDDF85893FE8D3E1BD8FA0；artifacts.sha256 SHA46588DC798DE31ED7DE7768CBC6C466455CF2599FCC5E5155FEF62EC4650BFB1；副本handoff/S02-B-report.md。main仍base07b99cd，无B commit。下一动作显式暂存、核查diff/秘密/源一致、本地B提交，再开C卡。

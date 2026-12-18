@@ -4,6 +4,7 @@ import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {base,output} from './isolated.mjs';
+import {waitForPublishedInput} from './reconciliation-wait.mjs';
 
 const state=JSON.parse(readFileSync('work/r4/preview/state.json','utf8').replace(/^\uFEFF/,''));
 const users=JSON.parse(readFileSync('work/r4/preview/users.json','utf8').replace(/^\uFEFF/,''));
@@ -56,6 +57,7 @@ try{
  await page.waitForFunction(()=>document.querySelector('#relation-preview')?.textContent.includes('票运单'));
  await page.locator('#relation-submit').click();
  await page.waitForURL(/\/relations\?input=/);
+ await waitForPublishedInput(page);
  await waitText(page,'可建案的已确认差额');
  const eligibleText=await page.locator('#relation-detail').innerText();
  assert.ok(eligibleText.includes('9.12'),'eligible 9.12');

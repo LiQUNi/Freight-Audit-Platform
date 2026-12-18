@@ -1,0 +1,76 @@
+package com.example.freightaudit.ingestion;
+
+import com.example.freightaudit.reconciliation.ReconciliationDispatchRepository;
+import com.example.freightaudit.security.TenantAccess;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+/** DB dispatch mode: durable occupancy is allocated by PostgreSQL, not by this pool. */
+@Component
+public class ReconciliationDispatchWorker {
+    private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(ReconciliationDispatchWorker.class);
+    private final ReconciliationDispatchRepository dispatch;
+    private final ParcelRelationImportService importer;
+    private final TenantAccess access;
+    private final boolean enabled;
+    private final String owner=UUID.randomUUID().toString();
+    private final AtomicInteger active=new AtomicInteger();
+    private final ExecutorService pool=new ThreadPoolExecutor(2,2,0L,TimeUnit.MILLISECONDS,
+        new SynchronousQueue<>(),new ThreadPoolExecutor.AbortPolicy());
+    public ReconciliationDispatchWorker(ReconciliationDispatchRepository dispatch,ParcelRelationImportService importer,TenantAccess access,
+            @Value("${audit.reconciliation.dispatch-enabled:true}") boolean enabled,
+            @Value("${audit.bootstrap-only:false}") boolean bootstrap){
+        this.dispatch=dispatch;this.importer=importer;this.access=access;this.enabled=enabled&&!bootstrap;
+    }
+    @Scheduled(fixedDelayString="${audit.reconciliation.poll-ms:1000}")
+    public void poll(){
+        if(!enabled)return;
+        try{
+            while(active.get()<2){
+                var claim=dispatch.claim(owner);
+                if(claim==null)return;
+                String space=claim.get("space").toString();UUID id=(UUID)claim.get("id");
+                active.incrementAndGet();
+                try{pool.submit(()->execute(space,id));}
+                catch(RejectedExecutionException stopped){active.decrementAndGet();dispatch.finish(space,id,owner,true);return;}
+            }
+        }catch(org.springframework.dao.DataAccessException unavailable){log.warn("数据库复算调度暂不可用：{}",unavailable.getClass().getSimpleName());}
+    }
+    private void execute(String space,UUID id){
+        boolean temporary=false;
+        String code="EXECUTION_REJECTED",diagnostic="复算执行未完成，请查看任务诊断后重试";
+        try{
+            var row=dispatch.claimed(space,id,owner);
+            if(row==null)return;
+            var tenant=access.worker(space,(String)row.get("actor"),(String)row.get("organization_role"));
+            importer.executeRun(tenant,(UUID)row.get("input_revision_id"),(UUID)row.get("run_id"),(String)row.get("trigger_kind"));
+        }catch(org.springframework.dao.DataAccessException databaseFailure){temporary=retryable(databaseFailure);code="DATABASE_FAILURE";diagnostic="数据库执行失败，请检查任务后重试";}
+        catch(org.springframework.security.access.AccessDeniedException revoked){code="AUTH_REVOKED";diagnostic="请求账号或工作空间权限已失效，请恢复授权后手工继续或重新复算";}
+        catch(IllegalArgumentException rejected){code="INPUT_REJECTED";diagnostic=Objects.toString(rejected.getMessage(),"输入不符合复算要求，请重新复算");if(diagnostic.length()>500)diagnostic=diagnostic.substring(0,500);}
+        catch(RuntimeException rejected){
+            temporary=retryable(rejected);
+            if(temporary){code="DATABASE_FAILURE";diagnostic="数据库执行暂时失败，等待有限重试";}
+            log.warn("复算调度未完成 dispatch={} cause={}",id,rejected.getClass().getSimpleName());
+        }
+        finally{
+            try{dispatch.finish(space,id,owner,temporary,code,diagnostic);}
+            catch(org.springframework.dao.DataAccessException unavailable){log.warn("复算调度结果待恢复 dispatch={}",id);}
+            finally{org.springframework.security.core.context.SecurityContextHolder.clearContext();active.decrementAndGet();}
+        }
+    }
+    private static boolean retryable(Throwable failure){
+        for(Throwable cause=failure;cause!=null;cause=cause.getCause()){
+            if(cause instanceof org.springframework.dao.TransientDataAccessException||cause instanceof org.springframework.dao.RecoverableDataAccessException)return true;
+            if(cause instanceof java.sql.SQLException sql){
+                String state=Objects.toString(sql.getSQLState(),"");
+                if(state.startsWith("08")||state.startsWith("40")||state.startsWith("53")||state.startsWith("57P")||state.equals("55P03")||state.equals("P0206"))return true;
+            }
+        }
+        return false;
+    }
+    @jakarta.annotation.PreDestroy public void close(){pool.shutdown();}
+}

@@ -25,7 +25,7 @@ async function api(url,options={}){
  const res=await fetch(url,options);
  if(res.redirected&&res.url.includes('/login')){location.href='/login';throw Error('请重新登录')}
  const body=await res.json().catch(()=>({}));
- if(!res.ok)throw Error(body.detail||'无法读取记录，请检查权限或刷新后重试');
+ if(!res.ok){const error=Error(body.detail||'无法读取记录，请检查权限或刷新后重试');error.status=res.status;throw error;}
  return body;
 }
 async function send(url,fields){
@@ -145,10 +145,50 @@ function casePanel(list,canWrite){
  });
  return box('可建案的已确认差额',table('运单|费目|账单/行|原始金额|确认差额|剩余可建案|操作',rows,'1150px'));
 }
+let relationPollTimer=null,relationPollGeneration=0,relationPollAbort=null;
+window.addEventListener('pagehide',()=>{clearTimeout(relationPollTimer);relationPollAbort?.abort();relationPollGeneration++;});
+function relationSubmission(result){
+ const ids=result.runs||(result.run?[result.run]:[]);
+ if(ids.length){params.set('runs',ids.join(','));history.replaceState(null,'',location.pathname+'?'+params);}
+ warn(Error('已提交复算任务，请查看排队与执行进度；提交成功不表示复算完成。'));
+}
+function pollRelations(id,canWrite,run,generation){
+ const controller=relationPollAbort;
+ const ids=[...new Set([run.id,...String(params.get('runs')||'').split(',')])].filter(x=>/^[0-9a-f-]{36}$/i.test(x));
+ if(!ids.length)return;
+ let rounds=0;
+ const later=()=>{relationPollTimer=setTimeout(tick,Math.min(5000,1000+rounds*250));};
+ const tick=async()=>{
+  if(generation!==relationPollGeneration||document.visibilityState==='hidden'){if(generation===relationPollGeneration)later();return;}
+  try{
+   const rows=await Promise.all(ids.map(value=>api('/api/relations/runs/'+enc(value),{signal:controller.signal})));
+   if(generation!==relationPollGeneration)return;
+   const host=$('#relation-tasks');
+   if(host)host.innerHTML=rows.map(r=>'<p>'+link('/relations?input='+enc(r.input),'复算 '+String(r.id).slice(0,8))+' · '+status(r.status)+' · '+Number(r.offset||0)+' / '+Number(r.total||0)+' 票'+(r.error?' · '+esc(r.error):'')+'</p>').join('');
+   const current=rows.find(r=>r.id===run.id);
+   if(current&&(current.status!==run.status||Number(current.offset)!==Number(run.offset)||current.cancelRequested!==run.cancelRequested)){
+    await relationDetail(id,canWrite);return;
+   }
+   if(rows.some(r=>['QUEUED','RUNNING'].includes(r.status))&&++rounds<360)later();
+   else if(rounds>=360)warn(Error('任务仍在后台处理，请刷新页面继续查看进度。'));
+  }catch(error){
+   if(generation!==relationPollGeneration)return;
+   warn(error.status?error:Error('任务状态读取失败，请检查网络后重试'));
+   const host=$('#relation-tasks');
+   if(host&&![401,403,404].includes(error.status)){
+    const retry=document.createElement('button');retry.type='button';retry.textContent='重试读取任务状态';
+    retry.onclick=()=>{retry.remove();rounds=0;later();};host.append(retry);
+   }
+  }
+ };
+ later();
+}
 async function relationDetail(id,canWrite){
+ clearTimeout(relationPollTimer);relationPollAbort?.abort();relationPollAbort=new AbortController();const generation=++relationPollGeneration;
  const offset=Math.max(0,Number(params.get('offset'))||0),limit=20;
  const data=await api('/api/relations/'+enc(id)+'?offset='+offset+'&limit='+limit);
  const eligible=await api('/api/cases/eligible?input='+enc(id)+'&offset='+offset+'&limit='+limit);
+ if(generation!==relationPollGeneration)return;
  const t=data.totals||{};
  const run=data.run||{};
  const runProgress=run.id?('检查点 '+Number(run.offset||0)+' / '+Number(run.total||0)+' 票'):'尚无批次';
@@ -180,20 +220,21 @@ async function relationDetail(id,canWrite){
   (offset+limit<Number(data.total||0)?link('?input='+enc(id)+'&offset='+(offset+limit),'下一页','btn quiet'):'')+'</div>';
  const unmatched=(data.unmatched||[]).length?box('未匹配运单的收费行',table('账单号|行号|费目|金额|结论',
   (data.unmatched||[]).map(c=>[esc(c.statement_number),esc(c.external_line_id),esc(c.fee_code),money(c.original_amount)+' 元',(c.assessments||[]).map(assessmentLine).join('<br>')]))):'';
- $('#relation-detail').innerHTML=box('本次复算 · '+esc(data.input.name||''),runPanel+kpi+versions+recalc+
+ $('#relation-detail').innerHTML=box('本次复算 · '+esc(data.input.name||''),runPanel+'<div id="relation-tasks" role="status"></div>'+kpi+versions+recalc+
   table('运单号|交运日|合同版本|计费重|合同应收|账单原始与结论|计算说明',rows,'1100px')+pager)+
   adjustmentPanel(data.adjustments)+duplicatePanel(data.duplicates)+unmatched+casePanel(eligible,canWrite);
+ pollRelations(id,canWrite,run,generation);
  if(!canWrite)return;
  const resumeButton=$('#relation-resume');
  if(resumeButton)resumeButton.onclick=async()=>{
   resumeButton.disabled=true;
-  try{await send('/api/relations/runs/'+enc(run.id)+'/resume',{});location.reload();}
+  try{const r=await send('/api/relations/runs/'+enc(run.id)+'/resume',{});relationSubmission(r);await relationDetail(id,canWrite);}
   catch(err){warn(err);resumeButton.disabled=false}
  };
  const cancelBatch=$('#relation-cancel');
  if(cancelBatch)cancelBatch.onclick=async()=>{
   cancelBatch.disabled=true;
-  try{await send('/api/relations/runs/'+enc(run.id)+'/cancel',{});location.reload();}
+  try{await send('/api/relations/runs/'+enc(run.id)+'/cancel',{});await relationDetail(id,canWrite);}
   catch(err){warn(err);cancelBatch.disabled=false}
  };
  document.querySelectorAll('#relation-detail .case-form').forEach(form=>{
@@ -208,7 +249,7 @@ async function relationDetail(id,canWrite){
  });
  $('#relation-detail .recalc-form').onsubmit=async e=>{
   e.preventDefault();const button=e.currentTarget.querySelector('button');button.disabled=true;
-  try{await send('/api/relations/'+enc(id)+'/recalculate',{});location.reload();}
+  try{const r=await send('/api/relations/'+enc(id)+'/recalculate',{});relationSubmission(r);await relationDetail(id,canWrite);}
   catch(err){warn(err);button.disabled=false;}
  };
  document.querySelectorAll('#relation-detail .adjust-form').forEach(form=>{
@@ -218,8 +259,8 @@ async function relationDetail(id,canWrite){
    try{
     const fields={reason:data.get('reason')||''};
     if(decision==='confirm')fields.target=form.dataset.target||null;
-    await send('/api/relations/adjustments/'+enc(form.dataset.id)+'/'+(decision==='reject'?'reject':'confirm'),fields);
-    location.reload();
+    const r=await send('/api/relations/adjustments/'+enc(form.dataset.id)+'/'+(decision==='reject'?'reject':'confirm'),fields);
+    relationSubmission(r);await relationDetail(id,canWrite);
    }catch(err){warn(err)}
   };
  });
@@ -228,9 +269,9 @@ async function relationDetail(id,canWrite){
    e.preventDefault();
    const decision=e.submitter?e.submitter.value:'CONFIRMED',data=new FormData(form);
    try{
-    await send('/api/relations/duplicates/'+enc(form.dataset.revision)+'/review',
+    const r=await send('/api/relations/duplicates/'+enc(form.dataset.revision)+'/review',
      {decision:decision,canonical:form.dataset.canonical,reason:data.get('reason')||''});
-    location.reload();
+    relationSubmission(r);await relationDetail(id,canWrite);
    }catch(err){warn(err)}
   };
  });
@@ -265,7 +306,7 @@ async function relations(w){
    const button=$('#relation-submit');button.disabled=true;
    try{
     const r=await api(hash?'/api/relations/import':'/api/relations/preview',{method:'POST',headers:{'X-CSRF-TOKEN':csrf},body:data});
-    if(r.id){location.href='/relations?input='+r.id;return}
+    if(r.id){location.href='/relations?input='+enc(r.id)+(r.run?'&runs='+enc(r.run):'');return}
     hash=r.hash;
     $('#relation-preview').innerHTML='<strong>预览：</strong>'+r.shipments+' 票运单，'+r.charges+' 条收费（'+r.statements+' 张账单，'+r.adjustments+' 条待关联调整），'+r.unknownTracking+' 条未知运单，'+r.uncoveredShipments+' 票日期无合同版本。'+
      ((r.contracts||[]).length?'<br>合同版本：'+r.contracts.map(c=>esc(String(c.from)+' ~ '+String(c.through))+'（'+esc(c.peakBillingMode==='BUNDLED_IN_BASE'?'旺季并入 BASE':'旺季单列')+'）').join('；'):'')+
@@ -418,7 +459,7 @@ async function renderBill(id){
   };
   $('#bill-confirm').onclick=async()=>{
    if(!confirm('确认后账单明细写入收费关系并按已发布合同复算，是否继续？'))return;
-   try{const r=await api('/api/relations/bills/'+enc(id)+'/confirm',{method:'POST',headers:{'X-CSRF-TOKEN':csrf}});location.href='/relations?input='+r.id}
+   try{const r=await api('/api/relations/bills/'+enc(id)+'/confirm',{method:'POST',headers:{'X-CSRF-TOKEN':csrf}});location.href='/relations?input='+enc(r.id)+(r.run?'&runs='+enc(r.run):'')}
    catch(err){warn(err)}
   };
  }

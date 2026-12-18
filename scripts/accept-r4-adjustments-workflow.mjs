@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {base,output} from './isolated.mjs';
+import {waitForPublishedInput} from './reconciliation-wait.mjs';
 
 const state=JSON.parse(readFileSync('work/r4/preview/state.json','utf8').replace(/^\uFEFF/,''));
 const users=JSON.parse(readFileSync('work/r4/preview/users.json','utf8').replace(/^\uFEFF/,''));
@@ -41,6 +42,7 @@ async function importInput(page,name,bills){
  assert.match(preview,/1 票运单/);
  await page.locator('#relation-submit').click();
  await page.waitForURL(/\/relations\?input=/);
+ await waitForPublishedInput(page);
  await page.waitForFunction(()=>document.body.textContent.includes('调整后净计费'));
  return preview;
 }
@@ -78,6 +80,7 @@ try{
  await page.locator('.adjust-form input[name=reason]').fill('补收对应十月基础费，确认关联');
  await page.locator('.adjust-form button[value=confirm]').click();
  await page.waitForFunction(()=>document.body.textContent.includes('已关联生效'),null,{timeout:20000});
+ await waitForPublishedInput(page);
  const confirmedText=await page.locator('#relation-detail').innerText();
  assert.ok(confirmedText.includes('已关联生效'),'adjustment confirmed');
  assert.ok(confirmedText.includes('调整后净计费')&&confirmedText.includes('10.00 元'),'net billing 10');
@@ -93,6 +96,7 @@ try{
  await page.locator('.duplicate-form input[name=reason]').fill('与十月基础费为同一收费的重复列支');
  await page.locator('.duplicate-form button[value=CONFIRMED]').click();
  await page.waitForFunction(()=>document.body.textContent.includes('已确认重复'),null,{timeout:20000});
+ await waitForPublishedInput(page);
  const duplicateConfirmed=await page.locator('#relation-detail').innerText();
  assert.ok(duplicateConfirmed.includes('已确认重复'),'duplicate confirmed');
  assert.ok(duplicateConfirmed.includes('1 条 / 10.00 元'),'disputable duplicate amount');

@@ -423,7 +423,7 @@ public class ParcelRelationRepository {
 
     public Map<String,Object> resolveOriginal(TenantContext tenant,String carrier,String statement,String line){
         var rows=jdbc.queryForList("""
-            select rc.id,rc.charge_line_id,rc.revision,rc.shipment_id,rc.currency,rc.fee_code,rc.original_amount
+            select rc.id,rc.charge_line_id,rc.revision,rc.shipment_id,rc.currency,rc.fee_code,rc.original_amount,rc.line_kind
             from carrier_statement rst
             join charge_line rl on rl.space=rst.space and rl.statement_id=rst.id
             join charge_revision rc on rc.space=rl.space and rc.charge_line_id=rl.id and rc.line_kind='ORIGINAL'

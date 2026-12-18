@@ -27,10 +27,11 @@ public class ParcelRelations {
 
     @PostMapping("/api/relations/import")
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','LOGISTICS')")
-    Map<String,Object> confirm(@RequestParam String name,@RequestParam String carrier,@RequestParam String contract,
+    org.springframework.http.ResponseEntity<Map<String,Object>> confirm(@RequestParam String name,@RequestParam String carrier,@RequestParam String contract,
             @RequestParam MultipartFile warehouse,@RequestParam MultipartFile bills,
             @RequestParam(defaultValue="") String confirmation){
-        return service.confirm(name,carrier,contract,warehouse,bills,confirmation);
+        var result=service.confirm(name,carrier,contract,warehouse,bills,confirmation);
+        return org.springframework.http.ResponseEntity.status(Boolean.TRUE.equals(result.get("duplicate"))?200:202).body(result);
     }
 
     @GetMapping("/api/relations/{id}")
@@ -40,6 +41,7 @@ public class ParcelRelations {
     }
 
     @PostMapping("/api/relations/adjustments/{id}/confirm")
+    @ResponseStatus(org.springframework.http.HttpStatus.ACCEPTED)
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','LOGISTICS')")
     Map<String,Object> confirmAdjustment(@PathVariable UUID id,@RequestParam(required=false) UUID target,
             @RequestParam(defaultValue="") String reason){
@@ -47,12 +49,14 @@ public class ParcelRelations {
     }
 
     @PostMapping("/api/relations/adjustments/{id}/reject")
+    @ResponseStatus(org.springframework.http.HttpStatus.ACCEPTED)
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','LOGISTICS')")
     Map<String,Object> rejectAdjustment(@PathVariable UUID id,@RequestParam String reason){
         return service.rejectAdjustment(id,reason);
     }
 
     @PostMapping("/api/relations/duplicates/{revision}/review")
+    @ResponseStatus(org.springframework.http.HttpStatus.ACCEPTED)
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','LOGISTICS','REVIEWER')")
     Map<String,Object> reviewDuplicate(@PathVariable UUID revision,@RequestParam String decision,
             @RequestParam(required=false) UUID canonical,@RequestParam String reason){
@@ -60,6 +64,7 @@ public class ParcelRelations {
     }
 
     @PostMapping("/api/relations/{id}/recalculate")
+    @ResponseStatus(org.springframework.http.HttpStatus.ACCEPTED)
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','LOGISTICS')")
     Map<String,Object> recalculate(@PathVariable UUID id){
         return service.recalculate(id);
@@ -69,6 +74,7 @@ public class ParcelRelations {
     Map<String,Object> run(@PathVariable UUID run){return service.runStatus(run);}
 
     @PostMapping("/api/relations/runs/{run}/resume")
+    @ResponseStatus(org.springframework.http.HttpStatus.ACCEPTED)
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','LOGISTICS')")
     Map<String,Object> resume(@PathVariable UUID run){return service.resume(run);}
 

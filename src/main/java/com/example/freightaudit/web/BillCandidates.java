@@ -45,6 +45,7 @@ public class BillCandidates {
     }
 
     @PostMapping("/api/relations/bills/{id}/confirm")
+    @ResponseStatus(org.springframework.http.HttpStatus.ACCEPTED)
     Map<String,Object> confirm(@PathVariable UUID id){return bills.confirm(id);}
 
     @GetMapping("/api/relations/bills/{id}/source")

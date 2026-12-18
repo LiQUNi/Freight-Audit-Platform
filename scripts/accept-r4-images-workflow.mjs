@@ -3,6 +3,7 @@ import {readFileSync,writeFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {base,output} from './isolated.mjs';
+import {waitForPublishedInput} from './reconciliation-wait.mjs';
 const browser=await chromium.launch(),password=randomUUID(),errors=[];
 const names=['img_owner','img_other'].map(x=>x+'_'+randomUUID().slice(0,8));
 const report={base,synthetic:true,modelCalls:0,names,errors};
@@ -87,6 +88,7 @@ try{
  await owner.waitForFunction(()=>document.querySelector('#relation-preview')?.textContent.includes('票运单'));
  await owner.locator('#relation-submit').click();
  await owner.waitForURL(/\/relations\?input=/);
+ await waitForPublishedInput(owner);
  await owner.waitForFunction(()=>document.body.textContent.includes('合同应收合计'));
  // 4. Bill original: upload an image, type the lines, confirm into charge facts.
  await owner.locator('#bill-upload').waitFor();
@@ -118,8 +120,9 @@ try{
  const previousInput=new URL(owner.url()).searchParams.get('input');
  const confirmResponse=owner.waitForResponse(r=>r.url().includes('/api/relations/bills/')&&r.url().endsWith('/confirm')&&r.request().method()==='POST');
  await owner.locator('#bill-confirm').click();
- assert.equal((await confirmResponse).status(),200);
+ assert.equal((await confirmResponse).status(),202);
  await owner.waitForURL(url=>url.searchParams.get('input')&&url.searchParams.get('input')!==previousInput);
+ await waitForPublishedInput(owner);
  await owner.waitForFunction(()=>document.body.textContent.includes('合同应收合计'));
  const bills=await (await owner.request.get(base+'/api/relations/bills')).json();
  const confirmed=bills.find(b=>b.statement_number==='S-IMG-1');

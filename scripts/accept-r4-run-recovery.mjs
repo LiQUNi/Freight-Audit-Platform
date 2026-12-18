@@ -4,6 +4,7 @@ import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {base,output} from './isolated.mjs';
+import {waitForPublishedInput} from './reconciliation-wait.mjs';
 
 // D09 browser acceptance: chunked batches survive a process restart, resume from the
 // durable checkpoint, publish atomically and can be cancelled without faking a state.
@@ -59,6 +60,7 @@ try{
  await page.waitForFunction(()=>document.querySelector('#relation-preview')?.textContent.includes('票运单'),null,{timeout:120000});
  await page.locator('#relation-submit').click();
  await page.waitForURL(/\/relations\?input=/,{timeout:300000});
+ await waitForPublishedInput(page);
  await page.waitForFunction(()=>document.body.textContent.includes('合同应收合计'),null,{timeout:300000});
  const input=new URL(page.url()).searchParams.get('input');
  const detail=await page.locator('#relation-detail').innerText();
@@ -97,7 +99,7 @@ try{
  await page.screenshot({path:output+'/run-interrupted-1366.png',fullPage:true});
  const resumed=page.waitForResponse(response=>response.url().includes('/resume'));
  await page.locator('#relation-resume').click();
- assert.equal((await resumed).status(),200);
+ assert.equal((await resumed).status(),202);
  await page.waitForFunction(()=>document.body.textContent.includes('批次 已完成'),null,{timeout:300000});
  panel=await page.locator('#relation-detail').innerText();
  assert.match(panel,/检查点 1200 \/ 1200 票/,'resumed to the end');
