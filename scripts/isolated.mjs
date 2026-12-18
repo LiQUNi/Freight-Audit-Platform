@@ -22,5 +22,5 @@ mkdirSync(output,{recursive:true});
 console.log(output);
 return {base,output};
 }
-const target=['S02-A','S02-B','S02-C','S02-D'].includes(process.env.AUDIT_TASK)||process.env.AUDIT_TASK?.startsWith('R4-')?await import('./r4-isolated.mjs'):v3();
+const target=['S02-A','S02-B','S02-C','S02-D','S03-D'].includes(process.env.AUDIT_TASK)||process.env.AUDIT_TASK?.startsWith('R4-')?await import('./r4-isolated.mjs'):v3();
 export const base=target.base,output=target.output;

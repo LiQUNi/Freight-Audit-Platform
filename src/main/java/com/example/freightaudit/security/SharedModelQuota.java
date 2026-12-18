@@ -43,7 +43,7 @@ public class SharedModelQuota {
 
     public String readiness() {
         if(!"shared".equals(mode))return "local";
-        if(!"ready".equals(readiness))checkReady();
+        checkReady();
         return readiness;
     }
 

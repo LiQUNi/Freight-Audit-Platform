@@ -5,7 +5,7 @@ import {execFileSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {base,output} from './isolated.mjs';
 
-assert(['S02-A','S02-B','S02-C','S02-D'].includes(process.env.AUDIT_TASK));
+assert(['S02-A','S02-B','S02-C','S02-D','S03-D'].includes(process.env.AUDIT_TASK));
 const state=JSON.parse(readFileSync('work/r4/preview/state.json','utf8').replace(/^\uFEFF/,''));
 const username='s02_'+randomUUID().slice(0,8),password=randomUUID(),errors=[];
 const report={base,output,synthetic:true,username,steps:[],api:[],errors,jarSha256:state.sha256};

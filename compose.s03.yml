@@ -1,0 +1,157 @@
+name: freight-audit-s03
+services:
+  postgres:
+    image: postgres:16-alpine
+    labels: {audit.scope: s03-isolated}
+    environment:
+      POSTGRES_USER: freight
+      POSTGRES_PASSWORD: ${S03_OWNER_PASSWORD:?compose env 缺少 S03_OWNER_PASSWORD}
+      POSTGRES_DB: audit_s03
+    ports: ["127.0.0.1:${S03_DB_PORT:-55443}:5432"]
+    volumes: ["s03-pg-data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U freight -d audit_s03"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  rabbitmq:
+    image: rabbitmq:4.4.2-alpine
+    labels: {audit.scope: s03-isolated}
+    environment:
+      RABBITMQ_DEFAULT_USER: ${S03_BROKER_USER:?compose env 缺少 S03_BROKER_USER}
+      RABBITMQ_DEFAULT_PASS: ${S03_BROKER_PASSWORD:?compose env 缺少 S03_BROKER_PASSWORD}
+    ports: ["127.0.0.1:${S03_RABBIT_PORT:-56798}:5672"]
+    volumes: ["s03-rabbit-data:/var/lib/rabbitmq"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  redis:
+    image: redis:7
+    labels: {audit.scope: s03-isolated}
+    environment:
+      REDISCLI_AUTH: ${S03_REDIS_PASSWORD:?compose env 缺少 S03_REDIS_PASSWORD}
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always", "--maxmemory", "64mb", "--maxmemory-policy", "noeviction", "--requirepass", "${S03_REDIS_PASSWORD}"]
+    ports: ["127.0.0.1:${S03_REDIS_PORT:-56380}:6379"]
+    volumes: ["s03-redis-data:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "--no-auth-warning", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile.jar
+      args: {JAR_FILE: target/freight-audit-platform-1.0.0.jar}
+    image: java-freight-audit:s03
+    labels: {audit.scope: s03-isolated}
+    depends_on:
+      postgres: {condition: service_healthy}
+    environment:
+      DATABASE_URL: jdbc:postgresql://postgres:5432/audit_s03?reWriteBatchedInserts=true
+      DB_USER: freight
+      DB_PASSWORD: ${S03_OWNER_PASSWORD}
+      FLYWAY_ENABLED: "true"
+      BATCH_SCHEMA_INITIALIZE: always
+      BOOTSTRAP_ONLY: "true"
+      RUNTIME_DB_USER: audit_s03_runtime
+      RUNTIME_DB_PASSWORD: ${S03_RUNTIME_PASSWORD}
+      ADMIN_PASSWORD: ${S03_ADMIN_PASSWORD}
+      REVIEWER_PASSWORD: ${S03_REVIEWER_PASSWORD}
+      VIEWER_PASSWORD: ${S03_VIEWER_PASSWORD}
+      RECONCILIATION_MODE: db
+      MODEL_QUOTA_MODE: local
+      SCHEDULE_ENABLED: "false"
+      DEEPSEEK_API_KEY: ""
+      OTEL_ENABLED: "false"
+      PORT: "0"
+    command: ["--audit.recover-on-startup=false"]
+    restart: "no"
+  web:
+    image: java-freight-audit:s03
+    labels: {audit.scope: s03-isolated}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    environment: &app-env
+      DATABASE_URL: jdbc:postgresql://postgres:5432/audit_s03?reWriteBatchedInserts=true
+      DB_USER: audit_s03_runtime
+      DB_PASSWORD: ${S03_RUNTIME_PASSWORD}
+      FLYWAY_ENABLED: "false"
+      BATCH_SCHEMA_INITIALIZE: never
+      AUDIT_ROLE: web
+      RECONCILIATION_MODE: rabbit
+      RECONCILIATION_PUBLISHER_ENABLED: "true"
+      RECONCILIATION_CONSUMER_ENABLED: "true"
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${S03_BROKER_USER}
+      RABBITMQ_PASSWORD: ${S03_BROKER_PASSWORD}
+      MODEL_QUOTA_MODE: shared
+      MODEL_QUOTA_KEY_SECRET: ${S03_QUOTA_KEY_SECRET:?compose env 缺少 S03_QUOTA_KEY_SECRET}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${S03_REDIS_PASSWORD}
+      REDIS_TIMEOUT: 200ms
+      REDIS_CONNECT_TIMEOUT: 200ms
+      DEEPSEEK_API_KEY: ""
+      ADMIN_PASSWORD: ""
+      RUNTIME_DB_PASSWORD: ""
+      SCHEDULE_ENABLED: "false"
+      SERVER_ADDRESS: 0.0.0.0
+      PORT: "8086"
+      OTEL_ENABLED: "false"
+    command: ["--audit.recover-on-startup=false"]
+    ports: ["127.0.0.1:${S03_WEB_PORT:-8090}:8086"]
+    restart: unless-stopped
+  web2:
+    image: java-freight-audit:s03
+    labels: {audit.scope: s03-isolated}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    environment: *app-env
+    command: ["--audit.recover-on-startup=false"]
+    ports: ["127.0.0.1:${S03_WEB2_PORT:-8091}:8086"]
+    restart: unless-stopped
+  worker:
+    image: java-freight-audit:s03
+    labels: {audit.scope: s03-isolated}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      rabbitmq: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    environment:
+      DATABASE_URL: jdbc:postgresql://postgres:5432/audit_s03?reWriteBatchedInserts=true
+      DB_USER: audit_s03_runtime
+      DB_PASSWORD: ${S03_RUNTIME_PASSWORD}
+      FLYWAY_ENABLED: "false"
+      BATCH_SCHEMA_INITIALIZE: never
+      AUDIT_ROLE: worker
+      RECONCILIATION_MODE: rabbit
+      RECONCILIATION_PUBLISHER_ENABLED: "false"
+      RECONCILIATION_CONSUMER_ENABLED: "true"
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${S03_BROKER_USER}
+      RABBITMQ_PASSWORD: ${S03_BROKER_PASSWORD}
+      MODEL_QUOTA_MODE: shared
+      MODEL_QUOTA_KEY_SECRET: ${S03_QUOTA_KEY_SECRET}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${S03_REDIS_PASSWORD}
+      REDIS_TIMEOUT: 200ms
+      REDIS_CONNECT_TIMEOUT: 200ms
+      DEEPSEEK_API_KEY: ""
+      ADMIN_PASSWORD: ""
+      RUNTIME_DB_PASSWORD: ""
+      SCHEDULE_ENABLED: "false"
+      OTEL_ENABLED: "false"
+    command: ["--audit.recover-on-startup=false"]
+    restart: unless-stopped
+volumes:
+  s03-pg-data:
+  s03-rabbit-data:
+  s03-redis-data:

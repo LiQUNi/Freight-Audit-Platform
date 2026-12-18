@@ -25,7 +25,7 @@ R4 已按既定开发及验收约定完成D01～D12：合同审核发布、新�
 
 ## 技术与结构
 
-Java 21、Maven Wrapper 3.9.16、Spring Boot 4.1.3、Spring AI 2.0.3、Spring Batch JDBC、PostgreSQL 16、Flyway、Spring JDBC、Spring Security、Thymeleaf、PDFBox、OpenNLP、OpenTelemetry、Prometheus。
+Java 21、Maven Wrapper 3.9.16、Spring Boot 4.1.3、Spring AI 2.0.3、Spring Batch JDBC、PostgreSQL 16、Flyway、Spring JDBC、Spring Security、Thymeleaf、PDFBox、OpenNLP、OpenTelemetry、Prometheus；S03 起使用 Spring Data Redis/Lettuce 连接 Redis 7，仅用于显式启用的共享模型配额（默认 `local` 不连接 Redis）。
 
 `ingestion` 负责导入、脱敏、模型编排与算术校验；`reconciliation` 为两套确定性规则；`analytics` 负责统计；`batch` 负责事务分段及检查点；`dispute` 负责审核状态；`security`、`web` 为权限和页面。合同作为不可变数据集的一部分保存。
 
@@ -123,6 +123,21 @@ IDEA 可使用 `.run/Java Freight Audit Web (S02).run.xml` 与 `.run/Java Freigh
 - 低基数指标：`audit_reconciliation_dispatch/publish/confirm/return/retry/dead`、`queue_depth`、`queue_age_seconds`、`run_duration`、`chunk_duration`、`lease_lost`、`outbox_pending/dead`、`dispatch_ready/dead`；租户身份不进入标签，active per tenant 仅输出诊断日志，日志只含 run/dispatch/event ID，不含消息正文。
 - 故障点：`AUDIT_FAILPOINT` 默认空（全部关闭），仅用于隔离验收进程级 kill/pause（如 `HALT_MID_CHUNK`、`HALT_AFTER_CHUNK_2`、`HALT_AFTER_CONFIRM_BEFORE_SENT`、`HALT_AFTER_COMPLETE_BEFORE_ACK`、`HOLD_IN_CHUNK`、`HOLD_BEFORE_FINAL_PUBLISH`，配合 `AUDIT_FAILPOINT_HOLD_MS`）。
 - 验收：`node scripts/accept-s02d-cluster.mjs`（真实多进程故障/租约/回退/多租户负载）、`node scripts/benchmark-s02d.mjs`（原同步/DB/Rabbit 对照）。仅可在隔离数据库与隔离 RabbitMQ 上执行。
+
+## 共享模型配额与 Redis（S03）
+
+S03-A 采样结论：已发布统计读取 `storedTotals` 仅占详情约 1/29 条 SQL、约 1.05% SQL 时间，缓存收益远未达到门槛，按规格记录为 NOT_NEEDED（未引入缓存依赖/代码/配置）。多实例模型配额实测存在共享预算缺陷，S03-C 仅替换原 `DemoQuota` 已保护路径的计数实现，保持 UTC 日 150 / session 5 / IP 20 / 同 session 冷却 5 秒原政策，不新增企业级额度或收费政策。
+
+- 开关：`audit.quota.mode=${MODEL_QUOTA_MODE:local}`；默认 `local` 保持原 JVM `DemoQuota`，无 Redis 依赖；`shared` 显式启用 Redis Lua 原子计数。切换模式需重启实例，不能故障自动切换。
+- `shared` 必填：`MODEL_QUOTA_KEY_SECRET`（所有实例一致、至少 16 字符的 HMAC 密钥，用于 session/IP 摘要，不存储/不打印原始 IP 或 session）、`REDIS_HOST`、`REDIS_PORT`、`REDIS_PASSWORD`，超时默认 200ms（`REDIS_TIMEOUT`/`REDIS_CONNECT_TIMEOUT`）。
+- Redis 要求：独立隔离实例/端口/持久卷，`maxmemory-policy noeviction`、`appendonly yes`（建议 `appendfsync always`）、密码认证、内存上限。启动与每次 `acquire`/健康检查校验 Redis 可达及上述配置；不满足时 fail-closed 拒绝受保护模型调用，不回落每实例额度。禁止 `FLUSHALL`。
+- 行为：单 hash key `freight:{modelquota}` 保存当日 day/epoch/total 与 HMAC 摘要的 session/IP 计数和 last；Redis `TIME` 计算 UTC 日、毫秒与 TTL（次日 UTC 边界 + 3600s 清理缓冲）；拒绝不扣任何计数；已批准调用上游模型失败仍计数、不退还；网络超时保守拒绝、不盲重试不重复扣、不发起模型调用。
+- 数据丢失检测：迁移 V49 新增全局控制表 `audit_quota_day(day, epoch)`（无租户/用户/IP/session/原文数据，强制 RLS 全局策略，运行时角色仅最小权限）。当日已初始化后若 Redis 当日 hash 缺失或 epoch 不符，阻断受保护调用直至 UTC 换日或可信恢复，不宣称额度强一致。
+- 原功能兼容：配额不可用时文本提取返回“模型配额服务暂不可用，请稍后重试或人工录入”；合同 PDF 上传仍按原 catch/fallback 保留原件并转人工填写；规则计算、统计、人工审核、无模型密钥路径不依赖 Redis。`GET /health` 追加 `quota`（`local`/`ready`/`degraded`/`misconfigured`）与 `quota_mode`；指标 `audit.quota.calls{mode,outcome,reason}` 为低基数标签，不含 IP/session/tenant/space。
+- 隔离部署验证：`node scripts/verify-s03-compose.mjs` 使用独立项目 `freight-audit-s03`（`compose.s03.yml`，端口默认 8090/8091/55443/56798/56380，独立 volume `s03-pg-data`/`s03-rabbit-data`/`s03-redis-data`），验证两 web 容器共享计数、Redis 故障 fail-closed、AOF 重启保留、显式 local 回退与卷保留。凭据由 ignored `work/s03-d/compose.env` 生成，不写入仓库；示例变量见 `.env.example`。
+- 真实两 JVM 验收：`node scripts/accept-s03c-quota.mjs`（仅隔离 PG `audit-r4-preview-pg` 与隔离 Redis `freight-audit-s03c-redis`，含 160 并发全局 150、IP 20/伪造 XFF、冷却、模型失败仍计数、CLIENT PAUSE 超时、Redis down/策略/AOF/内存拒绝、AOF 重启、数据丢失阻断、PDF 原件 fallback、指标/日志隐私、local 模式与缺密钥/非法模式）。`SharedModelQuotaIntegrationTest` 使用真实 Testcontainers PG16+Redis7 验证精确边界、UTC 日切、并发与隐私。
+- 备份/恢复与回退：备份 `audit_quota_day` 表与 Redis AOF/volume（含 `appendonly.aof*` 文件）；恢复时先停所有实例，恢复 Redis volume 与 PG 控制表后启动，校验 day/epoch 一致与 `/health` `quota=ready`。回退到 `local` 须先停止所有 web/worker 实例、明确设置 `MODEL_QUOTA_MODE=local` 再启动（不做自动回退），保留 V49 表与 Redis volume 不删；如需清理当日额度只能由运维在确认隔离/授权后按流程处理，禁止 `FLUSHALL`。轮换 `MODEL_QUOTA_KEY_SECRET` 应在 UTC 日边界或同步重置当日额度，避免当日摘要字段不一致。
+- 已知限制：未引入缓存（S03-B NOT_NEEDED）；未实现企业级额度/收费；会话计数/冷却基于单实例服务器会话，未引入会话迁移；共享模式依赖 Redis 持久化与 `CONFIG GET`；验收为合成数据/本机隔离环境，无生产容量或真实外部模型结论。
 
 ## 业务边界
 
