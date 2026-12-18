@@ -1,7 +1,7 @@
-# S02-C 验收报告（READY_TO_COMMIT）
+# S02-C 验收报告（PASSED）
 
 - 授权边界：用户最新要求完成C后停止，整理A～C交接；D不启动。S02整体尚未完成。
-- Base/main：551a8dca335d5c6d0f2b82a5f94f86f7a32345b9；本报告提交前尚无C commit，提交后在唯一台账补录，禁止push/merge。
+- Base/main：551a8dca335d5c6d0f2b82a5f94f86f7a32345b9；C实现commit 037282882fb865ea1ac27783900a9f4ff4675273；暂存tree与commit tree、已验收生产源一致。禁止push/merge。
 - 生产源清单SHA256：BFC6F961A0F8BAFDEA1175DC08B10FC8D48310DEA762DA719FA976132179D19A。JAR SHA256：59D51C39C27F9DF5BA5F1F46E343FCC30CDFD239651795AD58B418CAA1B2E591。V43～45已通过新库与隔离原V42前向升级，现已冻结，不得改写。
 - 正式证据：reports/tech-upgrade/S02-C/20261218-025940/；逐文件摘要tested-source.txt、tested-tests-scripts*.txt、build-record.json、commands.txt、test-results、browser、db、faults/history、artifacts.sha256。报告大文件ignored，仅本机保存，不以缺失链接冒充证据。
 
@@ -50,4 +50,4 @@ Windows、JDK21.0.11、Docker29.8.2、PG16.16，详细CPU/RAM/Node/Playwright与
 
 C没有完成Rabbit vs DB/原同步的三轮性能对照、十万票原规模、多实例资源/生产容量或回退演练，全部NOT_RUN并交D；不以202替代计算耗时。B的1200票三轮×5基线与原R4十万票113.8秒/≤60秒未达分别保留，不能互相替代。LIVE未授权/原留出和原OCR失败分母不改写。Broker非guest不等于生产最小权限部署，账号/worker-only等D继续核验。
 
-本批功能/对应真实验收通过；报告、哈希、差异/秘密检查和显式35文件Git门禁完成后才能提交C。用户要求随后完成A～C正式交接并停止，D NOT_STARTED，S02整体未完成。
+本批功能与对应真实验收通过；报告/差异/秘密/显式35文件Git门禁通过，C已本地提交037282882fb865ea1ac27783900a9f4ff4675273。按用户要求仅完成A～C正式交接及纯文档补录后停止，D NOT_STARTED，S02整体未完成。

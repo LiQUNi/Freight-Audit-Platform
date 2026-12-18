@@ -1,4 +1,6 @@
-# S02-B 验收报告（READY_TO_COMMIT）
+# S02-B 验收报告（原提交前记录）
+
+提交后补录：B已PASSED，真实实现551a8dca335d5c6d0f2b82a5f94f86f7a32345b9。下面‘尚无commit’为原报告历史正文，不覆盖本补录和唯一台账；原验收证据/hash不改写。
 
 - 授权：完整S02；保守源互斥策略已明确批准。顺序A→B→C→D；未授权S03/S04。
 - 分支/main，base与上一批实现commit `07b99cd2303d4cded6f8aa05332cd851f8f61477`。B尚无完成commit，禁止push。

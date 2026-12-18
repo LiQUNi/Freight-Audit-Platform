@@ -1,4 +1,4 @@
-# S02-C 工作卡（IN_PROGRESS）
+# S02-C 工作卡（PASSED）
 
 - 授权：完整 S02、批准源事实保守互斥；2026-12-18 接续。只按 A→B→C→D。
 - Base/main：551a8dc（实际完整 SHA 见台账补录）；A/B 已验收并本地提交。AGENTS.md 与用户计划迁移继续保护，不暂存。
@@ -27,3 +27,5 @@
 调整诊断版一次通过仍不能用偶然通过解释前一次失败；进一步查UI时序：helper在提交response应用到URL runs之前可能捕获空/旧runs。最终验收脚本在click之前注册真实POST response，要求202及补收2/重复3个run，向helper显式传该响应中的run IDs并逐项GET至COMPLETED；保留旧金额和20秒导航，不凭URL时序猜测。合同与XLSX并行另触发原DocumentParser单槽tryAcquire保护，文档任务8d39fc29...诊断失败；这是原受限解析契约，C不改文档规则，后续文档类浏览器串行、原失败归档。
 
 验收收口：主源码BFC6.../Jar59D51C...；完整148 0F/0E/8S + 最新Rabbit整类11 0F/0E/0S，同生产源/JAR，14组浏览器最终退出0，角色/迁移/队列/在途核验通过，diff/秘密/35文件范围预检通过。READY_TO_COMMIT；真实SHA待提交后补录。本Agent止C，D未开始。
+
+提交后补录：C真实实现037282882fb865ea1ac27783900a9f4ff4675273；主源与commit tree核验一致。按用户最新要求A～C正式收尾，本Agent止C，D不启动。此前IN_PROGRESS/READY及失败记录保留为历史。
