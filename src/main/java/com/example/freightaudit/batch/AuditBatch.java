@@ -129,17 +129,22 @@ public class AuditBatch {
             return null;
         });
     }
-    @Bean Object startupRecovery(JobOperator operator,@Value("${audit.recover-on-startup:true}") boolean enabled) {
+    @Bean Object startupRecovery(JobOperator operator,@Value("${audit.recover-on-startup:true}") boolean enabled,
+            @Value("${audit.role:all}") String role) {
+        boolean active=enabled&&com.example.freightaudit.security.AuditRole.runsWebComponents(role);
         return new Object() {
-            @EventListener(ApplicationReadyEvent.class) public void ready() {if(enabled) recoverOrphans(operator);}
+            @EventListener(ApplicationReadyEvent.class) public void ready() {if(active) recoverOrphans(operator);}
         };
     }
+    @Value("${audit.role:all}")
+    private String role="all";
     @Bean Object dailyTask(JobOperator launcher,Job job,@Value("${audit.schedule.enabled}") boolean enabled,
             @Value("${audit.retry-delay-ms:120000}") long retryDelay) {
+        boolean active=enabled&&com.example.freightaudit.security.AuditRole.runsWebComponents(role);
         return new Object() {
             @Scheduled(cron="${audit.schedule.cron}",zone="UTC")
             public void trigger() {
-                if(!enabled) return;
+                if(!active) return;
                 for(var dataset:store.jdbc().queryForList("select * from audit_due_datasets()")) store.scheduledSpace(dataset.get("space").toString(),()->{
                     UUID run=create((UUID)dataset.get("id"),"scheduler");
                     for(int attempt=0;attempt<3;attempt++) {

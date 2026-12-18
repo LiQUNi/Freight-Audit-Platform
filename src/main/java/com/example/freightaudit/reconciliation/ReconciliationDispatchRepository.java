@@ -69,11 +69,11 @@ public class ReconciliationDispatchRepository {
             return rows.isEmpty()?null:rows.getFirst();
         });
     }
-    public void finish(String space,UUID id,String owner,boolean transientFailure){
-        finish(space,id,owner,transientFailure,"EXECUTION_REJECTED","复算调度失败或权限已失效，请检查后手工继续");
+    public String finish(String space,UUID id,String owner,boolean transientFailure){
+        return finish(space,id,owner,transientFailure,"EXECUTION_REJECTED","复算调度失败或权限已失效，请检查后手工继续");
     }
-    public void finish(String space,UUID id,String owner,boolean transientFailure,String failureCode,String diagnostic){
-        tx.recovery(space,()->{
+    public String finish(String space,UUID id,String owner,boolean transientFailure,String failureCode,String diagnostic){
+        return tx.recovery(space,()->{
             var targets=jdbc.queryForList("""
                 select r.id,r.input_revision_id from reconciliation_dispatch d join audit_run r on r.space=d.space and r.id=d.run_id
                 where d.space=? and d.id=? and d.state='CLAIMED' and d.claim_owner=?
@@ -111,7 +111,7 @@ public class ReconciliationDispatchRepository {
                 """,space,Objects.toString(state.get("input_revision_id"),run.toString()),com.example.freightaudit.Json.write(Map.of("run",run.toString(),"dispatch",id.toString())));
             jdbc.update("insert into audit_event(space,actor,action,resource_id,detail) values(?,'system','RECONCILIATION_DISPATCH_FINISHED',?,?::jsonb)",
                 space,run.toString(),com.example.freightaudit.Json.write(Map.of("dispatch",id.toString(),"state",target)));
-            return null;
+            return target;
         });
     }
 }

@@ -1,6 +1,7 @@
 package com.example.freightaudit.ingestion;
 
 import com.example.freightaudit.reconciliation.*;
+import com.example.freightaudit.security.AuditFailpoint;
 import com.rabbitmq.client.Channel;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -22,12 +23,21 @@ public class ReconciliationRabbitTransport {
     private final ReconciliationOutboxRepository outbox;
     private final ReconciliationDispatchWorker worker;
     private final RabbitTemplate rabbit;
+    private final ReconciliationMetrics metrics;
+    private final ReconciliationSchedulingState state;
+    private final AuditFailpoint failpoint;
     private final boolean enabled;
     private final String owner="rabbit-"+UUID.randomUUID();
     public ReconciliationRabbitTransport(ReconciliationOutboxRepository outbox,ReconciliationDispatchWorker worker,
-            RabbitTemplate rabbit,@Value("${audit.bootstrap-only:false}") boolean bootstrap){
-        this.outbox=outbox;this.worker=worker;this.rabbit=rabbit;this.enabled=!bootstrap;
+            RabbitTemplate rabbit,@Value("${audit.bootstrap-only:false}") boolean bootstrap,
+            @Value("${audit.role:all}") String role,
+            @Value("${audit.reconciliation.publisher-enabled:true}") boolean publisherEnabled,
+            ReconciliationMetrics metrics,ReconciliationSchedulingState state,AuditFailpoint failpoint){
+        this.outbox=outbox;this.worker=worker;this.rabbit=rabbit;this.metrics=metrics;this.state=state;this.failpoint=failpoint;
+        this.enabled=!bootstrap&&publisherEnabled
+            &&com.example.freightaudit.security.AuditRole.runsOutboxPublisher(role);
     }
+    public boolean isPublisherEnabled(){return enabled;}
     @Scheduled(fixedDelayString="${audit.reconciliation.publish-ms:1000}",scheduler="reconciliationPublisherScheduler")
     public void publish(){
         if(!enabled)return;
@@ -36,12 +46,24 @@ public class ReconciliationRabbitTransport {
             for(int i=0;i<10;i++){
                 var p=outbox.claim(owner);if(p==null)return;
                 boolean confirmed=false;String code="BROKER_UNAVAILABLE";
-                try{confirmed=send(EXCHANGE,KEY,p.message().bytes(),p.message().eventId().toString());code="CONFIRM_OR_ROUTING_FAILED";}
-                catch(Exception unavailable){log.warn("复算消息发布待重试 event={} cause={}",p.message().eventId(),unavailable.getClass().getSimpleName());}
+                try{
+                    confirmed=send(EXCHANGE,KEY,p.message().bytes(),p.message().eventId().toString());
+                    code="CONFIRM_OR_ROUTING_FAILED";
+                }catch(Exception unavailable){
+                    metrics.publishFailed();state.degrade("BROKER_UNAVAILABLE");
+                    log.warn("复算消息发布待重试 event={} cause={}",p.message().eventId(),unavailable.getClass().getSimpleName());
+                }
+                if(confirmed){
+                    metrics.publishConfirmed();state.ready();
+                    failpoint.halt("HALT_AFTER_CONFIRM_BEFORE_SENT");
+                }else metrics.publishUnconfirmed();
                 outbox.published(p,owner,confirmed,code);
                 if(!confirmed)return;
             }
-        }catch(org.springframework.dao.DataAccessException unavailable){log.warn("复算消息账本暂不可用：{}",unavailable.getClass().getSimpleName());}
+        }catch(org.springframework.dao.DataAccessException unavailable){
+            state.degrade("DATABASE_UNAVAILABLE");
+            log.warn("复算消息账本暂不可用：{}",unavailable.getClass().getSimpleName());
+        }
     }
     @Scheduled(fixedDelayString="${audit.reconciliation.reconcile-ms:30000}",
         initialDelayString="${audit.reconciliation.reconcile-ms:30000}",scheduler="reconciliationPublisherScheduler")
@@ -50,18 +72,39 @@ public class ReconciliationRabbitTransport {
         Boolean backlog=null;
         try{
             var info=new org.springframework.amqp.rabbit.core.RabbitAdmin(rabbit).getQueueInfo(QUEUE);
-            if(info!=null)backlog=info.getMessageCount()>0;
-        }catch(org.springframework.amqp.AmqpException unavailable){log.warn("复算队列状态暂无法确认");}
-        try{outbox.reconcile(backlog);}
-        catch(org.springframework.dao.DataAccessException unavailable){log.warn("复算消息对账等待数据库恢复");}
+            if(info!=null){
+                backlog=info.getMessageCount()>0;
+                metrics.queueObserved(info.getMessageCount(),null);
+                state.queueObserved(info.getMessageCount(),null);
+            }
+        }catch(org.springframework.amqp.AmqpException unavailable){
+            state.degrade("BROKER_UNAVAILABLE");
+            log.warn("复算队列状态暂无法确认");
+        }
+        try{
+            outbox.reconcile(backlog);
+            outbox.refreshMetrics(metrics);
+            if(backlog!=null)state.ready();
+        }catch(org.springframework.dao.DataAccessException unavailable){
+            state.degrade("DATABASE_UNAVAILABLE");
+            log.warn("复算消息对账等待数据库恢复");
+        }
     }
     private boolean send(String exchange,String key,byte[] bytes,String id) throws Exception {
         var properties=new MessageProperties();properties.setContentType(MessageProperties.CONTENT_TYPE_JSON);
         properties.setDeliveryMode(MessageDeliveryMode.PERSISTENT);properties.setMessageId(id);
         var correlation=new CorrelationData(UUID.randomUUID().toString());
-        rabbit.send(exchange,key,new Message(bytes,properties),correlation);
-        var confirm=correlation.getFuture().get(5,TimeUnit.SECONDS);
-        return confirm.isAck()&&correlation.getReturned()==null;
+        try{
+            rabbit.send(exchange,key,new Message(bytes,properties),correlation);
+            var confirm=correlation.getFuture().get(5,TimeUnit.SECONDS);
+            if(correlation.getReturned()!=null){metrics.mandatoryReturn();return false;}
+            if(confirm.isAck()){metrics.confirmAck();return true;}
+            metrics.confirmNack();return false;
+        }catch(java.util.concurrent.TimeoutException timeout){
+            metrics.confirmTimeout();throw timeout;
+        }catch(java.util.concurrent.ExecutionException failed){
+            metrics.confirmNack();throw failed;
+        }
     }
     public void receive(Message message,Channel channel) throws Exception {
         long tag=message.getMessageProperties().getDeliveryTag();
@@ -77,10 +120,12 @@ public class ReconciliationRabbitTransport {
                 worker.executeClaim(space,envelope.dispatchId(),owner);
             }
             outbox.deferIfReady(space,envelope);
+            failpoint.halt("HALT_AFTER_COMPLETE_BEFORE_ACK");
             channel.basicAck(tag,false);
         }catch(org.springframework.dao.DataAccessException unavailable){
             // Valid envelopes contain only opaque IDs. No immediate requeue loop while DB is down.
             // The bounded SENT reconciliation restores this wakeup after DB recovery.
+            state.degrade("DATABASE_UNAVAILABLE");
             log.warn("复算消费等待数据库恢复 event={}",envelope.eventId());
             quarantine(channel,tag,"DATABASE_UNAVAILABLE");
         }catch(RuntimeException rejected){

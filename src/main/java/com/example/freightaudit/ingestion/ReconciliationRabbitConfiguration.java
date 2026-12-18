@@ -39,21 +39,25 @@ public class ReconciliationRabbitConfiguration {
     @Bean RabbitTemplate reconciliationRabbitTemplate(CachingConnectionFactory cf){
         var template=new RabbitTemplate(cf);template.setMandatory(true);return template;
     }
-    @Bean Declarables reconciliationTopology(){
+    @Bean Declarables reconciliationTopology(@Value("${audit.reconciliation.consumer-timeout-ms:3600000}") long consumerTimeoutMs){
         return new Declarables(new DirectExchange(EXCHANGE,true,false),new DirectExchange(DLX,true,false),
             QueueBuilder.durable(QUEUE).quorum().deadLetterExchange(DLX).deadLetterRoutingKey("rejected")
-                .withArgument("x-consumer-timeout",3600000L).withArgument("x-delivery-limit",10).build(),
+                .withArgument("x-consumer-timeout",consumerTimeoutMs).withArgument("x-delivery-limit",10).build(),
             QueueBuilder.durable(DLQ).withArgument("x-message-ttl",604800000L).withArgument("x-max-length",10000).build(),
             new Binding(QUEUE,Binding.DestinationType.QUEUE,EXCHANGE,KEY,Map.of()),
             new Binding(DLQ,Binding.DestinationType.QUEUE,DLX,"rejected",Map.of()));
     }
     @Bean SimpleMessageListenerContainer reconciliationConsumer(CachingConnectionFactory cf,
             ReconciliationRabbitTransport transport,@Value("${audit.bootstrap-only:false}") boolean bootstrap,
-            @Value("${audit.reconciliation.dispatch-enabled:true}") boolean enabled){
+            @Value("${audit.reconciliation.dispatch-enabled:true}") boolean enabled,
+            @Value("${audit.reconciliation.consumer-enabled:true}") boolean consumerEnabled,
+            @Value("${audit.role:all}") String role){
         var container=new SimpleMessageListenerContainer(cf);container.setQueueNames(QUEUE);
         container.setAcknowledgeMode(AcknowledgeMode.MANUAL);container.setPrefetchCount(1);
         container.setConcurrentConsumers(2);container.setMaxConcurrentConsumers(2);container.setRecoveryInterval(10000);
-        container.setMissingQueuesFatal(false);container.setAutoStartup(enabled&&!bootstrap);
+        container.setMissingQueuesFatal(false);
+        container.setAutoStartup(enabled&&!bootstrap&&consumerEnabled
+            &&com.example.freightaudit.security.AuditRole.runsReconciliationExecution(role));
         container.setDefaultRequeueRejected(false);
         container.setMessageListener((org.springframework.amqp.rabbit.listener.api.ChannelAwareMessageListener)transport::receive);
         return container;

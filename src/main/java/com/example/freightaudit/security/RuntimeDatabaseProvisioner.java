@@ -54,6 +54,7 @@ public class RuntimeDatabaseProvisioner {
                         "audit_assert_reconciliation_writable(text,jsonb)","audit_lock_dispatch_capacity(text)","audit_claim_reconciliation_dispatch(text)",
                         "audit_claim_reconciliation_dispatch_for(text,uuid)","audit_claim_reconciliation_outbox(text)",
                         "audit_message_dispatch(uuid,uuid,uuid,bigint)","audit_reconcile_reconciliation_outbox(boolean)",
+                        "audit_reconciliation_metrics()","audit_align_reconciliation_dispatch_claim(uuid,integer)",
                         "audit_cancel_document_task(uuid,character varying)"))
                         statement.execute("grant execute on function "+function+" to "+identifier);
                 }

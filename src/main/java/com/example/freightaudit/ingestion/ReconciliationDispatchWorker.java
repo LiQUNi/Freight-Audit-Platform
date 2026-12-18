@@ -1,6 +1,9 @@
 package com.example.freightaudit.ingestion;
 
 import com.example.freightaudit.reconciliation.ReconciliationDispatchRepository;
+import com.example.freightaudit.reconciliation.ReconciliationMetrics;
+import com.example.freightaudit.reconciliation.ReconciliationSchedulingState;
+import com.example.freightaudit.security.AuditRole;
 import com.example.freightaudit.security.TenantAccess;
 import java.util.*;
 import java.util.concurrent.*;
@@ -16,6 +19,8 @@ public class ReconciliationDispatchWorker {
     private final ReconciliationDispatchRepository dispatch;
     private final ParcelRelationImportService importer;
     private final TenantAccess access;
+    private final ReconciliationMetrics metrics;
+    private final ReconciliationSchedulingState state;
     private final boolean enabled;
     private final String mode;
     private final String owner=UUID.randomUUID().toString();
@@ -23,15 +28,20 @@ public class ReconciliationDispatchWorker {
     private final ExecutorService pool=new ThreadPoolExecutor(2,2,0L,TimeUnit.MILLISECONDS,
         new SynchronousQueue<>(),new ThreadPoolExecutor.AbortPolicy());
     public ReconciliationDispatchWorker(ReconciliationDispatchRepository dispatch,ParcelRelationImportService importer,TenantAccess access,
-            boolean enabled,boolean bootstrap){this(dispatch,importer,access,enabled,bootstrap,"db");}
+            boolean enabled,boolean bootstrap){this(dispatch,importer,access,enabled,bootstrap,"db",null,null,"all");}
     @org.springframework.beans.factory.annotation.Autowired
     public ReconciliationDispatchWorker(ReconciliationDispatchRepository dispatch,ParcelRelationImportService importer,TenantAccess access,
             @Value("${audit.reconciliation.dispatch-enabled:true}") boolean enabled,
             @Value("${audit.bootstrap-only:false}") boolean bootstrap,
-            @Value("${audit.reconciliation.mode:db}") String mode){
+            @Value("${audit.reconciliation.mode:db}") String mode,
+            ReconciliationMetrics metrics,ReconciliationSchedulingState state,
+            @Value("${audit.role:all}") String role){
         if(!Set.of("db","rabbit").contains(mode))throw new IllegalArgumentException("复算调度模式必须为db或rabbit");
-        this.dispatch=dispatch;this.importer=importer;this.access=access;this.enabled=enabled&&!bootstrap;this.mode=mode;
+        this.dispatch=dispatch;this.importer=importer;this.access=access;
+        this.enabled=enabled&&!bootstrap&&AuditRole.runsReconciliationExecution(role);
+        this.mode=mode;this.metrics=metrics;this.state=state;
     }
+    public boolean isExecutionEnabled(){return enabled&&"db".equals(mode);}
     @Scheduled(fixedDelayString="${audit.reconciliation.poll-ms:1000}")
     public void poll(){
         if(!enabled||!"db".equals(mode))return;
@@ -44,7 +54,10 @@ public class ReconciliationDispatchWorker {
                 try{pool.submit(()->execute(space,id));}
                 catch(RejectedExecutionException stopped){active.decrementAndGet();dispatch.finish(space,id,owner,true);return;}
             }
-        }catch(org.springframework.dao.DataAccessException unavailable){log.warn("数据库复算调度暂不可用：{}",unavailable.getClass().getSimpleName());}
+        }catch(org.springframework.dao.DataAccessException unavailable){
+            if(state!=null)state.degrade("DATABASE_UNAVAILABLE");
+            log.warn("数据库复算调度暂不可用：{}",unavailable.getClass().getSimpleName());
+        }
     }
     private void execute(String space,UUID id){
         try{executeClaim(space,id,owner);}
@@ -53,15 +66,23 @@ public class ReconciliationDispatchWorker {
     }
     /** Synchronous handoff: caller ACKs only after this durable finish returns. */
     public void executeClaim(String space,UUID id,String claimOwner){
-        boolean temporary=false;
+        boolean temporary=false,lostFencing=false;
         String code="EXECUTION_REJECTED",diagnostic="复算执行未完成，请查看任务诊断后重试";
+        var row=dispatch.claimed(space,id,claimOwner);
+        if(row==null)return;
+        long started=System.nanoTime();
+        if(metrics!=null)metrics.dispatchClaimed(space,id);
+        String outcome=null;
         try{
-            var row=dispatch.claimed(space,id,claimOwner);
-            if(row==null)return;
             var tenant=access.worker(space,(String)row.get("actor"),(String)row.get("organization_role"));
             importer.executeRun(tenant,(UUID)row.get("input_revision_id"),(UUID)row.get("run_id"),(String)row.get("trigger_kind"));
-        }catch(org.springframework.dao.DataAccessException databaseFailure){temporary=retryable(databaseFailure);code="DATABASE_FAILURE";diagnostic="数据库执行失败，请检查任务后重试";}
-        catch(org.springframework.security.access.AccessDeniedException revoked){code="AUTH_REVOKED";diagnostic="请求账号或工作空间权限已失效，请恢复授权后手工继续或重新复算";}
+        }catch(ParcelRelationImportService.ExecutionLostException lost){
+            lostFencing=true;
+            log.info("复算执行权已失效，交由恢复链处理 dispatch={}",id);
+        }catch(org.springframework.dao.DataAccessException databaseFailure){
+            temporary=retryable(databaseFailure);code="DATABASE_FAILURE";diagnostic="数据库执行失败，请检查任务后重试";
+            if(state!=null)state.degrade("DATABASE_UNAVAILABLE");
+        }catch(org.springframework.security.access.AccessDeniedException revoked){code="AUTH_REVOKED";diagnostic="请求账号或工作空间权限已失效，请恢复授权后手工继续或重新复算";}
         catch(IllegalArgumentException rejected){code="INPUT_REJECTED";diagnostic=Objects.toString(rejected.getMessage(),"输入不符合复算要求，请重新复算");if(diagnostic.length()>500)diagnostic=diagnostic.substring(0,500);}
         catch(RuntimeException rejected){
             temporary=retryable(rejected);
@@ -69,8 +90,12 @@ public class ReconciliationDispatchWorker {
             log.warn("复算调度未完成 dispatch={} cause={}",id,rejected.getClass().getSimpleName());
         }
         finally{
-            try{dispatch.finish(space,id,claimOwner,temporary,code,diagnostic);}
-            finally{org.springframework.security.core.context.SecurityContextHolder.clearContext();}
+            try{outcome=lostFencing?"LOST":dispatch.finish(space,id,claimOwner,temporary,code,diagnostic);}
+            finally{
+                if(metrics!=null){metrics.dispatchFinished(space,id,outcome==null?"LOST":outcome);
+                    metrics.runDuration(TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started));}
+                org.springframework.security.core.context.SecurityContextHolder.clearContext();
+            }
         }
     }
     private static boolean retryable(Throwable failure){

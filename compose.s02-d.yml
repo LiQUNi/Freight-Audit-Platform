@@ -1,0 +1,113 @@
+name: freight-audit-s02-d
+services:
+  postgres:
+    image: postgres:16-alpine
+    labels: {audit.scope: s02-d-isolated}
+    environment:
+      POSTGRES_USER: freight
+      POSTGRES_PASSWORD: ${S02D_OWNER_PASSWORD:?compose env 缺少 S02D_OWNER_PASSWORD}
+      POSTGRES_DB: audit_s02d
+    ports: ["127.0.0.1:${S02D_DB_PORT:-55442}:5432"]
+    volumes: ["s02d-pg-data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U freight -d audit_s02d"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  rabbitmq:
+    image: rabbitmq:4.4.2-alpine
+    labels: {audit.scope: s02-d-isolated}
+    environment:
+      RABBITMQ_DEFAULT_USER: ${S02D_BROKER_USER:?compose env 缺少 S02D_BROKER_USER}
+      RABBITMQ_DEFAULT_PASS: ${S02D_BROKER_PASSWORD:?compose env 缺少 S02D_BROKER_PASSWORD}
+    ports: ["127.0.0.1:${S02D_RABBIT_PORT:-56797}:5672"]
+    volumes: ["s02d-rabbit-data:/var/lib/rabbitmq"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  migrate:
+    build: {context: ., dockerfile: Dockerfile.jar}
+    image: java-freight-audit:s02d
+    labels: {audit.scope: s02-d-isolated}
+    depends_on:
+      postgres: {condition: service_healthy}
+    environment:
+      DATABASE_URL: jdbc:postgresql://postgres:5432/audit_s02d?reWriteBatchedInserts=true
+      DB_USER: freight
+      DB_PASSWORD: ${S02D_OWNER_PASSWORD}
+      FLYWAY_ENABLED: "true"
+      BATCH_SCHEMA_INITIALIZE: always
+      BOOTSTRAP_ONLY: "true"
+      RUNTIME_DB_USER: audit_s02d_runtime
+      RUNTIME_DB_PASSWORD: ${S02D_RUNTIME_PASSWORD}
+      ADMIN_PASSWORD: ${S02D_ADMIN_PASSWORD}
+      REVIEWER_PASSWORD: ${S02D_REVIEWER_PASSWORD}
+      VIEWER_PASSWORD: ${S02D_VIEWER_PASSWORD}
+      RECONCILIATION_MODE: db
+      SCHEDULE_ENABLED: "false"
+      DEEPSEEK_API_KEY: ""
+      OTEL_ENABLED: "false"
+      PORT: "0"
+    command: ["--audit.recover-on-startup=false"]
+    restart: "no"
+  web:
+    image: java-freight-audit:s02d
+    labels: {audit.scope: s02-d-isolated}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    environment:
+      DATABASE_URL: jdbc:postgresql://postgres:5432/audit_s02d?reWriteBatchedInserts=true
+      DB_USER: audit_s02d_runtime
+      DB_PASSWORD: ${S02D_RUNTIME_PASSWORD}
+      FLYWAY_ENABLED: "false"
+      BATCH_SCHEMA_INITIALIZE: never
+      AUDIT_ROLE: web
+      RECONCILIATION_MODE: rabbit
+      RECONCILIATION_PUBLISHER_ENABLED: "true"
+      RECONCILIATION_CONSUMER_ENABLED: "true"
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${S02D_BROKER_USER}
+      RABBITMQ_PASSWORD: ${S02D_BROKER_PASSWORD}
+      DEEPSEEK_API_KEY: ""
+      ADMIN_PASSWORD: ""
+      RUNTIME_DB_PASSWORD: ""
+      SCHEDULE_ENABLED: "false"
+      SERVER_ADDRESS: 0.0.0.0
+      PORT: "8086"
+      OTEL_ENABLED: "false"
+    command: ["--audit.recover-on-startup=false"]
+    ports: ["127.0.0.1:${S02D_WEB_PORT:-8098}:8086"]
+    restart: unless-stopped
+  worker:
+    image: java-freight-audit:s02d
+    labels: {audit.scope: s02-d-isolated}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      rabbitmq: {condition: service_started}
+    environment:
+      DATABASE_URL: jdbc:postgresql://postgres:5432/audit_s02d?reWriteBatchedInserts=true
+      DB_USER: audit_s02d_runtime
+      DB_PASSWORD: ${S02D_RUNTIME_PASSWORD}
+      FLYWAY_ENABLED: "false"
+      BATCH_SCHEMA_INITIALIZE: never
+      AUDIT_ROLE: worker
+      RECONCILIATION_MODE: rabbit
+      RECONCILIATION_PUBLISHER_ENABLED: "false"
+      RECONCILIATION_CONSUMER_ENABLED: "true"
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${S02D_BROKER_USER}
+      RABBITMQ_PASSWORD: ${S02D_BROKER_PASSWORD}
+      DEEPSEEK_API_KEY: ""
+      ADMIN_PASSWORD: ""
+      RUNTIME_DB_PASSWORD: ""
+      SCHEDULE_ENABLED: "false"
+      OTEL_ENABLED: "false"
+    command: ["--audit.recover-on-startup=false"]
+    restart: unless-stopped
+volumes:
+  s02d-pg-data:
+  s02d-rabbit-data:

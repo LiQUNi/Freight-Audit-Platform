@@ -19,14 +19,23 @@ public class ModelGateway {
     private final ChatClient client;
     private final ObservationRegistry observations;
     private final MeterRegistry metrics;
+    private final boolean worker;
     @org.springframework.beans.factory.annotation.Autowired
     public ModelGateway(@Value("${audit.model-key}") String key,@Value("${audit.model-base-url}") String base,
-            @Value("${audit.model}") String model,ObservationRegistry observations,MeterRegistry metrics) {
-        this(key,base,model,observations,metrics,Duration.ofSeconds(45));
+            @Value("${audit.model}") String model,ObservationRegistry observations,MeterRegistry metrics,
+            @Value("${audit.role:all}") String role) {
+        this(key,base,model,observations,metrics,Duration.ofSeconds(45),role);
+    }
+    public ModelGateway(String key,String base,String model,ObservationRegistry observations,MeterRegistry metrics) {
+        this(key,base,model,observations,metrics,Duration.ofSeconds(45),"all");
     }
     public ModelGateway(String key,String base,String model,ObservationRegistry observations,MeterRegistry metrics,Duration timeout) {
+        this(key,base,model,observations,metrics,timeout,"all");
+    }
+    public ModelGateway(String key,String base,String model,ObservationRegistry observations,MeterRegistry metrics,Duration timeout,String role) {
         this.observations=observations;this.metrics=metrics;
-        if(key.isBlank()||key.startsWith("your_")) { client=null;return; }
+        this.worker=com.example.freightaudit.security.AuditRole.isWorker(role);
+        if(worker||key.isBlank()||key.startsWith("your_")) { client=null;return; }
         var options=OpenAiChatOptions.builder().apiKey(key).baseUrl(base.replaceAll("/+$","")).model(model).temperature(0.0)
             // Approved per-call output budget is 2000 tokens; one call per document, 45s wall.
             .maxTokens(2000)
@@ -38,6 +47,7 @@ public class ModelGateway {
     }
     public boolean available() { return client!=null; }
     public String generate(String scene,String instructions,String input) {
+        if(worker) throw new IllegalStateException("worker 角色不执行模型调用");
         if(client==null) throw new IllegalStateException("请配置 DEEPSEEK_API_KEY 后使用模型功能");
         return Observation.createNotStarted("audit.model",observations).lowCardinalityKeyValue("scene",scene).observe(()->{
             ChatResponse response=client.prompt().system(instructions+"\nReturn a JSON object only. Preserve supplied facts.").user(input).call().chatResponse();

@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import org.apache.commons.csv.*;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
@@ -39,14 +40,24 @@ public class ParcelRelationImportService {
     private final TenantAccess access;
     private final AlertRepository alerts;
     private final ReconciliationDispatchRepository dispatch;
+    private final AuditFailpoint failpoint;
+    private final ReconciliationMetrics metrics;
+    private final int leaseSeconds;
     /** P1: contract terms are parsed once per run, not once per 500-row chunk. */
     private final ThreadLocal<Map<UUID,ContractTerms>> runTerms=new ThreadLocal<>();
     public ParcelRelationImportService(ParcelRelationRepository relations,TenantAccess access,AlertRepository alerts){
-        this(relations,access,alerts,null);
+        this(relations,access,alerts,null,AuditFailpoint.NONE,null,LEASE_SECONDS);
+    }
+    public ParcelRelationImportService(ParcelRelationRepository relations,TenantAccess access,AlertRepository alerts,ReconciliationDispatchRepository dispatch){
+        this(relations,access,alerts,dispatch,AuditFailpoint.NONE,null,LEASE_SECONDS);
     }
     @org.springframework.beans.factory.annotation.Autowired
-    public ParcelRelationImportService(ParcelRelationRepository relations,TenantAccess access,AlertRepository alerts,ReconciliationDispatchRepository dispatch){
+    public ParcelRelationImportService(ParcelRelationRepository relations,TenantAccess access,AlertRepository alerts,
+            ReconciliationDispatchRepository dispatch,AuditFailpoint failpoint,ReconciliationMetrics metrics,
+            @org.springframework.beans.factory.annotation.Value("${audit.reconciliation.lease-seconds:600}") int leaseSeconds){
+        if(leaseSeconds<1||leaseSeconds>3600)throw new IllegalArgumentException("复算租约时长无效");
         this.relations=relations;this.access=access;this.alerts=alerts;this.dispatch=dispatch;
+        this.failpoint=failpoint==null?AuditFailpoint.NONE:failpoint;this.metrics=metrics;this.leaseSeconds=leaseSeconds;
     }
 
     private record Version(UUID id,LocalDate from,LocalDate through,ContractTerms terms) {}
@@ -235,7 +246,7 @@ public class ParcelRelationImportService {
             if(requestedKind==null)relations.rejectQueuedAuthorization(tenant,input,run);
             throw denied;
         }
-        var claim=relations.claim(tenant,run,owner,LEASE_SECONDS,kind);
+        var claim=relations.claim(tenant,run,owner,leaseSeconds,kind);
         if(claim==null){
             var current=relations.run(tenant,run);
             String status=current==null?"":String.valueOf(current.get("status"));
@@ -249,9 +260,13 @@ public class ParcelRelationImportService {
         var previousTerms=runTerms.get();
         runTerms.set(new HashMap<>());
         try{
+            int chunks=0;
             while(true){
                 final int from=offset;
-                var step=relations.inExecution(tenant,LEASE_SECONDS,()->{
+                // Hold outside the chunk transaction so a second worker can contend for an expired lease.
+                if(chunks==0)failpoint.hold("HOLD_IN_CHUNK");
+                long chunkStarted=System.nanoTime();
+                var step=relations.inExecution(tenant,leaseSeconds,()->{
                     relations.lockInput(tenant,input);
                     var locked=relations.lockRun(tenant,run);
                     access.requireReconciliation(tenant,kind);
@@ -268,15 +283,19 @@ public class ParcelRelationImportService {
                     if(next>total||(rated==0&&next<total))
                         throw new IllegalStateException("输入票数与检查点不一致，请重新复算");
                     boolean done=next==total;
-                    if(relations.commitChunk(tenant,run,token,owner,next,next,LEASE_SECONDS)!=1)throw new FencingLost();
+                    if(relations.commitChunk(tenant,run,token,owner,next,next,leaseSeconds)!=1)throw new FencingLost();
                     return new Step(false,next,done);
                 });
+                if(metrics!=null)metrics.chunkDuration(TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-chunkStarted));
+                chunks++;
+                failpoint.halt("HALT_AFTER_CHUNK_"+chunks);
                 if(step.cancelled())return;
                 offset=step.offset();
                 if(step.done())break;
             }
             final int finalOffset=offset;
-            relations.inExecution(tenant,LEASE_SECONDS,()->{
+            failpoint.hold("HOLD_BEFORE_FINAL_PUBLISH");
+            relations.inExecution(tenant,leaseSeconds,()->{
                 relations.lockInput(tenant,input);
                 var locked=relations.lockRun(tenant,run);
                 access.requireReconciliation(tenant,kind);
@@ -304,7 +323,8 @@ public class ParcelRelationImportService {
                 return null;
             });
         }catch(FencingLost lost){
-            throw new IllegalStateException("该批次的执行权已被其他执行者接管，本次未写入任何结果，请刷新后查看");
+            if(metrics!=null)metrics.leaseLost(run);
+            throw new ExecutionLostException();
         }catch(org.springframework.security.access.AccessDeniedException denied){
             relations.failRevokedRun(tenant,run,token,owner);
             throw denied;
@@ -336,6 +356,10 @@ public class ParcelRelationImportService {
     private record Step(boolean cancelled,int offset,boolean done) {}
     private static final class FencingLost extends RuntimeException {
         FencingLost(){super("执行权已失效",null,false,false);}
+    }
+    /** The executor lost its fencing token; recovery, not this executor, decides the run outcome. */
+    public static final class ExecutionLostException extends IllegalStateException {
+        public ExecutionLostException(){super("该批次的执行权已被其他执行者接管，本次未写入任何结果，请刷新后查看");}
     }
     private static String executor(){
         return "run-"+ProcessHandle.current().pid()+"-"+UUID.randomUUID().toString().substring(0,8);
@@ -725,6 +749,7 @@ public class ParcelRelationImportService {
         for(var row:rows)rateShipment(tenant,run,row,byShipment.getOrDefault((UUID)row.get("shipment_id"),List.of()),
             adjustmentRows,reviews,writer,termsCache);
         writer.flush(relations,tenant);
+        if(offset==0)failpoint.halt("HALT_MID_CHUNK");
         return rows.size();
     }
 

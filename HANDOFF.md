@@ -2,7 +2,7 @@
 
 技术栈升级入口：[V2 启动说明](docs/v2_plan/START-HERE.md)、[唯一执行台账](docs/v2_plan/docs/tech-upgrade/08-ledger.md)、[S02 接续交接](docs/v2_plan/docs/tech-upgrade/handoff/S02.md)。升级授权、当前批次和实际证据只在该台账维护；以下 R4 内容保留为历史业务基线，不作为升级调度指令。
 
-本次交接索引：[S02 A～C 正式分段交接](docs/v2_plan/docs/tech-upgrade/handoff/S02-A-C-handoff.md)。D 的接续条件、禁止事项及未验断言见该交接与唯一台账；不得将分段收尾当作 S02 整体完成。
+本次交接索引：[S02 阶段交接](docs/v2_plan/docs/tech-upgrade/handoff/S02.md)、[S02-D 验收报告](docs/v2_plan/docs/tech-upgrade/handoff/S02-D-report.md)、[S02 A～C 分段历史交接](docs/v2_plan/docs/tech-upgrade/handoff/S02-A-C-handoff.md)。S02-A～D 已实现并通过强制验收，S02-D 本地提交及纯文档补录后 S02 整体 PASSED；S03/Redis 未授权，完成 D 后停止。
 
 2026-12-16更新。**D01～D12与P1～P6已完成；29项验收28通过，仅R4-06-04“含库单批≤60秒”未达（10万票/10万收费单负载113.8秒），如实保留。** 最终构建JAR SHA `272ECE986BAC452E99480EB3ABFAD1A8E366B2AEA9B243FB854300DCD626AD45`，迁移V34；全量离线93项0失败0错误7跳过，11组普通账号浏览器主流程通过。
 

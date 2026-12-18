@@ -37,10 +37,21 @@ public class DocumentTaskWorker {
             com.example.freightaudit.reconciliation.BillCandidateRepository bills,
             TenantAccess access,JdbcTemplate jdbc,
             com.example.freightaudit.security.AlertRepository alerts,
-            @Value("${audit.document.worker.enabled:true}") boolean enabled){
-        this.tasks=tasks;this.contracts=contracts;this.parser=parser;this.bills=bills;this.access=access;this.jdbc=jdbc;
-        this.alerts=alerts;this.enabled=enabled;
+            boolean enabled){
+        this(tasks,contracts,parser,bills,access,jdbc,alerts,enabled,"all");
     }
+    @org.springframework.beans.factory.annotation.Autowired
+    public DocumentTaskWorker(DocumentTaskRepository tasks,ContractRepository contracts,DocumentParser parser,
+            com.example.freightaudit.reconciliation.BillCandidateRepository bills,
+            TenantAccess access,JdbcTemplate jdbc,
+            com.example.freightaudit.security.AlertRepository alerts,
+            @Value("${audit.document.worker.enabled:true}") boolean enabled,
+            @Value("${audit.role:all}") String role){
+        this.tasks=tasks;this.contracts=contracts;this.parser=parser;this.bills=bills;this.access=access;this.jdbc=jdbc;
+        this.alerts=alerts;
+        this.enabled=enabled&&com.example.freightaudit.security.AuditRole.runsWebComponents(role);
+    }
+    public boolean isEnabled(){return enabled;}
     @jakarta.annotation.PreDestroy void shutdown(){executor.shutdownNow();}
 
     @EventListener(ApplicationReadyEvent.class)

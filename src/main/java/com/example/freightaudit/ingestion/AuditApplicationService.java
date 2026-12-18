@@ -44,17 +44,49 @@ public class AuditApplicationService {
     private final boolean demoEnabled;
     private final SourceDocuments documents;
     private final com.example.freightaudit.security.TenantAccess tenantAccess;
+    private final com.example.freightaudit.reconciliation.ReconciliationSchedulingState schedulingState;
     public AuditApplicationService(AuditStore store,AuditBatch batch,JobOperator launcher,Job job,InvoiceExtractionService extraction,
             DisputeService disputes,ModelGateway model,PrivacyMasker masker,Clock clock,DemoQuota quota,@Value("${audit.demo.enabled}") boolean demoEnabled,
-            SourceDocuments documents,com.example.freightaudit.security.TenantAccess tenantAccess) {
+            SourceDocuments documents,com.example.freightaudit.security.TenantAccess tenantAccess,
+            com.example.freightaudit.reconciliation.ReconciliationSchedulingState schedulingState) {
         this.store=store;this.batch=batch;this.launcher=launcher;this.job=job;this.extraction=extraction;this.disputes=disputes;
         this.model=model;this.masker=masker;this.clock=clock;this.quota=quota;this.demoEnabled=demoEnabled;
-        this.documents=documents;this.tenantAccess=tenantAccess;
+        this.documents=documents;this.tenantAccess=tenantAccess;this.schedulingState=schedulingState;
     }
     
     public String login() {return "login";}
+    private boolean databaseReachable(){
+        try{
+            var source=store.jdbc().getDataSource();
+            if(source instanceof com.example.freightaudit.security.TenantDataSource tenantSource){
+                try(var connection=tenantSource.rawConnection();var statement=connection.createStatement()){
+                    statement.setQueryTimeout(2);
+                    try(var rows=statement.executeQuery("select 1")){return rows.next()&&rows.getInt(1)==1;}
+                }
+            }
+            return Integer.valueOf(1).equals(new org.springframework.jdbc.core.JdbcTemplate(source).queryForObject("select 1",Integer.class));
+        }catch(Exception unavailable){return false;}
+    }
      
-    public Map<String,Object> health() { return Map.of("status","healthy","service","Java Freight Audit","model_available",model.available(),"ner_available",masker.ready()); }
+    public Map<String,Object> health() {
+        boolean database;
+        var probe=java.util.concurrent.CompletableFuture.supplyAsync(this::databaseReachable);
+        try{database=Boolean.TRUE.equals(probe.get(3,java.util.concurrent.TimeUnit.SECONDS));}
+        catch(Exception timeout){probe.cancel(true);database=false;}
+        var scheduling=schedulingState.snapshot();
+        boolean degraded=database&&Boolean.TRUE.equals(scheduling.get("degraded"));
+        var out=new LinkedHashMap<String,Object>();
+        out.put("status",database?"healthy":"unhealthy");
+        out.put("service","Java Freight Audit");
+        out.put("model_available",model.available());
+        out.put("ner_available",masker.ready());
+        out.put("database",database?"up":"down");
+        out.put("scheduling",!database?"unknown":degraded?"degraded":"ready");
+        out.put("scheduling_reason",database?String.valueOf(scheduling.getOrDefault("reason","")):"DATABASE_UNAVAILABLE");
+        out.put("role",scheduling.get("role"));
+        out.put("mode",scheduling.get("mode"));
+        return out;
+    }
     
     public String detail( UUID run, String tracking,Model view,HttpServletRequest request) {
         requirePublished(run);

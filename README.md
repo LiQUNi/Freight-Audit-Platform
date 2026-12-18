@@ -103,6 +103,27 @@ powershell -ExecutionPolicy Bypass -File scripts/Verify-Deploy.ps1
 
 真实模型测试默认跳过。配置密钥后，在明确接受模型费用时自行设置 `AUDIT_LIVE_AUTHORIZED=true`，执行 `.\mvnw.cmd test '-Dtest=LiveModelTest'`。它只跑一个合成烟测案例，不能证明独立留出集准确率；默认不执行付费模型调用。
 
+## 复算异步与多角色部署（S02-D）
+
+同一 JAR 通过 `audit.role` 拆分角色，默认 `all` 保持单进程兼容；`web` 运行 HTTP、原文档任务与 outbox publisher，`worker` 只运行复算 consumer/DB 执行与必要恢复，不启动 HTTP、用户 seed、原文档任务恢复/定时、AuditBatch 恢复/定时与模型调用。数据库迁移先由独立 bootstrap 进程完成，业务进程统一使用 runtime 角色（非 owner/non-superuser/NOBYPASSRLS）。
+
+```powershell
+# 1) 打包并初始化迁移/运行角色（owner 仅 bootstrap）
+.\mvnw.cmd -DskipTests package
+# 2) 隔离集群（复用 r4-isolated PostgreSQL 与 s02-isolated RabbitMQ，端口 8097）
+powershell -ExecutionPolicy Bypass -File scripts/Start-S02D.ps1 -Reuse -Workers 2 -ReconciliationMode rabbit
+powershell -ExecutionPolicy Bypass -File scripts/Stop-S02D.ps1
+# 3) 独立 Compose 部署（独立 volume/端口 8098/55442/56797）
+node scripts/verify-s02d-compose.mjs
+```
+
+IDEA 可使用 `.run/Java Freight Audit Web (S02).run.xml` 与 `.run/Java Freight Audit Worker (S02).run.xml`：主类均为 `com.example.freightaudit.FreightAuditApplication`，加载与 `work/idea.env` 等价的 runtime 角色连接变量，并分别追加 `--audit.role=web` 与 `--audit.role=worker --spring.main.web-application-type=none`；worker 使用 `RECONCILIATION_MODE=rabbit` 连接 RabbitMQ。`RECONCILIATION_MODE=db` 可在不依赖 broker 时回退到数据库调度（切换前先排空在途任务并停止旧角色进程）。
+
+- 健康检查：`GET /health` 在核心数据库不可用时返回 503（`database=down`）；数据库可用而 broker 不可用时仍返回 200（`status=healthy`、`scheduling=degraded`），普通查询与登录保持可用。
+- 低基数指标：`audit_reconciliation_dispatch/publish/confirm/return/retry/dead`、`queue_depth`、`queue_age_seconds`、`run_duration`、`chunk_duration`、`lease_lost`、`outbox_pending/dead`、`dispatch_ready/dead`；租户身份不进入标签，active per tenant 仅输出诊断日志，日志只含 run/dispatch/event ID，不含消息正文。
+- 故障点：`AUDIT_FAILPOINT` 默认空（全部关闭），仅用于隔离验收进程级 kill/pause（如 `HALT_MID_CHUNK`、`HALT_AFTER_CHUNK_2`、`HALT_AFTER_CONFIRM_BEFORE_SENT`、`HALT_AFTER_COMPLETE_BEFORE_ACK`、`HOLD_IN_CHUNK`、`HOLD_BEFORE_FINAL_PUBLISH`，配合 `AUDIT_FAILPOINT_HOLD_MS`）。
+- 验收：`node scripts/accept-s02d-cluster.mjs`（真实多进程故障/租约/回退/多租户负载）、`node scripts/benchmark-s02d.mjs`（原同步/DB/Rabbit 对照）。仅可在隔离数据库与隔离 RabbitMQ 上执行。
+
 ## 业务边界
 
 当前已验证个人空间、多企业成员协作、授权隔离、补收/冲销和分次到账流程；仍是单应用实例的个人工程项目。兼容JSON/CSV/XLSX导入和对账仍全量载入内存，原入口上限2MB；新关系入口已接入PDF/DOCX/图片合同附件、账单PDF/图片/CSV/XLSX与XLSX费率附件，均经人工复核后写入收费事实。批次分块恢复、业务告警与部署/恢复已完成；性能目标未达，不能把功能通过视为容量已达标。无真实承运商提交、自动退款或真实收益证据。

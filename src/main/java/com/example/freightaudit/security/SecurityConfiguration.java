@@ -27,9 +27,12 @@ public class SecurityConfiguration {
     @Bean ApplicationRunner seedUsers(JdbcTemplate jdbc,BCryptPasswordEncoder encoder,
             @Value("${audit.admin-password}") String admin,@Value("${audit.reviewer-password}") String reviewer,
             @Value("${audit.viewer-password}") String viewer,@Value("${audit.bootstrap-only:false}") boolean bootstrap,
-            @Value("${audit.database-allow-owner:false}") boolean allowOwner) {
+            @Value("${audit.database-allow-owner:false}") boolean allowOwner,
+            @Value("${audit.role:all}") String role) {
         return args->{
             if(!bootstrap&&!allowOwner)return;
+            // Worker-only processes never seed accounts.
+            if(!AuditRole.runsWebComponents(role))return;
             String[] names={"admin","reviewer","viewer"},passwords={admin,reviewer,viewer},roles={"ADMIN","REVIEWER","VIEWER"};
             for(int i=0;i<names.length;i++) {
                 if(jdbc.queryForObject("select count(*) from app_user where username=?",Integer.class,names[i])>0) continue;
@@ -41,7 +44,12 @@ public class SecurityConfiguration {
             }
         };
     }
-    @Bean SecurityFilterChain chain(HttpSecurity http,JdbcTemplate jdbc) throws Exception {
+    @Bean
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication(type=org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication.Type.SERVLET)
+    SecurityFilterChain chain(HttpSecurity http,JdbcTemplate jdbc,@Value("${audit.role:all}") String role) throws Exception {
+        if(AuditRole.isWorker(role)){
+            return http.authorizeHttpRequests(auth->auth.anyRequest().denyAll()).build();
+        }
         http.addFilterBefore(new org.springframework.web.filter.OncePerRequestFilter(){
             @Override protected void doFilterInternal(jakarta.servlet.http.HttpServletRequest req,
                     jakarta.servlet.http.HttpServletResponse res,jakarta.servlet.FilterChain chain)

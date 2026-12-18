@@ -18,6 +18,8 @@ public final class TenantDataSource extends AbstractDataSource implements AutoCl
         try{worker.set(tenant);return work.get();}
         finally{if(before==null)worker.remove();else worker.set(before);}
     }
+    /** Unscoped connection for infrastructure probes that must not depend on tenant context (health select 1). */
+    public Connection rawConnection() throws SQLException {return delegate.getConnection();}
     @Override public Connection getConnection() throws SQLException {return scoped(delegate.getConnection());}
     @Override public Connection getConnection(String username,String password) throws SQLException {return scoped(delegate.getConnection(username,password));}
     @Override public <T> T unwrap(Class<T> type) throws SQLException {return type.isInstance(this)?type.cast(this):delegate.unwrap(type);}

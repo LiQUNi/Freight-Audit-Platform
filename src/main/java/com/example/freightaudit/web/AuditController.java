@@ -37,7 +37,10 @@ public class AuditController {
     String login(){ return service.login(); }
 
     @GetMapping("/health") @ResponseBody
-    Map<String,Object> health(){ return service.health(); }
+    ResponseEntity<Map<String,Object>> health(){
+        var body=service.health();
+        return ResponseEntity.status("healthy".equals(body.get("status"))?HttpStatus.OK:HttpStatus.SERVICE_UNAVAILABLE).body(body);
+    }
 
     @GetMapping("/shipments/{run}/{tracking}")
     String detail(@PathVariable UUID run,@PathVariable String tracking,Model view,HttpServletRequest request){ return service.detail(run,tracking,view,request); }

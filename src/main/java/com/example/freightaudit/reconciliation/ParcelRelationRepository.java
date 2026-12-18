@@ -748,6 +748,8 @@ public class ParcelRelationRepository {
                 return values;
             },owner,leaseSeconds,tenant.actor(),tenant.organizationRole(),requestedKind,tenant.tenant(),run);
         if(rows.isEmpty())return null;
+        // Keep the dispatch claim horizon aligned with the configured run lease, not a fixed 600s.
+        jdbc.queryForObject("select audit_align_reconciliation_dispatch_claim(?,?)",Boolean.class,run,leaseSeconds);
         var claimed=rows.getFirst();
         event(tenant,"PARCEL_RELATION_EXECUTION_CLAIMED",run.toString(),Map.of(
             "owner",owner,"token",claimed.get("token"),"kind",claimed.get("requestKind")));

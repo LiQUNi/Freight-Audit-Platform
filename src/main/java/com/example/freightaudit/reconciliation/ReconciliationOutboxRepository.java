@@ -51,4 +51,12 @@ public class ReconciliationOutboxRepository {
             """,space,m.eventId()));
     }
     public void reconcile(Boolean brokerBacklog){jdbc.queryForObject("select audit_reconcile_reconciliation_outbox(?)",Object.class,brokerBacklog);}
+    /** Global aggregate counts only; the function never returns tenant rows or message contents. */
+    public void refreshMetrics(ReconciliationMetrics metrics){
+        String raw=jdbc.queryForObject("select audit_reconciliation_metrics()::text",String.class);
+        var json=com.example.freightaudit.Json.parse(raw);
+        metrics.databaseSnapshot(json.path("outboxPending").asLong(0),json.path("outboxDead").asLong(0),
+            json.path("dispatchReady").asLong(0),json.path("dispatchDead").asLong(0),
+            json.path("oldestPendingAgeSeconds").asDouble(0));
+    }
 }
