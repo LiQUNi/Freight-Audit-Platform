@@ -1,6 +1,6 @@
 # 技术升级执行台账（唯一状态源）
 
-当前：用户本次明确授权完整 **S03**（S03-A → B/C 按决策 → D），严格按 `05-redis.md`；S03-A PASSED（`ad883fd0bd961418ced8c7fde7b6756c42023575`，缓存 NO-GO/NOT_NEEDED、S03-B 不开发）；S03-C PASSED（`b51057bf95987bc09116f0fe78b95ddf3cf812d5`，`feat(redis): enforce shared model call quotas`）；S03-D PASSED（实现/部署提交 `6dd24249a4c1cea0a181d6575d87779d572c6cf5`，文档收尾提交 `4b10d98c16b6999c5b1d1619835303df7e384f2c`；Compose/故障/回退、14 组普通账号浏览器、文档与阶段交接完成；S03 阶段 PASSED，已停止，不进入 S04）。历史：S02-A～D 全部 PASSED（D 实现提交 `8f21e1a5093bb4ef783159ed0de5970ab0a3cea3`，S02 阶段交接 `handoff/S02.md`）；S01 全部 PASSED；最终 S02 JAR `7DA00512FB3232D16C8243888C38D02644A3FAE264AFBCE542EC47549200FFC3`（本轮 S03-A 采样即该 JAR）；历史 152 tests/0F/0E/8S、16/16 集群、Compose、14/14 浏览器、1200/十万票数据均保留。base HEAD `beb968ed3d9b750956138e0bd066278508de9d46`，`main`；用户已有 `AGENTS.md` 修改与 `v2_plan/`→`docs/v2_plan/` 计划迁移未提交，全部保留、不代为提交。下表重复的 S01-A2/B/C NOT_STARTED 为原模板遗留，实际完成依据 PASSED 行与提交。原 R4 状态仍以原 docs/13 第12节为准。
+当前：用户本次明确授权完整 **S04**（最终整体验收与交付），严格按 `06-final-verification.md`；S04 **READY_TO_COMMIT**（base HEAD `a51eb1bfb6fe0d1b5e3fccbe413d5c219a9970e5`，工作卡 `handoff/S04-work-card.md`，最终报告 `handoff/S04-report.md`，交接 `handoff/S04.md`，证据目录 `reports/tech-upgrade/S04/20261218124837/`；FINAL-01～06、BASE-01～10 全部完成，等待本地提交 `docs(upgrade): finalize verified delivery evidence`）。历史：S03 阶段 PASSED（S03-A `ad883fd0bd961418ced8c7fde7b6756c42023575`；S03-B NOT_NEEDED；S03-C `b51057bf95987bc09116f0fe78b95ddf3cf812d5`；S03-D 实现/部署 `6dd24249a4c1cea0a181d6575d87779d572c6cf5`、文档 `4b10d98c16b6999c5b1d1619835303df7e384f2c`；阶段交接 `handoff/S03.md`）。历史：S02-A～D 全部 PASSED（D 实现提交 `8f21e1a5093bb4ef783159ed0de5970ab0a3cea3`，S02 阶段交接 `handoff/S02.md`）；S01 全部 PASSED；最终 S02 JAR `7DA00512FB3232D16C8243888C38D02644A3FAE264AFBCE542EC47549200FFC3`（本轮 S03-A 采样即该 JAR）；历史 152 tests/0F/0E/8S、16/16 集群、Compose、14/14 浏览器、1200/十万票数据均保留。base HEAD `beb968ed3d9b750956138e0bd066278508de9d46`，`main`；用户已有 `AGENTS.md` 修改与 `v2_plan/`→`docs/v2_plan/` 计划迁移未提交，全部保留、不代为提交。下表重复的 S01-A2/B/C NOT_STARTED 为原模板遗留，实际完成依据 PASSED 行与提交。原 R4 状态仍以原 docs/13 第12节为准。
 
 | 批次 | 状态 | Base/实现 commit | 证据索引 | 阻塞/下一步 |
 |---|---|---|---|---|
@@ -21,9 +21,24 @@
 | S03-B | NOT_NEEDED | —（ADR-S03-01） | `handoff/S03-A-decision.md`；采样报告 | 实测 `storedTotals` 仅 1/29 语句、1.05% SQL 时间，远未达 ≥20% P95/≥50% 查询量门槛；不引入缓存/依赖，无试验代码 |
 | S03-C | PASSED | base `ad883fd`；实现 commit `b51057bf95987bc09116f0fe78b95ddf3cf812d5` | `reports/tech-upgrade/S03-C/20261218120608/`（summary.md、commands.txt、quota/acceptance.json、test-results/verify.log、dependency-tree.txt、artifacts.sha256）；`handoff/S03-C-report.md`、`handoff/S03-C-control-marker-work-card.md` | JAR `9B0825B7…5B49`；162 tests 0F/0E/8S；16 组两 JVM 场景通过；V49 控制标记；仅共享配额替换原已保护路径，默认 local；本地提交完成 |
 | S03-D | PASSED | base `9c37030`；实现/部署提交 `6dd24249a4c1cea0a181d6575d87779d572c6cf5`；文档提交 `4b10d98c16b6999c5b1d1619835303df7e384f2c` | `reports/tech-upgrade/S03-D/20261218123712/`（summary.md、commands.txt、compose/verification.json、quota-repeat/acceptance.json、test-results/verify.log、browser/summary.json、artifacts.sha256）；`handoff/S03-D-report.md`、`handoff/S03-D-work-card.md`、`handoff/S03.md` | JAR `E85CB33A…85F6`；162 tests 0F/0E/8S；16 场景两 JVM；Compose 8 项；14/14 浏览器；S03 阶段 PASSED，停止不进入 S04 |
-| S04 | NOT_STARTED | — | — | S03 收口、另行授权 |
+| S04 | READY_TO_COMMIT | base `a51eb1b`；最终 JAR `D22DA6…E3E6`；证据提交待登记 | `reports/tech-upgrade/S04/20261218124837/`（summary.md、commands.txt、lock.json、artifacts.sha256、test-results/、db/、browser/、faults/、performance/、security/、rollback/）；`handoff/S04-work-card.md`、`handoff/S04-report.md`、`handoff/S04.md` | 162 tests 0F/0E/8S；Fresh/V34 升级；14/14 浏览器；S02-D 16/16 集群；S03-C 16 场景；S02-D/S03 Compose；8 租户 360 混合 0 错误；安全/回滚通过；IDEA GUI BLOCKED、LIVE 未执行；提交 `docs(upgrade): finalize verified delivery evidence` |
 
 ## 当前工作卡（开工时从 templates/01 填入，仅一个）
+
+### S04 · 最终整体验收与交付（READY_TO_COMMIT）
+- 批次 / 授权 / UTC：S04 / 用户本次明确授权完整 S04，按 `06-final-verification.md` / 2026-12-18T12:48:37Z。
+- base HEAD / branch / dirty：`a51eb1bfb6fe0d1b5e3fccbe413d5c219a9970e5` / `main` / 用户已有 `AGENTS.md` 修改与 `v2_plan/`→`docs/v2_plan/` 迁移未提交，全部保护，不 stash/reset/暂存。
+- 上一批交接与证据：S03-D PASSED（`6dd24249a4c1cea0a181d6575d87779d572c6cf5`，文档提交 `4b10d98`），阶段交接 `handoff/S03.md`，证据 `reports/tech-upgrade/S03-D/20261218123712/`；S02-D PASSED（`8f21e1a`），S01 全部 PASSED。
+- 业务入口与目标：最终构建离线回归、Fresh DB 全迁移与 V34 备份升级、JVM/Compose 部署、14 组普通账号浏览器主流程、S02 多进程故障集群、S03 两 JVM 共享配额与 Redis 故障、混合并发/性能、可观测性与安全审计、隔离备份/回滚演练；不新增技术栈或业务功能。
+- 允许改动：新增 S04 验收/迁移/并发/回滚脚本（`scripts/`）、S04 报告/台账/阶段交接/最终交付文档；仅为实际失败的必要最小修复才改部署配置/测试；不改业务规则、金额、权限、RLS、状态机，不编辑 V1～V49。
+- 禁止：用户 8086/8087 及其数据库、真实外部模型/真实退款/外发、删除失败/跳过记录、伪造 LIVE/IDEA/生产/客户收益、自动 push/merge/amend、破坏性清理隔离卷。
+- 隔离环境：PG `audit-r4-preview-pg`（`r4-isolated`，55441）；RabbitMQ `freight-audit-s02-mq-rabbitmq-1`（`s02-isolated`，56796）；Redis `freight-audit-s03c-redis`（`s03-isolated`，56379）；Compose 独立项目 `freight-audit-s02-d`（8098/55442/56797）与 `freight-audit-s03`（8090/8091/55443/56798/56380）；验收 JVM 8096/8097；凭据只读 ignored `work/`。
+- 测试 ID / 断言：FINAL-01～FINAL-06、BASE-01～BASE-10；回归 MQ-01～MQ-29、RD-10～RD-19、MB-01～MB-22 关键断言；14 组浏览器；混合并发至少 3 轮；全量离线 verify。
+- 退出门禁：最终 verify 0F/0E（保留原跳过说明）；Fresh/V34 升级 schema/RLS/FK/历史摘要/角色分离；14 组浏览器 exit 0；S02-D 16 场景与 S03 两 JVM 16 场景通过；S02-D/S03 Compose 通过；混合并发 3 轮原始样本；可观测性/安全/回滚证据；台账、最终报告、阶段交接、提交 `docs(upgrade): finalize verified delivery evidence`；完成后停止，不自动 push/merge。
+- 证据目录：`reports/tech-upgrade/S04/20261218124837/`（已完成归档：summary.md、commands.txt、lock.json、artifacts.sha256、test-results/、db/、browser/、faults/、performance/、security/、rollback/）。
+- 实际结果（2026-12-18T14:00Z）：最终 JAR `D22DA63BE816026823EE00DCAA676171DE5D9D93D642FB02B57DA5DB0EDCE3E6`；`mvnw clean verify` 162 tests/0F/0E/8S BUILD SUCCESS；Fresh V49 49 迁移/RLS 50 表 56 策略/62 复合 FK/runtime 跨租户 0 行与 DDL 拒绝；V34 合成备份升级 53 表摘要一致、5 新表 0 行；14/14 普通账号浏览器 exit 0；S02-D 16/16 集群 888.3s；S03-C 两 JVM 16 场景 131s；S02-D Compose 82.9s、S03 Compose 92.9s；8 租户/8 并发/3 轮/360 混合操作 0 错误（总体 P50/P95/P99 49.5/1016.7/5659.6ms，复算端到端 P95 6064.7ms，取消 30/30 CANCELLED）；可观测性 18 指标族/配额计数 0→1/标签无高基数 PII/25 密钥 0 泄漏/源文件未改；回滚 DB dump SHA `D7C028…9D44F2` 恢复一致、MQ 队列 ready=1 保留且 DB 模式完成、Redis fail-closed/AOF/显式 local、S01-C 旧 JAR 隔离 V34 与 V49 探测通过；卷保留。报告 `handoff/S04-report.md`、交接 `handoff/S04.md`。
+- 未验/阻塞：IDEA GUI 无桌面自动化，按规格 BLOCKED；LIVE 模型无密钥/授权未执行；缓存分支 NOT_NEEDED（N/A）。
+- 下一动作：显式暂存 S04 脚本/文档/台账并本地提交 `docs(upgrade): finalize verified delivery evidence`；随后纯文档提交补录真实 SHA 并标记 S04 PASSED；完成后停止，不自动 push/merge。
 
 ### S03-D · S03 收口、部署与阶段交接（PASSED）
 - 批次 / 授权 / UTC：S03-D / 用户本次明确授权完整 S03，按 `05-redis.md` §6 / 2026-12-18T12:10Z。
