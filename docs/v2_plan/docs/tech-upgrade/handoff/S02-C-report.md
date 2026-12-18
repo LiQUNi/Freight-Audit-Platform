@@ -51,3 +51,6 @@ Windows、JDK21.0.11、Docker29.8.2、PG16.16，详细CPU/RAM/Node/Playwright与
 C没有完成Rabbit vs DB/原同步的三轮性能对照、十万票原规模、多实例资源/生产容量或回退演练，全部NOT_RUN并交D；不以202替代计算耗时。B的1200票三轮×5基线与原R4十万票113.8秒/≤60秒未达分别保留，不能互相替代。LIVE未授权/原留出和原OCR失败分母不改写。Broker非guest不等于生产最小权限部署，账号/worker-only等D继续核验。
 
 本批功能与对应真实验收通过；报告/差异/秘密/显式35文件Git门禁通过，C已本地提交037282882fb865ea1ac27783900a9f4ff4675273。按用户要求仅完成A～C正式交接及纯文档补录后停止，D NOT_STARTED，S02整体未完成。
+
+## 收尾时环境状态补录
+2026-12-18T07:16:16.1783183Z：验收之后只读复核发现Docker API不可连接（dockerDesktopLinuxEngine命名管道不存在），PID16340不存在、8096无监听。当前STOPPED/UNAVAILABLE，退出原因未确认，不能把验收时snapshot理解为此刻仍运行。此前完整回归/11项补充/14组浏览器是真实已执行证据，本次环境复核失败不计PASS。未删除容器或volume；最后核验信息保留，当前资源状态待Docker恢复后重查。详情db/handoff-environment-stopped.json，恢复入口见正式A～C交接。

@@ -65,8 +65,16 @@ Get-Content docs/v2_plan/docs/tech-upgrade/09-test-matrix.md
 
 ## 6 最终交接核对
 
-- C验收/本地提交完成，V45已冻结；主队列/DLQ ready/unacked0、93个dispatch DONE/93个Outbox SENT、在途复算/文档0。隔离预览继续运行在8096，真实PID16340，model=false，rabbit模式，数据/volume保留供核查。
+- C验收/本地提交完成，V45已冻结；主队列/DLQ ready/unacked0、93个dispatch DONE/93个Outbox SENT、在途复算/文档0。上述是验收时快照：PID16340、8096、model=false、rabbit模式。收尾复核时Docker API已不可连接，PID已消失、8096无监听；原因未确认。未删除容器/数据卷，当前资源状态须恢复Docker后核验，不能声称服务仍运行。
 - 最终完整源码及C生产JAR不因本次纯文档收尾变化；按07规则不重复离线同源测试。原测试首次失败、脚本时序修复、文档解析单槽误并行失败均归档，不冒充首次全绿。
 - 用户保留修改清单见08-ledger及最终git状态；无本Agent遗留业务源码或D占位实现，D工作卡未开工。
 
 工作区迁移注意：用户尚未提交START-HERE、00～09规格、模板从旧v2_plan到docs/v2_plan的目录迁移，本Agent仅提交自己的台账/交接文件，未代交用户迁移。后继Agent应在同一本机工作区接续并保护该差异；单纯checkout当前Git提交不能假定新路径下所有计划文件已入Git，需先核验实际文件与用户迁移意图，不能自行补提交/重建规划。正式报告与work凭据、reports大证据为本机ignored资源，跨机器接手必须确认它们已按允许方式交接，不能把缺失证据算通过。
+
+## 7 收尾后环境停止的明确接续
+
+验收通过并本地提交后，最后复核发现Docker Desktop Linux engine命名管道不存在、8096连接拒绝、记录PID16340已消失。没有证据确认退出原因，不归因为权限、应用缺陷或用户操作；没有删除容器/volume。最新状态见C报告db/handoff-environment-stopped.json，历史V45/93 DONE/93 SENT/队列0为验收时实测，不能充当当前在线状态。
+
+后继Agent先恢复本机Docker，再只读核对原容器label、保存端口与volume，不能重建库或down -v。此前实测Docker Desktop入口为C:\Users\l\AppData\Local\Programs\DockerDesktop\Docker Desktop.exe；文件存在时可用Start-Process配-WindowStyle Hidden启动。docker version成功后，只格式化inspect输出Name、audit.scope、HostConfig.PortBindings、Mounts，禁止直接输出含密码的完整Config.Env。核对audit-r4-preview-pg/r4-isolated/55441及原volume、freight-audit-s02-mq-rabbitmq-1/s02-isolated/56796及freight-audit-s02-mq_s02-rabbit-data；确认归属后再启动原容器。
+
+确需启动C预览时，先确认8096空闲、构建JAR与59D51C...B2E591及当前主源一致，再从ignored broker-credentials.json安全载入环境变量，运行Start-R4Preview.ps1 -Reuse -ReconciliationMode rabbit，不打印凭据。以上只是环境恢复入口，不代表D已授权或回退演练已完成。本Agent按用户要求停止，D仍NOT_STARTED，新Agent依其用户指令接续。
