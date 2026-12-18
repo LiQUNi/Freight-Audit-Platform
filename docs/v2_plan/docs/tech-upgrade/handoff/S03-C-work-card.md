@@ -1,0 +1,38 @@
+# 批次工作卡：S03-C 多实例共享模型配额
+
+- 批次 / 用户授权原话或引用 / UTC 开工时间：S03-C / 用户本次明确授权完整 S03，按 `05-redis.md` A 决策后执行；S03-A ADR 判定缓存 NOT_NEEDED、共享配额 GO / 待 S03-A 提交后开工。
+- base HEAD / branch / dirty 用户文件及保护方式：`beb968ed3d9b750956138e0bd066278508de9d46`（S03-A 文档提交后以实际 HEAD 为准）/ `main` / 用户 `AGENTS.md` 与计划目录迁移未提交，全部保护，不 stash/reset/提交。
+- 上一批交接与证据：`handoff/S03-A-decision.md`、`handoff/S03-A-report.md`；`reports/tech-upgrade/S03-A/20261218112602/`。
+- 业务入口（HTTP→Service→Repository→SQL→UI/脚本）：`DemoQuota.acquire(session,ip)` 调用点 `AuditApplicationService.compatibleDispute/extract/extractForm/generate` 与 `ContractExtractionApplicationService.candidate`；`ModelGateway.generate` 仍只在上述路径之后调用。
+- 当前真实行为及源码定位：`security/DemoQuota.java` 单 JVM `synchronized` 计数；多实例各自 150/5/20/冷却，实测两 JVM 40 次获准（IP 上限 20）。默认 `audit.model-key` 为空时无外部模型调用；PDF 合同失败走原 catch/fallback 保留原件人工录入。
+- 目标行为、API/字段/状态兼容合同：
+  - 保留原 `acquire(session,ip)` 业务语义：UTC 日总 150、session 5、IP 20、同 session 冷却 5000ms，UTC 日边界清零；拒绝不扣任何计数；已批准调用上游失败仍计数，不退还。
+  - `audit.quota.mode=local|shared`，默认 `local`（原 DemoQuota，`SecurityBoundaryTest.quotaHasCooldownSessionIpGlobalAndUtcReset` 继续通过）；`shared` 使用真实 Redis Lua 原子脚本（一次原子完成全部检查+计数+冷却，统一 hash tag，Redis TIME 计算 UTC 日与毫秒，边界/日切处理，返回 ALLOWED/GLOBAL_LIMIT/SESSION_LIMIT/IP_LIMIT/COOLDOWN/UNAVAILABLE/RETRY_DAY）。
+  - 共享模式 Redis 不可用/超时/写拒绝/数据丢失检测失败：fail-closed 拒绝新受保护调用，提示暂不可用；不自动降级为每实例 local。Redis 结果不确定（网络超时）不盲重试、不重复扣，保守拒绝且不发模型请求。
+  - key 使用受控摘要/HMAC（不记录原始 IP/session ID/token），日志只业务原因码，指标低基数（allowed/rejected by reason、unavailable、attempts），无 IP/session/tenant 标签。
+  - 共享配额 Redis：noeviction、内存上限、AOF 持久化、隔离容器/端口/volume/label；启动/readiness 检查（Redis 可达、策略配置、必要时 AOF）；禁止 FLUSHALL。数据丢失检测：最小 PG 控制标记（当日 quota epoch）独立迁移工作卡，若 Redis 当日 key 丢失/epoch 不匹配则阻断当日调用直至 UTC 换日或可信恢复；不新增业务账本。
+  - 不改变模型超时/Token/JSON/原文引用/人工复核；不改未受保护路径或企业级额度；无密钥/离线 OCR/规则计算不依赖 Redis。
+- 允许改动文件（精确路径、方法）：
+  - `pom.xml`（仅 Boot 4.1.3 兼容的 Spring Data Redis/Lettuce 最小依赖）；
+  - `src/main/resources/application.properties`（quota mode/redis 配置默认 local、无真实凭据）；
+  - `security/DemoQuota.java` 或新增 `security/ModelQuota*.java`（共享实现、Lua 资源、摘要 key、失败关闭、指标）、调用点必要适配（保持 `acquire(session,ip)` 签名/错误语义）；
+  - `security/RuntimeDatabaseProvisioner.java` 与新增下一未用迁移（控制标记表/权限，若必要）；`TenantDataSource`/健康检查仅在需要共享 readiness 时最小追加；
+  - 新增 `compose.s03.yml`/脚本/配置样例/README（隔离 Redis profile、启动与故障验证）；
+  - 测试：新增共享配额真实 Redis 集成测试（RD-10～18），保留并运行旧 `SecurityBoundaryTest`；
+  - 台账、报告、交接文档。
+- 禁止改动与 INV 编号：不改金额/规则/状态机/权限/RLS/审计/500 票检查点/发布指针/异步 MQ；不改 V1～V48 已发布迁移；不引入 Redisson/分布式锁/会话迁移/企业收费额度/缓存所有 GET/向量库；不改 `ModelGateway` 外部协议或超时；不操作 8086/8087 与其数据库；不 push/merge/amend；INV-01～14 全部适用。
+- 依赖/迁移/配置/安全风险及 ADR：Spring Data Redis 版本由 Boot 4.1.3 BOM 确定（实际解析依赖树记录）；若新增控制标记迁移使用实际下一未用 V49，仅最小表/授权，兼容历史；Redis 密码经环境/secret，不写 Git/日志；共享模式需显式配置，默认关闭不影响原启动与测试。
+- 隔离环境（DB/端口/role/volume/JAR hash）：隔离 PG `audit-r4-preview-pg`（r4-isolated，127.0.0.1:55441，runtime `audit_r4_preview_runtime`）；新增隔离 Redis 容器（label `s03-isolated`，127.0.0.1 专用端口，独立 volume，noeviction/AOF/密码从 ignored work 读取）；应用采样/验收端口 8099/8100；用户 8086/8087 禁止触碰。
+- 测试 ID、具体数据、操作、断言、复现命令：
+  - RD-10 两独立 JVM/容器共享 150 全局/5 session/20 IP，不同 session/IP 并发 151+ 次，全局恰 150 获准，fake model 实际调用数相等；
+  - RD-11 冷却边界 4999/5000ms、同 session 并发最多 1 通过、拒绝不改其它计数；
+  - RD-12 UTC 日切清零、TTL 到下日边界、时钟偏差/客户端时间不可伪造；
+  - RD-13 模型失败仍计数；Redis 脚本结果未知超时拒绝且不发模型请求、不盲重试扣减；
+  - RD-14 Redis down/写拒绝/noeviction 场景 shared fail-closed，无每实例 fallback；
+  - RD-15 Redis 重启（AOF/volume）额度不重置；数据丢失（清 key/FLUSHDB 仅隔离）阻断当日调用，不宣称强一致；
+  - RD-16 原 PDF fallback、文本提取、人工录入、无 key 路径可用，未受保护路径不改额度；
+  - RD-17 IP/session 欺骗、key/log/metrics 无敏感值/高基数标签；
+  - RD-18 local/shared 切换安全、旧 `SecurityBoundaryTest` 通过、全量回归；
+  - BASE-01～10 与无密钥离线回归；普通账号浏览器相关流程。
+- 退出门禁 / 性能目标 / 预期 commit：RD-10～18 与 BASE、旧测试、全量离线、真实两进程验收、故障/重启/丢失证据齐全；报告/台账/交接更新；commit `feat(redis): enforce shared model call quotas`；失败则撤回共享实现保持 local，不空提交。
+- 未确认的产品决策、阻塞、下一动作：不涉及新企业额度/收费决策；开工前核对 Redis 镜像/依赖兼容与 V49 实际版本；先写失败测试/真实 Redis 反例再实现最小变更；不进入 S03-B（NOT_NEEDED）；完成后按 D 收口。

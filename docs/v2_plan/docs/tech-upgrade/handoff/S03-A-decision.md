@@ -1,0 +1,27 @@
+# ADR：S03 Redis 缓存与共享模型配额决策
+
+- ID / UTC / 批次 / 状态：ADR-S03-01 / 2026-12-18T11:26Z / S03-A / ACCEPTED
+- 用户授权：用户本次明确授权完整 S03（S03-A → B/C 按决策 → D），要求严格按 `05-redis.md` 执行；未授权企业级收费/额度政策、缓存/会话迁移或真实外部模型调用。
+- 真实业务问题与源码证据（路径/方法/现状）：
+  - 已发布统计读取：`ParcelRelationImportService.detail`（`src/main/java/com/example/freightaudit/ingestion/ParcelRelationImportService.java:970`）在只读事务中调用 `ParcelRelationRepository.storedTotals`（`reconciliation/ParcelRelationRepository.java:144`，`select statistics::text from audit_run where space=? and id=?`，唯一索引 `audit_run_space_id_key`）。detail 同时返回实时调整、重复复核、收费/评估/发现、未匹配收费、当前合同版本与分页运单等动态字段，规格禁止缓存整个 detail 或动态索赔数据。
+  - `audit_run.statistics` 写者：`ParcelRelationRepository.completeRun`（line 806，仅 RUNNING→COMPLETED 带 token/owner/lease/cancel/offset/票数条件写入）与 `AuditBatch` legacy 任务（`batch/AuditBatch.java:58`，仅 `input_revision_id is null` 历史 dataset 批次）。V23 触发器 `audit_run_terminal_guard` 仅阻止 COMPLETED/CANCELLED 状态改写与 COMPLETED 的 `chunk_offset`/`fencing_token` 改写，**不阻止 `statistics` 改写**；runtime 角色有 `audit_run` UPDATE 权限。隔离库真实事务验证：runtime 可 UPDATE 已完成 relation run 的 statistics（回滚后原值恢复），状态改写被触发器拒绝。
+  - 模型配额：`DemoQuota`（`security/DemoQuota.java:15-21`）为 JVM `synchronized` 内存计数（UTC 日总 150、session 5、IP 20、同 session 冷却 5s）。受保护调用：`AuditApplicationService.compatibleDispute/extract/extractForm/generate`（lines 158/184/201/234）与 `ContractExtractionApplicationService.candidate`（line 60，经 `extract`/`extractFile`）。`ModelGateway.generate` 的全部调用者（`InvoiceExtractionService`、`DisputeService`、`ContractExtractionApplicationService`）均在上述配额之后；`DocumentTaskWorker` 不调用模型。身份来源为服务器 `HttpSession.getId()` 与 `getRemoteAddr()`，不信任客户端转发头。
+- 可重复实测、数据口径与风险：
+  - 隔离环境 `audit-r4-preview-pg`（r4-isolated，127.0.0.1:55441，runtime 角色非 owner/super/bypass），真实 JAR SHA `7DA00512…FFC3`，真实 JVM 进程（8099/8100）；脚本 `scripts/sample-s03a-resources.mjs`，原始结果 `reports/tech-upgrade/S03-A/20261218112602/performance/s03a-sampling.json`。
+  - 缓存采样：真实已发布数据 1200 票热租户 `user:s02d_bench12_26078ea9`、1200 票冷租户 `user:s02d_bench12_3af009a1`、100000 票租户 `user:s02d_bench100k_3da4a35d`；固定分布 55%/15%/15%/15%，3 轮 × 60 = 180 请求（预热 6 次），响应摘要三轮一致、错误率 0%。详情 P50/P95：52.34/73.85、52.75/65.70、50.68/61.29 ms；PG 日志实测 29.00～29.02 条执行语句/请求（共 5222 条），`storedTotals` 恰 1 条/请求、平均 0.238 ms、占 SQL 总时间 1.01%～1.12%（总体 1.05%）；`EXPLAIN ANALYZE` 0.070/0.101 ms（1200/100k），50 次循环 P50 0.254/0.283 ms；对照 fallback `totals()` 16.273/1098.705 ms（不缓存）。资源观测：Hikari maxActive=1、pending=0、池上限 30，进程 CPU 峰值约 14.96%。
+  - 配额采样：两独立 JVM（8099/8100）共享隔离 PG、同一普通 OWNER 账号、每实例 21 个独立会话、本地确定性 fake `/chat/completions`；每实例 20 次 200 + 1 次 400（`今日模型额度已用完`），fake model 实际收到 20+20=40 次调用，IP 上限 20 被突破 2 倍（全局 150 将按实例数倍增）。
+  - 风险：统计不可变仅有源码写者约束，无 DB 强制；若未来缓存 GO 必须另开最小前向迁移工作卡。采样为合成数据与本机隔离环境，不代表生产容量。
+- 方案 A（不引入组件/保持现状）、方案 B（Redis 缓存/共享配额）、其他可行方案及复杂度/安全/运维成本：
+  - 缓存方案 A：保留 `storedTotals` 直接读 PG（单条索引查询）；方案 B：Redis cache-aside 仅缓存 statistics 子对象。实测可消除的仅是 1/29 语句与约 1.05% SQL 时间，达不到 ≥50% 查询量或 ≥20% P95 门槛，且需额外不可变迁移/缓存实例运维/失效与污染处理，收益不足。
+  - 配额方案 A：保持 JVM 本地 DemoQuota（多实例下额度倍增，无法满足共享预算）；方案 B：Redis Lua 原子计数 + 冷却 + UTC 日界（真实 Redis TIME）+ 故障 fail-closed + 共享哈希摘要 key + 低基数指标；无企业额度/收费政策变化。多实例部署已在 S02-D 存在（web/worker 同 JAR、Compose），共享预算缺陷已实测，方案 B 复杂度可控且不替代权威账本/金额/权限。
+- 选择与明确理由、用户授权：
+  - **缓存：NO-GO / NOT_NEEDED（S03-B 不开发）**。门槛远未达到，按规格删除/不保留试验业务代码与缓存依赖，不制造命中率；不新增 statistics 不可变迁移。
+  - **共享配额：GO（S03-C 开发）**。仅替换现有 DemoQuota 已保护调用路径的计数实现，保持原配额政策与错误语义；不扩展到未保护路径、不新增企业级额度、不迁移会话。默认 `local` 保持原 DemoQuota，`shared` 显式启用且 Redis 不可用时 fail-closed。
+- 精确影响边界、API/状态/权限不变量：
+  - 缓存：无代码/API/依赖变化；INV-06/INV-12 保持，detail 语义不变。
+  - 配额：仅 `DemoQuota` 调用点与共享实现/配置/指标/健康/迁移（最小控制标记，见 S03-C 工作卡）；金额/规则/状态机/权限/RLS/模型超时与脱敏/人工录入路径不变；无企业收费政策；Redis 不承担业务账本。
+- 验收门槛、失败时撤回策略、后继阶段依赖：
+  - S03-B：NOT_NEEDED（本 ADR），无需 RD-01～RD-09 缓存验收。
+  - S03-C：RD-10～RD-18 + BASE + 无密钥离线回归；真实 Redis（独立隔离实例，noeviction/AOF）两 JVM 并发精确 150/5/20/5000ms/日切/失败计数/超时/下线重启/数据丢失阻断/隐私 key 与日志/本地模式回归。未通过或 Redis 故障语义不满足则撤回共享实现，保持 local 模式，不空提交。
+  - 后继：S03-D 收口，清理无收益分支/配置，交接；S04 需另行授权。
+- 证据路径与真实 commit：`reports/tech-upgrade/S03-A/20261218112602/`（summary.md、commands.txt、performance/s03a-sampling.json）；S03-A 交付提交 `docs(redis): record cache and shared quota feasibility`（实际 SHA 由台账补录）；下一工作卡 `handoff/S03-C-work-card.md`。
