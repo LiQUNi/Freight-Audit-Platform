@@ -1,0 +1,28 @@
+# V3-04-B 工作卡：FIN 准入/源变更保护最小垂直链路与双进程反例
+
+- 阶段/批次ID、状态：V3-04-B，PASSED（2026-12-26）。
+- 用户授权原文/范围、提交权限、阶段前置证据：用户原文“现在授权完整执行 V3-03，V3-04,V3-05阶段开发，全部完成后停止”。含 V3-04 全部批次与门禁后本地提交；不含 push/merge/tag/部署/真实外发/付费调用/真实退款。前置 V3-04-A PASSED（[工作卡](V3-04-A-work-card.md)/[报告](V3-04-A-report.md)）；分支 `v3/microservices`，base `1b9d597`。
+- 分支/base HEAD、已有staged/unstaged/untracked保护：开工时工作区只有 04-A 的两份 Markdown 与 ledger 修改（本阶段产生）；不 `git add .`，不回退用户改动。
+- 业务问题、真实入口→调用者→事务/SQL/下游：`dispute/CaseRepository.create`（[CaseRepository.java 112-164 行](../../../legacy-host/src/main/java/com/example/freightaudit/dispute/CaseRepository.java)）在同库事务内 JOIN `charge_assessment`/`audit_run`/`charge_revision`/`charge_line`/`parcel_shipment`，`lockLine` 行锁、`requireNoPendingAdjustment`、`confirmedDifference` 唯一、`allocationLimit` 双重限额；`submit` 复查每行。拆库后“先远程 GET 资格、再本地 INSERT”存在检查后源事实变化窗口（[ADR-003](../decisions/ADR-003-financial-boundary.md) 不可接受替代）。本批在隔离双进程证明可恢复的持久许可协议，作为 C 迁库硬门。
+- 本批输入/输出、状态/错误/超时/幂等语义：
+  - 输入：`claimKey`（覆盖 space+chargeLine+obligation）、`expectedSourceVersion`、`assessmentId`、`publishedRunId`、`currency`、`difference`；源变更写入（补收/冲销调整）。
+  - 输出：`ALLOW + guardToken + sourceVersion + expiresAt` / `HELD_BY_OTHER(409)` / `VERSION_CONFLICT(409)` / `SOURCE_CONFLICT(409)` / `NOT_ELIGIBLE(409)` / `NOT_FOUND(404)`。
+  - 幂等：同 `claimKey` 重试 acquire 返回同一 token/状态；不同 `claimKey` 争同一 obligation 不换发；同一义务至多一个有效许可（唯一约束收敛）。
+  - 状态：`ACTIVE`（未绑定，可过期）→`BOUND`（绑定案件/分配，不可自动过期、不可被源变更绕过）→`RELEASED`；过期只作用于 `ACTIVE`，重新 acquire 换发新 token。
+  - 失联：调用方拿不到响应时以同 `claimKey` 查询/重试；audit 不可达时调用方必须拒绝建案（失败关闭）。
+- 数据owner、受影响契约版本与消费者：guard 表属 audit（[claim-admission](../contracts/claim-admission.md) §2.1，schema 1.0 语义）；金额权威仍在 dispute（本批由验证客户端模拟 `confirmed_difference`/`allocation` 限额，不落 audit 金额账本）。
+- 允许文件（显式清单）、排除项：新增 `services/audit-service/**`（pom、应用、`security/`、`domain/`、`web/`、`db/migration/V1__audit_claim_protocol.sql`、测试）、根 `pom.xml` 增加 module、`docs/v3/**`（ledger、evidence、ADR-003 补充、claim-admission 状态）。排除：`legacy-host/**` 业务代码（C 批才接线）、V1～V51 宿主迁移、document/identity 代码、用户运行实例 8086/8087 及其库。
+- 白名单外必要修复：无（本批不改宿主）。
+- 全局不变量、spec验收ID及实际测试/DB断言映射：
+  - V3-04-03（FIN 协议真实双进程反例）→ Testcontainers 真实 PG 并发/失联/重复/过期/旧执行者用例 + 双进程 HTTP 证据脚本。
+  - V3-INV-09（稳定收费/义务限额、重试不重复占用）→ 同 obligation 唯一 guard、跨 run 复用同一 guard、不同 obligation 独立。
+  - V3-INV-15/16（单写、超时不是定论）→ guard 持久化、同 key 查询恢复、失联拒绝。
+  - V3-INV-02（运行账号非 owner/BYPASSRLS、租户隔离）→ `DatabaseRoleCheck` + 跨租户直接 SELECT=0 行断言。
+- AUTH/FIN 等决策状态、待用户决定项：FIN 产品语义（重算减少后的更正、结案后新证据、LEGACY 多币种、维护窗口）仍 OPEN，本批不改；AUTH 不改。本批只关闭“协议可实现且可诊断”的技术硬门，不代替产品决策。
+- 隔离进程/端口/库/账号/队列/卷归属、模型关闭、敏感信息处理：audit-service 端口 8095；隔离容器/库/账号在证据脚本内创建（标签 `audit.scope=r4-isolated`，库 `audit_v3_04_b`，运行账号 `audit_runtime` 非 owner），结束即停进程并记录；不触碰 8086/8087、55435、用户 preview 资源；密钥只经环境变量注入，不打印。
+- 基线/失败反例及原始输入：见 [V3-04-A 报告](V3-04-A-report.md) §6 的 8 项反例；失败基线必须能重现（例如第二个 claimKey 未返回 409、BOUND 被过期清理、源变更在 ACTIVE guard 下写入成功、不同 obligation 被错误串行）。
+- 实施批次步骤、数据迁移/单写切换/在途任务/新写后回退：1) 建模块与 V1 迁移（slice 表 + guard + 本地 audit_event，RLS 与运行账号检查）；2) 实现 acquire/bind/release/query 与源变更守护；3) 单元/集成与并发反例测试；4) 双进程 HTTP 证据脚本；5) 更新 ADR-003（协议冻结条件与仍未关闭的产品项）、claim-admission 状态；6) 全量 `clean verify`；7) 门禁后逐文件提交。本批无数据迁移与切换。
+- 退出条件、风险、阻塞与恢复动作：退出条件=`mvn -B clean verify` 全绿（含新模块测试）、双进程证据 8 项反例全部符合预期、0 跨租户/0 超额/0 半批、文档更新完成。风险=协议语义与 05 迁移不一致 → 由 ADR 冻结字段与状态，05 复用不改造；并发用例不稳定 → 用真实行锁与唯一约束而非 sleep 收敛。
+- 实际执行记录、tested源/构建/证据hash（执行后填写）：见 [V3-04-B 报告](V3-04-B-report.md)。模块测试 18/18；`mvn -B clean verify "-Daudit.testcontainers=true"` BUILD SUCCESS（legacy 192、document 33、identity 14、audit 18、gateway 5；0 失败/0 错误/8 跳过，17:11），证据 `reports/v3-microservices/V3-04/B/20261226T202005Z/verify.log`；双进程 17/17 步，同目录 `steps.json`/`summary.json`/`service.log`。实现中修复两处真实缺陷：acquire 先在锁内读权威 `source_version`/待调整（消除“读旧版本后写入”窗口），bind 改为先锁收费行后锁许可（消除与 acquire 的交叉等待）。
+- Git暂存文件清单、门禁、实际commit或未提交说明：门禁后逐文件 stage 新增/修改文件，本地提交，不 push。
+- 下一动作/交接：04-B 闭合后进入 V3-04-C（audit 实际服务/DB/迁移与调用方切换）。

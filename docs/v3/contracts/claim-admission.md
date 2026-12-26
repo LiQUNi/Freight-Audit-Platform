@@ -1,6 +1,6 @@
 # ClaimAdmission / SourceMutationGuard 契约（FIN）
 
-关联决策：[ADR-003](../decisions/ADR-003-financial-boundary.md)。状态：**OPEN**（跨库硬门）。本文件是 01-C 的候选协议与依赖事实，不是已批准金额政策，也不是已实现接口。
+关联决策：[ADR-003](../decisions/ADR-003-financial-boundary.md)。状态：**技术协议已冻结（V3-04-B，2026-12-26），产品语义仍 OPEN**。本文件是协议与依赖事实；实现见 `services/audit-service`（V1 迁移 + 内部接口），05 迁移复用不改造。
 
 ## 1. 现状依赖（实测）
 
