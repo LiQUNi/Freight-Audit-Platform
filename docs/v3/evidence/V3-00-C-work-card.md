@@ -1,0 +1,26 @@
+# 工作卡 V3-00-C：隔离构建、回归、浏览器与性能基线
+
+- 阶段/批次ID、状态：V3-00 / V3-00-C，IN_PROGRESS（2026-12-26 起）
+- 用户授权原文/范围、提交权限、阶段前置证据：“现在授权完整执行 V3-00 阶段”；A/B 已完成（[A](V3-00-A-report.md)、[B](V3-00-B-report.md)），base `493b9b6`。本地提交随 D 批门禁。
+- 分支/base HEAD、已有staged/unstaged/untracked保护：`main` / `493b9b6`；新增仅 `docs/v3/evidence/**` 与 ignored `reports|work`。
+- 业务问题、真实入口→调用者→事务/SQL/下游：验证当前 HEAD 的真实回归分母、普通账号两条业务路径、隔离 runtime 的 RLS/权限、以及实现前可对照的性能与样本基线。
+- 本批输入/输出、状态/错误/超时/幂等语义：输入=当前源码 + 既有验收脚本；输出=构建/测试日志与 exit、surefire 分母、浏览器套件 JSON/截图、3 轮混合基准与 1200 票 DB 调度基准、100k 规则基准、冻结的 benchmark profile；失败原样记录。
+- 数据owner、受影响契约版本与消费者：仅使用新隔离库/卷与合成数据；不接触用户 8086/8087、55435、既有 `audit-r4-preview-pg` 卷、Redis 6379。
+- 允许文件（显式清单）、排除项：新增 `docs/v3/evidence/**`、`reports/v3-microservices/V3-00/C/**`、`work/v3-microservices/C/**`；运行既有 `mvnw`/`scripts/*.mjs`/`Start-R4Preview.ps1`，不修改其源码。禁止改业务源码/POM/配置/迁移/测试预期/fixtures。
+- 白名单外必要修复：若隔离脚本硬编码端口/容器名导致无法隔离，先记录“失败断言→调用链→必要性→最小范围”，优先用参数与临时重命名而非改脚本；确需改脚本则限验收脚本并单独登记。
+- 全局不变量、spec验收ID及实际测试/DB断言映射：V3-00-04（同源完整离线回归 + 相关普通账号浏览器 + 真实 runtime 隔离结果）、V3-00-05（可复现合成种子、3 轮性能基线与 profile 冻结，区分 submit/queue/execute/e2e，历史未达保留）。动态 API/RLS/FK 证据同时补齐 00-02/03 的实测部分。
+- AUTH/FIN等决策状态、待用户决定项：不影响本批；本批只测量，不做协议决策。
+- 隔离进程/端口/库/账号/队列/卷归属、模型关闭、敏感信息处理：
+  - 应用：`127.0.0.1:8097`（避开 8086/8087/8090/8091/8096/8098），JVM `-Xmx2g`，`audit.model-key=''` 关闭模型外呼，`MODEL_QUOTA_MODE=local`。
+  - 数据库：本次新建容器 `audit-r4-preview-pg`（`postgres:16-alpine`，label `audit.scope=r4-isolated`，端口 `127.0.0.1:55446`，新卷，库名 `audit_r4_preview`，runtime 角色随机口令）。为复用既有普通账号脚本的路径断言，使用既有 `scripts/Start-R4Preview.ps1 -Port 8097 -DatabasePort 55446 -ReconciliationMode db`；创建前先把**历史停止容器** `audit-r4-preview-pg` 重命名为 `audit-r4-preview-pg-s04`（仅元数据，不动卷/数据），结束后把新容器重命名为 `audit-v3-00-preview-pg` 并恢复历史名称。
+  - `work/r4/preview/{state.json,users.json,runtime-password.txt,runtime.jar,bootstrap.jar,app.log,error.log}` 属被忽略的临时运行态；执行前整目录备份到 `work/v3-microservices/C/backup-r4-preview/`，结束后恢复原文件（历史证据不覆盖）。
+  - 浏览器脚本 `AUDIT_TASK=R4-04-01`（脚本允许的既有编号），输出落 `reports/r4/R4-04-01/<ts>/`，运行后复制到 `reports/v3-microservices/V3-00/C/<ts>/browser/`；原始路径同时登记。
+  - 不启动 RabbitMQ（db 模式）；多进程/MQ 故障反例不在本阶段必选（V3-04 承担），本批不伪造。
+- 基线/失败反例及原始输入：全新库 + 合成账号/合成 CSV/PDF；禁止使用用户真实单据；历史失败（OCR 三份、R4-06-04 113.8s、LIVE/GUI）继续保留。
+- 实施批次步骤、数据迁移/单写切换/在途任务/新写后回退：①`mvnw -B clean verify -Daudit.testcontainers=true`（同源全量回归）；②启动隔离预览；③12 组 R4 普通账号浏览器套件；④3 轮混合基准 + 1200 票 DB 调度基准 + 100k 规则基准；⑤实测 fresh DB 的表/策略/FK/runtime 权限计数；⑥冻结 profile。
+- 退出条件、风险、阻塞与恢复动作：退出=00-04/05 有命令/exit/分母/产物且关键失败已解释；风险=全量回归与浏览器耗时长、端口/容器名冲突、性能样本数低于 validation 的更严阈值（须如实记录为缺口并写入冻结 profile，不篡改阈值）；Docker/Testcontainers 不可用则 BLOCKED。
+- 实际执行记录、tested源/构建/证据hash（执行后填写）：见 [C 报告](V3-00-C-report.md)。base `493b9b6`（源码未改）；JAR `17B9ADAC…2276B`；`clean verify` exit 0、162/0F/0E/8S；12/12 浏览器 exit 0；混合 360 样本 0 错误；1200 票 15 个完整运行；100k 规则 150 610 rows/s；fresh 库 58 表/46 函数/79 FK/56 策略；恢复演练 84 项 0 差异。证据根 `reports/v3-microservices/V3-00/C/20261226T060401Z/`（213 文件，`artifacts.sha256`）。
+- 偏差与失败（未降验收）：两次 verify 失败原样保留（`verify-attempt1-docker-not-found.log`、`verify-attempt2-docker-down.log`）；Testcontainers 命名管道检查在本机不可用，改用 ignored `work/v3-microservices/C/docker-relay.ps1` 的 TCP→npipe 转发（未改仓库脚本/用户 Docker 配置）；预览进程用 WMI 脱离启动以免随 Agent 命令回收；先用 8097/55446 建的中间环境 11/12 套件通过，因 `accept-r4-run-recovery` 固定用默认端口重启，改为 8096/55441 新建卷重跑全部 12 组，中间产物保留不计通过。
+- 未达/未验：1200 票 15 运行（要求 ≥30）、在线每轮 120 ops（要求 ≥1000）、无 1/2/4 worker 对比、无十万票 DB 复算、DB 容器无 CPU/内存限额、文档隔离场景属 V3-04、LIVE/真实外发未授权；均已写入冻结 profile 的缺口节，不改阈值。
+- Git暂存文件清单、门禁、实际commit或未提交说明：本批不单独提交，随 D 批统一逐个文件 stage。
+- 下一动作/交接：D 批做证据索引收尾、台账/交接与门禁后本地提交。
