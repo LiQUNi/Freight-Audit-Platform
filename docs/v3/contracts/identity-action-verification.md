@@ -68,6 +68,8 @@ A 的代价：每次动作多一次内部验证与签名校验；收益是可关
 | DOCUMENT_UPLOAD | OWNER/ADMIN/MANAGER/LOGISTICS | 上传受理 |
 | DOCUMENT_STATUS / DOCUMENT_DOWNLOAD | 上传角色 + REVIEWER（下载按资源空间） | 状态、原件/页图下载 |
 | DOCUMENT_CANCEL | OWNER/ADMIN/MANAGER/LOGISTICS | 取消任务 |
+| DOCUMENT_PROCESS | OWNER/ADMIN/MANAGER/LOGISTICS | 后台领取/交接前按记录的上传者复核（02-B 新增，仅 document 调用） |
+| DOCUMENT_EXTRACT | OWNER/ADMIN/MANAGER/LOGISTICS/REVIEWER | 同步文本/合同与旧账单提取（02-C 新增，仅 legacy-host 调用；配额仍在宿主唯一权威处扣减） |
 | CANDIDATE_REVIEW | OWNER/ADMIN/MANAGER/LOGISTICS/REVIEWER | 候选明细/证据 |
 | CONTRACT_DRAFT | OWNER/ADMIN/LOGISTICS | 候选→草稿 |
 | CONTRACT_REVIEW | OWNER/ADMIN/REVIEWER | 字段复核/批准 |
@@ -115,5 +117,7 @@ A 的代价：每次动作多一次内部验证与签名校验；收益是可关
 
 - 本地：`IdentityAccess.current()` → `TenantAccess.current()`（`audit_identity_space`）；`backgroundActor()` → `TenantAccess.worker()`；每次数据库事务内仍由 `TenantTransactions` 调 `revalidate`。因此当前撤权语义与 00 基线一致（[B 报告](../evidence/V3-01-B-report.md) 有撤权重建反例）。
 - 02：document 远程调用前，单体 authority 提供上述 verify；document 不持有身份库账号。
+- 02-B 实现记录：`POST /internal/identity/verify` 由单体 `IdentityAuthority` 提供，接收 facade 的原始信封（含 `signature`），校验签名/时效/caller/动作后按 `app_user`+`membership` 当前状态裁决，并以 `identity_revocation_epoch`（V50）维护按 actor 单调的 `revocationEpoch`；授权指纹变化（角色/成员/停用/个人空间）时增长。`DOCUMENT_PROCESS` 只接受 `callerService=document`，用户动作只接受 `legacy-host`。document 在每次动作、每次领取与交接前调用；拒绝→403/409 且任务 `CANCELLED/AUTHORIZATION_REVOKED`，不可达→503 并暂停新领取。authority 不保存 nonce（重放由接收方 document 的 `identity_envelope_nonce` 拒绝）。
+- 02-C 实现记录：新增 `DOCUMENT_EXTRACT`（同步文本/合同与旧账单提取），只接受 `callerService=legacy-host`；document 仍按信封中的 actor/space/role 向 authority 复核后才写入候选/提取事实。宿主在调用前完成现有 `@PreAuthorize` 角色检查并按用户动作扣减一次 `audit_quota_day`/共享计数，document 不持有配额表、不初始化 epoch（02-08 证据见 [C 报告](../evidence/V3-02-C-report.md)）。
 - 03：同一契约迁 identity；旧 Session 转换与密码迁移另行核实，不改变角色政策。
 - 未决（需用户批准才可变）：撤权即时性承诺、强制重登、维护窗口；本阶段均未改。

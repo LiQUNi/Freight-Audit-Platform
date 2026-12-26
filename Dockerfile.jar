@@ -1,6 +1,6 @@
 FROM eclipse-temurin:21-jre
 WORKDIR /app
-ARG JAR_FILE=target/java-freight-audit-1.0.0.jar
+ARG JAR_FILE=legacy-host/target/legacy-host-1.0.0.jar
 RUN apt-get update \
  && apt-get install -y --no-install-recommends tesseract-ocr \
  && rm -rf /var/lib/apt/lists/* \

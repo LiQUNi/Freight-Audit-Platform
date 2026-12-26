@@ -13,7 +13,7 @@ if($ReconciliationMode -eq 'rabbit'){
 if(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue){throw '应用端口已占用，未修改已有实例'}
 $taskExisting=docker ps -aq --filter name=^audit-r4-preview-pg$
 if($taskExisting -and -not $Reuse){throw '已有R4数据库保留；核对后使用-Reuse'}
-if(-not(Test-Path -LiteralPath target/java-freight-audit-1.0.0.jar)){throw '请先运行 Maven verify'}
+if(-not(Test-Path -LiteralPath legacy-host/target/legacy-host-1.0.0.jar)){throw '请先运行 Maven verify'}
 New-Item -ItemType Directory -Path work/r4/preview -Force | Out-Null
 if($taskExisting){
     $taskInfo=docker inspect audit-r4-preview-pg|ConvertFrom-Json
@@ -55,7 +55,7 @@ if(-not(Test-Path work/r4/preview/users.json)){
     @{admin=[guid]::NewGuid().ToString();reviewer=[guid]::NewGuid().ToString();viewer=[guid]::NewGuid().ToString()}|ConvertTo-Json|Set-Content -Encoding utf8 work/r4/preview/users.json
 }
 $taskUsers=Get-Content -Raw work/r4/preview/users.json|ConvertFrom-Json
-Copy-Item -LiteralPath target/java-freight-audit-1.0.0.jar -Destination work/r4/preview/bootstrap.jar
+Copy-Item -LiteralPath legacy-host/target/legacy-host-1.0.0.jar -Destination work/r4/preview/bootstrap.jar
 try{
     $env:SPRING_APPLICATION_JSON=@{
         'spring.datasource.url'="jdbc:postgresql://127.0.0.1:${DatabasePort}/audit_r4_preview?reWriteBatchedInserts=true"
@@ -70,7 +70,7 @@ try{
     & java.exe -Xmx2g -jar work/r4/preview/bootstrap.jar *> work/r4/preview/bootstrap.log
     if($LASTEXITCODE -ne 0){throw '迁移/运行角色初始化失败，请查看work/r4/preview/bootstrap.log'}
 }finally{$env:SPRING_APPLICATION_JSON=$taskPriorJson}
-Copy-Item -LiteralPath target/java-freight-audit-1.0.0.jar -Destination work/r4/preview/runtime.jar
+Copy-Item -LiteralPath legacy-host/target/legacy-host-1.0.0.jar -Destination work/r4/preview/runtime.jar
 try{
     $env:SPRING_APPLICATION_JSON=@{
         'spring.datasource.url'="jdbc:postgresql://127.0.0.1:${DatabasePort}/audit_r4_preview?reWriteBatchedInserts=true"
@@ -94,7 +94,7 @@ try{
     $taskJavaArgs+='-jar','work/r4/preview/runtime.jar'
     $taskProcess=Start-Process -FilePath (Get-Command java.exe).Source -ArgumentList $taskJavaArgs -WorkingDirectory (Get-Location).Path -WindowStyle Hidden -RedirectStandardOutput work/r4/preview/app.log -RedirectStandardError work/r4/preview/error.log -PassThru
 }finally{$env:SPRING_APPLICATION_JSON=$taskPriorJson}
-$taskState=@{pid=$taskProcess.Id;port=$Port;databasePort=$DatabasePort;container='audit-r4-preview-pg';database='audit_r4_preview';runtimeRole='audit_r4_preview_runtime';model=$false;jar=(Resolve-Path work/r4/preview/runtime.jar).Path;sha256=(Get-FileHash target/java-freight-audit-1.0.0.jar).Hash;started=(Get-Date -Format o)}
+$taskState=@{pid=$taskProcess.Id;port=$Port;databasePort=$DatabasePort;container='audit-r4-preview-pg';database='audit_r4_preview';runtimeRole='audit_r4_preview_runtime';model=$false;jar=(Resolve-Path work/r4/preview/runtime.jar).Path;sha256=(Get-FileHash legacy-host/target/legacy-host-1.0.0.jar).Hash;started=(Get-Date -Format o)}
 $taskState.reconciliationMode=$ReconciliationMode
 $taskState.rabbitPort=$RabbitPort
 $taskState|ConvertTo-Json|Set-Content -Encoding utf8 work/r4/preview/state.json

@@ -44,7 +44,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.jar
-      args: {JAR_FILE: target/freight-audit-platform-1.0.0.jar}
+      args: {JAR_FILE: legacy-host/target/legacy-host-1.0.0.jar}
     image: java-freight-audit:s03
     labels: {audit.scope: s03-isolated}
     depends_on:

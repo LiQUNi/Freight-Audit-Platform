@@ -12,19 +12,21 @@
 
 **2026-12-26 新增授权（V3-01）**：用户原文“现在授权完整执行 V3-01 阶段”。V3-00 已 PASSED（本地提交 `2427844`）。据此 V3-01 进入实施，授权含 A→B→C→D 全部批次与门禁后的**本地提交**，不含 push/merge/tag/release/部署用户实例/真实外发/付费模型调用。执行 base：`e2fd3830`（`main`，工作区干净）。本阶段允许在单体内新增边界端口/本地适配及对应测试，不新建 V3 服务、不迁库、不改 V1～V49 迁移。
 
+**2026-12-26 新增授权（V3-02）**：用户原文“好的，授权执行 V3-02 阶段”。V3-01 已 PASSED（本地提交 `d86e7e57`）。据此 V3-02 进入实施，授权含 A→B→C→D 全部批次与门禁后的**本地提交**，不含 push/merge/tag/release/部署用户实例/真实外发/付费模型调用。执行 base：`9649350`（`main`，工作区干净），实施分支 `v3/microservices`。本阶段允许首次创建 `services/document-service` 实际模块、根聚合构建与 `legacy-host` 目录调整、document 本域迁移、过渡 authority 客户端与最小 facade；不创建 identity/audit/dispute 空模块，不改 V1～V49 历史迁移，不改变 AUTH/FIN 仍 OPEN 的产品语义。
+
 ## 2. 阶段与固定小批次
 
 | 阶段 | 小批次顺序 | 授权 | 实施状态 | 验收/证据/实际commit |
 |---|---|---|---|---|
 | V3-00 | A→B→C→D | 2026-12-26 完整阶段（含本地提交） | PASSED | A/B/C/D 见 §6；阶段交接 [V3-00](handoff/V3-00.md)；本地提交 `2427844`（SHA 由本行补录） | `24278440cb1e161ba144c096b7719f144c85698d` |
 | V3-01 | A→B→C→D | 2026-12-26 完整阶段（含本地提交） | PASSED | A/B/C/D 完成；167 测试 0 失败 8 跳过、12/12 浏览器、真实 PG 边界；交接 [V3-01](handoff/V3-01.md)；本地提交 `d86e7e57` | `reports/v3-microservices/V3-01/D/20261226T074252Z/`（verify.log、browser/suites.json、tenant-boundary.txt、tested-source-sha256.txt）；`d86e7e57e2ec8ff44fb22eb772649981d37c333f` |
-| V3-02 | A→B→C→D | 未授权 | NOT_STARTED | 未执行 / 无 / 无 |
+| V3-02 | A→B→C→D | 2026-12-26 完整阶段（含本地提交） | IN_PROGRESS（A/B/C 完成，待 D） | A：[工作卡](evidence/V3-02-A-work-card.md)/[报告](evidence/V3-02-A-report.md)，167/0/8+9/0；B：[工作卡](evidence/V3-02-B-work-card.md)/[报告](evidence/V3-02-B-report.md)，177/0/8+19/0，真实两进程 PASS；C：[工作卡](evidence/V3-02-C-work-card.md)/[报告](evidence/V3-02-C-report.md)，184/0/8+28/0，两进程+fake model+中文浏览器 7 步 PASS | A `reports/v3-microservices/V3-02/A/20261226T090225Z/`；B `reports/v3-microservices/V3-02/B/20261226T102546Z/`；C `reports/v3-microservices/V3-02/C/20261226T131459Z/` |
 | V3-03 | A→B→C→D | 未授权 | NOT_STARTED | 未执行 / 无 / 无 |
 | V3-04 | A→B→C→D→E | 未授权 | NOT_STARTED | 未执行 / 无 / 无 |
 | V3-05 | A→B→C→D | 未授权 | NOT_STARTED | 未执行 / 无 / 无 |
 | V3-06 | A→B→C→D | 未授权 | NOT_STARTED | 未执行 / 无 / 无 |
 
-当前实施批次：无（V3-01 PASSED，本地提交 `d86e7e57`；等待 V3-02 授权）。每次授权追加原文范围/来源、前置、有效阶段与允许提交范围，再按模板开工作卡。一个批次跨会话保留同ID；不得引用历史授权代替。
+当前实施批次：V3-02-D（隔离复制/对账/在途收口、单写切换与回退、完整回归与 3 轮资源隔离实验；分支 `v3/microservices`，base `9649350`）。V3-02-A/B/C 已完成并留证，工作区为本阶段未提交改动。每次授权追加原文范围/来源、前置、有效阶段与允许提交范围，再按模板开工作卡。一个批次跨会话保留同ID；不得引用历史授权代替。
 
 ## 3. 当前决策与风险
 
@@ -32,6 +34,8 @@
 - FIN OPEN：audit与剩余案件跨库前必须完成来源保护/索赔准入并发协议；01-C分析、04-B反例与决策硬门。
 - 各阶段维护窗口、在途任务和新写后回退需具体方案与相应授权；默认PG原件，不强上对象存储。
 - 历史同名V3与reports/v3不重用；当前reports/fixtures/work被忽略，需提供可发布合成复现与脱敏证据摘要。
+- 02-C 决定：账单 CSV/XLSX 数据集解析及其 `source_document` 写入暂留宿主至 04（登记为剩余写者）；宿主只读候选投影仅由 inbox 消费者写入，内容与证据以 document 为权威。
+- 02-D 决定：`tariff_rate_attachment*` 原件/行/诊断已迁 document，合同版本归属与映射快照留 audit（`tariff_version_attachment`）。同版本同内容去重收紧为全内容唯一（替代“仅完整工作簿去重”）；复核/发布门槛在请求内读一次 document 摘要（跨域读不放入业务长事务）；宿主历史附件行只读保留、切换后不新增。历史迁移 V1～V51 中 V51 与 document V4 不可逆（删列/外键），回退以新写路径加前向修复，不用旧备份覆盖新事实。
 - V2报告为历史结果，本轮未复跑；历史性能/留出失败、LIVE/GUI限制保留。
 
 ## 4. 本轮实际执行与未执行
@@ -55,9 +59,9 @@
 
 ## 5. 证据、提交与下一动作
 
-文档包正式交接：[规划交接](handoff/planning.md)。后续运行证据根为 `reports/v3-microservices/`，Git内小摘要为 `docs/v3/evidence/`（执行后按需创建）；当前没有V3运行证据。
+文档包正式交接：[规划交接](handoff/planning.md)。后续运行证据根为 `reports/v3-microservices/`，Git内小摘要为 `docs/v3/evidence/`（执行后按需创建）；V3-00～V3-02 运行证据已按批次归档。
 
-下一动作：V3-01 已 PASSED 并本地提交 `d86e7e57`；等待用户明确授权 V3-02。收到后先核查 HEAD/工作区→登记授权→建 V3-02-A 工作卡与独立分支，再创建 document 服务；不得直接迁库、复用 V3-01 授权或跳过 02-B 身份反例。若仅授权文档修改，继续保持 V3-02 及以后 NOT_STARTED。
+下一动作：V3-02-A/B/C/D 全部 PASSED 并留证；按 AGENTS §6 对本阶段改动逐文件 stage（禁用 `git add .`/`-A`），核对 `git diff --cached --check/--stat` 后本地提交，不 push/部署/扩到 V3-03；下一次文档提交补录本次实现 SHA。若仅授权文档修改，保持后续批次 NOT_STARTED。
 
 ## 6. V3-00 实际执行记录（2026-12-26 起）
 
@@ -86,3 +90,14 @@ base `e2fd3830`（`main`），阶段内未 push/部署/外发。阶段本地提�
 | V3-01-B | PASSED | [工作卡](evidence/V3-01-B-work-card.md) / [报告](evidence/V3-01-B-report.md) | `boundary/` 5 端口 + 5 本地适配；调用方改接 | `BoundaryPortsTest` 3/3、`DocumentTaskTest` 6/6（含交接失败无候选、跨租户证据 404、撤权任务 CANCELLED）BUILD SUCCESS；未改迁移/POM/配置/计价/案件 |
 | V3-01-C | PASSED | [工作卡](evidence/V3-01-C-work-card.md) / [报告](evidence/V3-01-C-report.md) | contracts 4 份 + README、ADR-002/003 补充、migration §6、architecture §5、示例校验测试 | AUTH 协议技术细节冻结（产品语义仍 OPEN）；FIN 候选协议与 04 硬门；N/N-1 与契约测试计划；分域迁移/切换/回退与构建目录；`ContractSamplesTest` 1/1 |
 | V3-01-D | PASSED | [工作卡](evidence/V3-01-D-work-card.md) / [报告](evidence/V3-01-D-report.md) | 回归/浏览器/边界证据、交接 | `clean verify` BUILD SUCCESS：167 tests / 0 fail / 0 err / 8 skip（既有模型/基准/开关），13:06；12/12 浏览器 exit 0；58 表/48 RLS/56 策略、runtime 非特权、错 space 0 行；环境已还原（应用停、容器停并改名 `audit-v3-01-preview-pg`、历史名还原、无运行容器）；本地提交 `d86e7e57` |
+
+## 9. V3-02 实际执行记录（2026-12-26 起）
+
+base `9649350`，分支 `v3/microservices`，阶段内未 push/部署/外发；本阶段改动未提交（A→D 完成后门禁）。
+
+| 批次 | 状态 | 工作卡/报告 | 交付 | 说明 |
+|---|---|---|---|---|
+| V3-02-A | PASSED | [工作卡](evidence/V3-02-A-work-card.md) / [报告](evidence/V3-02-A-report.md) | 根聚合+`legacy-host`+`services/document-service`、独立 Flyway V1、内部受理/任务/证据 API、运行账号检查 | legacy 167/0/8、document 9/0；独立启动迁移 1、owner 被拒、health UP；被测源树 269 文件 |
+| V3-02-B | PASSED | [工作卡](evidence/V3-02-B-work-card.md) / [报告](evidence/V3-02-B-report.md) | 过渡 authority 端点与客户端、远程 facade、多进程领取与租约 fencing、outbox→宿主 inbox 与交接状态 | legacy 177/0/8、document 19/0，`clean verify` BUILD SUCCESS；真实两进程 6 任务两 worker 各 3/attempts=1/无多 owner；authority 宕机 503 且 0 任务；隔离容器已删除；被测源树 289 文件 `350ed564…94d3` |
+| V3-02-C | PASSED | [工作卡](evidence/V3-02-C-work-card.md) / [报告](evidence/V3-02-C-report.md) | document 模型网关/脱敏、同步合同与旧账单提取、宿主远程 facade/提取代理、只读候选投影、能力标志、V3 迁移 | legacy 184/0/8、document 28/0，`clean verify` BUILD SUCCESS；两进程 + fake model（3 次，每次动作 1 次）+ 中文浏览器 7 步 PASS；投影 `CONTRACT|LEGACY|document`、提取 `VALIDATED`、outbox 已交付、document 宕机 503 且工作台 200；配额表 0 行；`document_runtime` 非特权且自有表 0；隔离容器已删除 |
+| V3-02-D | PASSED | [工作卡](evidence/V3-02-D-work-card.md) / [报告](evidence/V3-02-D-report.md) | 费率附件原件/行/诊断迁 document（V4 去版本列）、audit 归属表 `tariff_version_attachment`（host V51 回填、去反向依赖）、远程 facade 与复核/发布门槛、隔离复制对账/在途收口/单写切换/新写后回退 | `clean verify` 全绿（见 `reports/v3-microservices/V3-02/D/20261226T142653Z/` 与 `work/v3-microservices/D/verify-D.log`）；复制对账行数/字节/SHA/页块序逐字相等、孤儿 0；V51 回填 1、版本列/索引删除；V4 演练旧行保留；在途 RUNNING→QUEUED→CANCELLED、outbox 0；远程上传后宿主附件/原件不增行、document+归属各 +1；三轮停机 503+恢复幂等；中文浏览器远程流程 PASS |

@@ -89,3 +89,33 @@ Owner：document。Consumer：页面 facade、audit（证据读取）。阶段�
 2. 旧 `extraction`/`source_document` 兼容读取（invoice 旧路径）只经 EvidenceRead；audit 不再直连 document 表。
 3. `ParcelRelationRepository.sourceDocument(...)` 的交运/账单 CSV 原件写入改走 receipt 契约的 `storeOriginal` 变体（02-C 落实），不保留跨域直写。
 4. 配额：`audit_quota_day` 与 Redis 共享计数随模型调用点归 document，过渡期不得双写或重置 epoch。
+
+## 8. 同步提取与提取读取（02-C 实现）
+
+| 端点 | 请求摘要 | 响应 |
+|---|---|---|
+| `POST /internal/documents/contract-extractions`（JSON `{text}`） | `sha256("CONTRACT_TEXT\n"+text)` | 旧 `/api/tariffs/extract` 同形：`id`/`fields`/`processingStatus`/`pagesUrl`/`sourceUrl`/`warning` |
+| `POST /internal/documents/contract-extractions:file`（multipart，≤2 MiB PDF） | 原件 SHA-256 | 同上（PDF 有页图时 `pagesUrl` 非空） |
+| `POST /internal/documents/bill-extractions[:file]` | `sha256("BILL_TEXT\n"+text)` / 原件 SHA-256 | 旧 `extract` 同形：`extracted_data`/`math_verification`/`privacy_stats`/`extraction_id` |
+| `GET /internal/documents/extractions?limit=10`、`/{id}`、`/{id}/original` | `sha256("METHOD 路径含查询串")` | 提取历史/正文与状态/原件字节 |
+
+- 动作均为 `DOCUMENT_EXTRACT`（写）或 `DOCUMENT_STATUS`/`DOCUMENT_DOWNLOAD`（读），需要合法签名信封；角色由信封复核，入口级更细的角色检查仍在宿主 `@PreAuthorize`。
+- 原件字节：同步合同候选写入 `tariff_candidate.source_bytes` 并建 `source_document(candidate_id, content=null)`，下载按候选流式返回（沿用“跨旧表字节回落”，不复制第二份原件）。
+- 交接：同步候选与 `document_outbox` 同事务，提交后立即交付一次；`document_outbox` 是跨空间发布队列，V3 迁移取消 `FORCE` 使 definer 发布器可在 runtime 角色下读取并推进 `DELIVERED/FAILED`，runtime 直连仍只看到本空间行。
+- 未走此路径：账单 CSV/XLSX 数据集解析仍留宿主至 04（见 [C 报告](../evidence/V3-02-C-report.md) §3 与台账风险）；费率附件已在 02-D 迁入本契约 §9。
+
+## 9. 费率附件上传、解析与读取（02-D 实现）
+
+| 端点 | 请求摘要 | 响应 |
+|---|---|---|
+| `POST /internal/documents/rate-attachments`（multipart `file`，≤20 MiB XLSX） | 原件 SHA-256 | 附件摘要：`id`/`source_document_id`/`sha256`/`filename`/`byte_size`/`sheets`/`row_count`/`diagnostic`/`uploaded_by`/`created_at` |
+| `POST /internal/documents/rate-attachments:summaries`（JSON `{ids}`，1～20 个） | `sha256("RATE_ATTACHMENT_IDS\n"+逗号连接的 id)` | 按请求顺序排列的摘要列表；不属于本空间的 id 直接省略（不泄漏存在性） |
+| `GET /internal/documents/rate-attachments/{id}` | `sha256("GET 路径含查询串")` | 单个附件摘要 |
+| `GET /internal/documents/rate-attachments/{id}/rows?sheet=&offset=&limit=` | 同上 | `sheets`/`diagnostic`/`sheet`/`offset`/`total`/`rows`（`row_no` 与 `cells` JSON 文本，行不可变） |
+| `GET /internal/documents/rate-attachments/{id}/source` | 同上 | 原件字节流（`no-store`、`nosniff`、`Content-Disposition: attachment`） |
+
+- 动作：上传 `DOCUMENT_EXTRACT`；摘要/行 `DOCUMENT_STATUS`；原件 `DOCUMENT_DOWNLOAD`。一次上传=一次签名请求，不接受分片或续传。
+- 数据归属：`source_document(kind='RATE_ATTACHMENT')`、`tariff_rate_attachment`、`tariff_rate_row` 归 document；`tariff_version_attachment`（合同版本归属）与 `tariff_rate_mapping`（人工确认快照）归 audit，本库不再保存 `version_id`（document V4）。
+- 去重：document 内同内容原件只保存一次（`space+sha256`）；同一合同版本的“同工作簿只收一次”改由 audit 归属表的唯一键 `(space,version_id,content_sha256)` 完成，比旧“仅完整工作簿去重”更严（已登记于 [D 报告](../evidence/V3-02-D-report.md)）。
+- 错误：非 XLSX/空文件/超 20 MiB/非 ZIP 头 → 400 且不落任何事实；解析诊断（如 `FORMULA_CELL`/`MACRO_DOCUMENT`/`EXTERNAL_LINK`）随附件保存并提供 `warning`；document 不可达 → 宿主 503，且不写归属行与映射。
+- 校验：映射确认前宿主经 `DOCUMENT_STATUS` 读取所选行单元格文本；单元格不可解释为该字段时 400 并指出工作表/行/列。发布与复核门槛（`RateAttachmentGate`）在请求内读取一次摘要判定可用性，映射一致性仍在宿主事务内校验；该跨域读不放入业务长事务。

@@ -31,7 +31,7 @@ $response=$null
 try { $response=Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:8086/health' -TimeoutSec 2 } catch {}
 if($response -and $response.StatusCode -eq 200) { Write-Output 'http://127.0.0.1:8086';exit 0 }
 $java=(Get-Command java.exe).Source
-$process=Start-Process -FilePath $java -ArgumentList @('-jar','target/java-freight-audit-1.0.0.jar') -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -RedirectStandardOutput (Join-Path $PSScriptRoot 'work\app.log') -RedirectStandardError (Join-Path $PSScriptRoot 'work\app-error.log') -PassThru
+$process=Start-Process -FilePath $java -ArgumentList @('-jar','legacy-host/target/legacy-host-1.0.0.jar') -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -RedirectStandardOutput (Join-Path $PSScriptRoot 'work\app.log') -RedirectStandardError (Join-Path $PSScriptRoot 'work\app-error.log') -PassThru
 $process.Id | Set-Content work\app.pid
 for($attempt=0;$attempt -lt 45;$attempt++) {
     try {
