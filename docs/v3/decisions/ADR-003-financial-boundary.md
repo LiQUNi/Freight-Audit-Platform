@@ -1,6 +1,6 @@
 # ADR-003：核验来源与索赔账本的跨服务并发边界
 
-状态：OPEN。以下为约束和候选方向，不是已批准的金额产品政策。
+状态：OPEN（跨库硬门；金额政策未变更、未获新批准）。V3-01-C 已冻结依赖事实与候选协议方向，逐字段契约见 [ClaimAdmission](../contracts/claim-admission.md)，04-B 用双进程反例闭合。
 
 ## 实际共享事务
 
@@ -31,3 +31,22 @@ V3-01-C 产出共享事务/反向触发器依赖图和待决策清单；V3-04-B 
 必须覆盖：两个案件竞争、同收费换类别/跨run、adjustment 与 create/submit 竞争、重复/乱序消息、响应丢失、协调者退出/恢复、许可过期、旧执行者、重算后旧案继续核销。安全结果须“有效操作至多一次且金额不超限，拒绝/待处理可诊断”；不以仅压测无异常证明。
 
 关联验收：V3-01-05、V3-04-03/07/08、V3-05-01～07、V3-INV-08/09/10/16。如果不能在不改变业务含义下设计可验证协议，停在当前分析批次向用户说明选项，不降低断言。
+
+## V3-01-C 补充（2026-12-26）
+
+**已核实依赖事实**（详见 [ClaimAdmission](../contracts/claim-admission.md) §1 与 [data-ownership](../data-ownership.md) §7）：
+
+- create 同事务 JOIN `charge_assessment`/`audit_run`/`charge_revision`/`charge_line`/`parcel_shipment`，`lockLine` 锁收费行，`requireNoPendingAdjustment` 查调整，`confirmedDifference` 按 `charge_line+obligation_key` 唯一，`allocationLimit` 同时受差额与收费行限额约束。
+- submit 复查每个 allocation 来源行的待调整；register/decision/payment/reverse/close 锁流水并保持净到账/冲正/结案约束。
+- 源写入（调整/重复复核/合同与收费修订）由 V35 源事实守卫与 manifest 锁拒绝已冻结来源。
+
+**候选协议方向（04-B 冻结，05 迁移）**：
+
+1. 金额权威不变：`confirmed_difference`/`case_allocation`/案件与回执流水仍在 dispute；audit 只保留收费与已发布计算。
+2. 用持久 `claimKey` + audit 侧 `source_claim_guard` 串行化：acquire（资格线性化点，校验 run/assessment/line/无待调整）→ dispute 本地金额限额与建案 → bind（guard 绑定案件）→ release；guard 不是金额账本，`BOUND` 不接受自动过期释放。
+3. 源写入遇到 `ACTIVE/BOUND` guard 返回 409 或待处理，保持现有语义；audit 不可达时 dispute 拒绝建案（fail closed），响应丢失用同 claimKey 查询。
+4. 已确认/已登记差额遇到重算减少、新证据、LEGACY/多币种保持现状；新增动作需用户批准。
+
+**硬门**：04-B 未在隔离双进程证明“有效操作至多一次、金额不超限、拒绝可诊断、0 跨租户/0 超额/0 半批”，04 不得把 audit 迁出跨库；05 迁移前完成在途案件/占用与写后回退演练。
+
+**仍 OPEN**：重算减少后的更正/重审策略、结案后新证据动作、LEGACY 多币种扩展、维护窗口。本阶段未改金额政策，也未获得批准。

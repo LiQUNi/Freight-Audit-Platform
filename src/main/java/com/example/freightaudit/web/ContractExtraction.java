@@ -15,6 +15,9 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
 
+import com.example.freightaudit.boundary.DocumentIntake;
+import com.example.freightaudit.boundary.ExtractionEvidence;
+import com.example.freightaudit.boundary.IdentityAccess;
 import com.example.freightaudit.contract.ContractExtractionApplicationService;
 import com.example.freightaudit.contract.DocumentTaskService;
 import com.example.freightaudit.contract.DocumentTaskWorker;
@@ -22,15 +25,13 @@ import com.example.freightaudit.contract.DocumentTaskRepository;
 @RestController
 public class ContractExtraction {
     private final ContractExtractionApplicationService service;
-    private final SourceDocuments documents;
-    private final com.example.freightaudit.contract.ContractRepository contracts;
-    private final com.example.freightaudit.security.TenantAccess access;
-    private final DocumentTaskService uploads;
-    private final DocumentTaskRepository tasks;
+    private final ExtractionEvidence evidence;
+    private final IdentityAccess identity;
+    private final DocumentIntake intake;
     private final DocumentTaskWorker worker;
-    public ContractExtraction(ContractExtractionApplicationService service,SourceDocuments documents,com.example.freightaudit.security.TenantAccess access,
-            com.example.freightaudit.contract.ContractRepository contracts,DocumentTaskService uploads,DocumentTaskRepository tasks,DocumentTaskWorker worker){
-        this.service=service;this.documents=documents;this.access=access;this.contracts=contracts;this.uploads=uploads;this.tasks=tasks;this.worker=worker;
+    public ContractExtraction(ContractExtractionApplicationService service,ExtractionEvidence evidence,IdentityAccess identity,
+            DocumentIntake intake,DocumentTaskWorker worker){
+        this.service=service;this.evidence=evidence;this.identity=identity;this.intake=intake;this.worker=worker;
     }
     private ContractExtractionApplicationService.ModelRequest modelRequest(HttpServletRequest request){
         return new ContractExtractionApplicationService.ModelRequest(request.getSession().getId(),request.getRemoteAddr());
@@ -71,39 +72,33 @@ public class ContractExtraction {
                 if(DocumentTaskService.isPdf(head)){kind=DocumentTaskRepository.PDF;media="application/pdf";}
                 else{kind=DocumentTaskRepository.DOCX;media="application/vnd.openxmlformats-officedocument.wordprocessingml.document";}
                 handed=true;
-                return uploads.receive(new DocumentTaskService.Upload(kind,name,media,size,sha,temp));
+                return intake.receive(new DocumentIntake.Receipt(kind,name,media,size,sha,temp),Map.of());
             }finally{if(!handed)Files.deleteIfExists(temp);}
         }
-        return uploads.receiveImages(DocumentTaskRepository.IMAGE,usable,Map.of());
+        return intake.receiveImages(DocumentTaskRepository.IMAGE,usable,Map.of());
     }
 
     @GetMapping("/api/tariffs/uploads")
     @PreAuthorize("hasAnyRole('OWNER','MANAGER','ADMIN','LOGISTICS','REVIEWER')")
-    public List<Map<String,Object>> uploads(){return uploads.recent();}
+    public List<Map<String,Object>> uploads(){return intake.recent();}
 
     @GetMapping("/api/tariffs/uploads/{id}")
     @PreAuthorize("hasAnyRole('OWNER','MANAGER','ADMIN','LOGISTICS','REVIEWER')")
-    public Map<String,Object> uploadStatus(@PathVariable UUID id){return uploads.status(id);}
+    public Map<String,Object> uploadStatus(@PathVariable UUID id){return intake.status(id);}
 
     @PostMapping("/api/tariffs/uploads/{id}/cancel")
     @PreAuthorize("hasAnyRole('OWNER','MANAGER','ADMIN','LOGISTICS')")
     public Map<String,Object> cancelUpload(@PathVariable UUID id){
-        uploads.cancel(id);
+        intake.cancel(id);
         worker.interrupt(id);
-        return uploads.status(id);
+        return intake.status(id);
     }
 
     @GetMapping("/api/tariffs/candidates/{id}/source")
     @PreAuthorize("hasAnyRole('OWNER','MANAGER','ADMIN','LOGISTICS')")
     public ResponseEntity<?> source(@PathVariable UUID id){
-        var tenant=access.current();
-        UUID source=null;
-        try{source=documents.forCandidate(tenant,id).id();}
-        catch(org.springframework.dao.EmptyResultDataAccessException ignored){}
-        if(source==null)source=tasks.sourceForCandidate(tenant,id);
-        if(source==null)throw new org.springframework.dao.EmptyResultDataAccessException(1);
-        UUID documentId=source;
-        var document=documents.get(tenant,documentId);
+        var tenant=identity.current();
+        var document=evidence.candidateOriginal(tenant,id);
         MediaType type;
         try{type=MediaType.parseMediaType(document.mediaType());}catch(Exception e){type=MediaType.APPLICATION_OCTET_STREAM;}
         if(!Set.of("application/pdf","application/vnd.openxmlformats-officedocument.wordprocessingml.document","application/octet-stream").contains(type.toString()))
@@ -116,36 +111,36 @@ public class ContractExtraction {
         headers.set("X-Content-Type-Options","nosniff");
         headers.setCacheControl(CacheControl.noStore());
         // Small legacy originals stay a synchronous body; larger 20 MiB receipts stream.
-        if(document.byteSize()<=2L*1024*1024)return new ResponseEntity<>(documents.legacyBytes(tenant,document),headers,HttpStatus.OK);
-        return new ResponseEntity<>((StreamingResponseBody)output->documents.copyTo(tenant,documentId,output),headers,HttpStatus.OK);
+        if(document.byteSize()<=2L*1024*1024)return new ResponseEntity<>(evidence.smallOriginal(tenant,document),headers,HttpStatus.OK);
+        return new ResponseEntity<>((StreamingResponseBody)output->evidence.copySource(tenant,document.id(),output),headers,HttpStatus.OK);
     }
 
     @GetMapping("/api/tariffs/candidates/{id}/blocks")
     @PreAuthorize("hasAnyRole('OWNER','MANAGER','ADMIN','LOGISTICS','REVIEWER')")
-    public List<Map<String,Object>> blocks(@PathVariable UUID id){return contracts.blocks(access.current(),id);}
+    public List<Map<String,Object>> blocks(@PathVariable UUID id){return evidence.blocks(identity.current(),id);}
 
     @GetMapping("/api/tariffs/candidates/{id}/blocks/{block}/image")
     @PreAuthorize("hasAnyRole('OWNER','MANAGER','ADMIN','LOGISTICS','REVIEWER')")
     public ResponseEntity<StreamingResponseBody> blockImage(@PathVariable UUID id,@PathVariable int block){
         if(block<1||block>500)throw new IllegalArgumentException("段落范围为1至500");
-        var tenant=access.current();
-        contracts.requireBlock(tenant,id,block);
+        var tenant=identity.current();
+        evidence.requireBlock(tenant,id,block);
         return ResponseEntity.ok().contentType(MediaType.IMAGE_PNG).cacheControl(CacheControl.noStore())
-            .header("X-Content-Type-Options","nosniff").body(output->contracts.blockImage(tenant,id,block,output));
+            .header("X-Content-Type-Options","nosniff").body(output->evidence.blockImage(tenant,id,block,output));
     }
 
     @GetMapping("/api/tariffs/candidates/{id}/pages")
     @PreAuthorize("hasAnyRole('OWNER','MANAGER','ADMIN','LOGISTICS','REVIEWER')")
-    public List<Map<String,Object>> pages(@PathVariable UUID id){return contracts.pages(access.current(),id);}
+    public List<Map<String,Object>> pages(@PathVariable UUID id){return evidence.pages(identity.current(),id);}
 
     @GetMapping("/api/tariffs/candidates/{id}/pages/{page}/image")
     @PreAuthorize("hasAnyRole('OWNER','MANAGER','ADMIN','LOGISTICS','REVIEWER')")
     public ResponseEntity<org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody> image(@PathVariable UUID id,@PathVariable int page){
         if(page<1||page>30)throw new IllegalArgumentException("页码范围为1至30");
-        var tenant=access.current();
-        contracts.requirePage(tenant,id,page);
+        var tenant=identity.current();
+        evidence.requirePage(tenant,id,page);
         return ResponseEntity.ok().contentType(MediaType.IMAGE_PNG).cacheControl(CacheControl.noStore())
-            .header("X-Content-Type-Options","nosniff").body(output->contracts.pageImage(tenant,id,page,output));
+            .header("X-Content-Type-Options","nosniff").body(output->evidence.pageImage(tenant,id,page,output));
     }
 
     static String safeName(String original){

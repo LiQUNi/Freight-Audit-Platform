@@ -10,19 +10,21 @@
 
 **2026-12-26 新增授权**：用户原文“现在授权完整执行 V3-00 阶段”。据此 V3-00 进入实施，授权含 A→B→C→D 全部批次与门禁后的**本地提交**（按根 AGENTS §6），不含 push/merge/tag/部署/真实外发/收费调用。规划期“只改文档”状态被本授权取代，历史记录保留。执行 base：`493b9b64a2d107c3bf500442248d9c0daff04f55`（`main`，工作区干净）。
 
+**2026-12-26 新增授权（V3-01）**：用户原文“现在授权完整执行 V3-01 阶段”。V3-00 已 PASSED（本地提交 `2427844`）。据此 V3-01 进入实施，授权含 A→B→C→D 全部批次与门禁后的**本地提交**，不含 push/merge/tag/release/部署用户实例/真实外发/付费模型调用。执行 base：`e2fd3830`（`main`，工作区干净）。本阶段允许在单体内新增边界端口/本地适配及对应测试，不新建 V3 服务、不迁库、不改 V1～V49 迁移。
+
 ## 2. 阶段与固定小批次
 
 | 阶段 | 小批次顺序 | 授权 | 实施状态 | 验收/证据/实际commit |
 |---|---|---|---|---|
 | V3-00 | A→B→C→D | 2026-12-26 完整阶段（含本地提交） | PASSED | A/B/C/D 见 §6；阶段交接 [V3-00](handoff/V3-00.md)；本地提交 `2427844`（SHA 由本行补录） | `24278440cb1e161ba144c096b7719f144c85698d` |
-| V3-01 | A→B→C→D | 未授权 | NOT_STARTED | 未执行 / 无 / 无 |
+| V3-01 | A→B→C→D | 2026-12-26 完整阶段（含本地提交） | READY_TO_COMMIT | A/B/C/D 完成；167 测试 0 失败 8 跳过、12/12 浏览器、真实 PG 边界；待提交 | `reports/v3-microservices/V3-01/D/20261226T074252Z/`（verify.log、browser/suites.json、tenant-boundary.txt、tested-source-sha256.txt） |
 | V3-02 | A→B→C→D | 未授权 | NOT_STARTED | 未执行 / 无 / 无 |
 | V3-03 | A→B→C→D | 未授权 | NOT_STARTED | 未执行 / 无 / 无 |
 | V3-04 | A→B→C→D→E | 未授权 | NOT_STARTED | 未执行 / 无 / 无 |
 | V3-05 | A→B→C→D | 未授权 | NOT_STARTED | 未执行 / 无 / 无 |
 | V3-06 | A→B→C→D | 未授权 | NOT_STARTED | 未执行 / 无 / 无 |
 
-当前实施批次：无。每次授权追加原文范围/来源、前置、有效阶段与允许提交范围，再按模板开工作卡。一个批次跨会话保留同ID；不得引用历史授权代替。
+当前实施批次：V3-01-D（READY_TO_COMMIT，等待门禁提交）。每次授权追加原文范围/来源、前置、有效阶段与允许提交范围，再按模板开工作卡。一个批次跨会话保留同ID；不得引用历史授权代替。
 
 ## 3. 当前决策与风险
 
@@ -55,7 +57,7 @@
 
 文档包正式交接：[规划交接](handoff/planning.md)。后续运行证据根为 `reports/v3-microservices/`，Git内小摘要为 `docs/v3/evidence/`（执行后按需创建）；当前没有V3运行证据。
 
-下一动作：审阅文档。只有用户明确授权V3-00后，后继Agent才核查当前HEAD/工作区→登记授权→创建V3-00-A工作卡→只读盘点与环境归属；不得直接创建服务。若仅授权文档修改/本地文档提交，继续保持所有实施阶段NOT_STARTED。
+下一动作：V3-01 已完成全部门禁，等待本次本地提交（提交后本行由后续文档提交补录 PASSED 与实际 SHA）；之后等待用户明确授权 V3-02。收到后先核查 HEAD/工作区→登记授权→建 V3-02-A 工作卡与独立分支，再创建 document 服务；不得直接迁库、复用 V3-01 授权或跳过 02-B 身份反例。若仅授权文档修改，继续保持 V3-02 及以后 NOT_STARTED。
 
 ## 6. V3-00 实际执行记录（2026-12-26 起）
 
@@ -73,3 +75,14 @@
 ## 7. 后续追加记录格式
 
 每批追加：授权、阶段/批次、base/分支、工作卡、允许文件、完成行为、未完成行为、实际命令/exit/分母/证据/hash、spec ID、ADR、tested source/产物、实际commit（无则明确）、状态、交接及下一条动作。旧记录保留历史，不将失败重写为通过。
+
+## 8. V3-01 实际执行记录（2026-12-26 起）
+
+base `e2fd3830`（`main`），阶段内未 push/部署/外发。
+
+| 批次 | 状态 | 工作卡/报告 | 交付 | 说明 |
+|---|---|---|---|---|
+| V3-01-A | PASSED | [工作卡](evidence/V3-01-A-work-card.md) / [报告](evidence/V3-01-A-report.md) | [data-ownership](data-ownership.md) | 静态提取 51 表/46 函数/74 FK + 00-C 58 表/70 触发器口径；58 表、1 视图、46 函数、40 触发器名、批处理元数据均有唯一 owner 与迁移阶段；混合表逐列；跨域 FK/触发器替代清单；FIN 反向依赖事实 |
+| V3-01-B | PASSED | [工作卡](evidence/V3-01-B-work-card.md) / [报告](evidence/V3-01-B-report.md) | `boundary/` 5 端口 + 5 本地适配；调用方改接 | `BoundaryPortsTest` 3/3、`DocumentTaskTest` 6/6（含交接失败无候选、跨租户证据 404、撤权任务 CANCELLED）BUILD SUCCESS；未改迁移/POM/配置/计价/案件 |
+| V3-01-C | PASSED | [工作卡](evidence/V3-01-C-work-card.md) / [报告](evidence/V3-01-C-report.md) | contracts 4 份 + README、ADR-002/003 补充、migration §6、architecture §5、示例校验测试 | AUTH 协议技术细节冻结（产品语义仍 OPEN）；FIN 候选协议与 04 硬门；N/N-1 与契约测试计划；分域迁移/切换/回退与构建目录；`ContractSamplesTest` 1/1 |
+| V3-01-D | READY_TO_COMMIT | [工作卡](evidence/V3-01-D-work-card.md) / [报告](evidence/V3-01-D-report.md) | 回归/浏览器/边界证据、交接 | `clean verify` BUILD SUCCESS：167 tests / 0 fail / 0 err / 8 skip（既有模型/基准/开关），13:06；12/12 浏览器 exit 0；58 表/48 RLS/56 策略、runtime 非特权、错 space 0 行；环境已还原（应用停、容器停并改名 `audit-v3-01-preview-pg`、历史名还原、无运行容器） |

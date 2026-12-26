@@ -1,5 +1,6 @@
 package com.example.freightaudit.contract;
 
+import com.example.freightaudit.boundary.CandidateConfirmation;
 import com.example.freightaudit.security.TenantAccess;
 import static com.example.freightaudit.Json.*;
 import java.util.*;
@@ -11,8 +12,11 @@ import org.springframework.security.access.prepost.PreAuthorize;
 
 public class TariffApplicationService {
     private final ContractRepository contracts;
+    private final CandidateConfirmation confirmation;
     private final TenantAccess access;
-    public TariffApplicationService(ContractRepository contracts,TenantAccess access){this.contracts=contracts;this.access=access;}
+    public TariffApplicationService(ContractRepository contracts,CandidateConfirmation confirmation,TenantAccess access){
+        this.contracts=contracts;this.confirmation=confirmation;this.access=access;
+    }
     public record ReturnRequest(String reason){}
 
     public List<Map<String,Object>> list(){
@@ -31,7 +35,7 @@ public class TariffApplicationService {
         var tenant=access.current();
         var terms=request.toTerms();
         UUID id=UUID.randomUUID();
-        return Map.of("id",contracts.draft(tenant,id,terms,write(terms.toJson())));
+        return Map.of("id",confirmation.confirmContractCandidate(tenant,id,terms,write(terms.toJson())));
     }
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','LOGISTICS')")
     public Map<String,UUID> revise(UUID id,ContractTerms.Request request){

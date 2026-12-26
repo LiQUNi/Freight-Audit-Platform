@@ -1,5 +1,7 @@
 package com.example.freightaudit.contract;
 
+import com.example.freightaudit.boundary.CandidateHandoff;
+import com.example.freightaudit.boundary.IdentityAccess;
 import com.example.freightaudit.ingestion.document.DocumentParser;
 import com.example.freightaudit.security.*;
 import java.util.*;
@@ -19,10 +21,9 @@ import org.springframework.stereotype.Component;
 public class DocumentTaskWorker {
     private static final Logger log=LoggerFactory.getLogger(DocumentTaskWorker.class);
     private final DocumentTaskRepository tasks;
-    private final ContractRepository contracts;
+    private final CandidateHandoff handoff;
     private final DocumentParser parser;
-    private final com.example.freightaudit.reconciliation.BillCandidateRepository bills;
-    private final TenantAccess access;
+    private final IdentityAccess identity;
     private final JdbcTemplate jdbc;
     private final com.example.freightaudit.security.AlertRepository alerts;
     private final boolean enabled;
@@ -33,21 +34,19 @@ public class DocumentTaskWorker {
     private final AtomicBoolean busy=new AtomicBoolean();
     private final AtomicReference<UUID> running=new AtomicReference<>();
     private final AtomicReference<Thread> runningThread=new AtomicReference<>();
-    public DocumentTaskWorker(DocumentTaskRepository tasks,ContractRepository contracts,DocumentParser parser,
-            com.example.freightaudit.reconciliation.BillCandidateRepository bills,
-            TenantAccess access,JdbcTemplate jdbc,
+    public DocumentTaskWorker(DocumentTaskRepository tasks,CandidateHandoff handoff,DocumentParser parser,
+            IdentityAccess identity,JdbcTemplate jdbc,
             com.example.freightaudit.security.AlertRepository alerts,
             boolean enabled){
-        this(tasks,contracts,parser,bills,access,jdbc,alerts,enabled,"all");
+        this(tasks,handoff,parser,identity,jdbc,alerts,enabled,"all");
     }
     @org.springframework.beans.factory.annotation.Autowired
-    public DocumentTaskWorker(DocumentTaskRepository tasks,ContractRepository contracts,DocumentParser parser,
-            com.example.freightaudit.reconciliation.BillCandidateRepository bills,
-            TenantAccess access,JdbcTemplate jdbc,
+    public DocumentTaskWorker(DocumentTaskRepository tasks,CandidateHandoff handoff,DocumentParser parser,
+            IdentityAccess identity,JdbcTemplate jdbc,
             com.example.freightaudit.security.AlertRepository alerts,
             @Value("${audit.document.worker.enabled:true}") boolean enabled,
             @Value("${audit.role:all}") String role){
-        this.tasks=tasks;this.contracts=contracts;this.parser=parser;this.bills=bills;this.access=access;this.jdbc=jdbc;
+        this.tasks=tasks;this.handoff=handoff;this.parser=parser;this.identity=identity;this.jdbc=jdbc;
         this.alerts=alerts;
         this.enabled=enabled&&com.example.freightaudit.security.AuditRole.runsWebComponents(role);
     }
@@ -81,7 +80,7 @@ public class DocumentTaskWorker {
             for(var row:rows){
                 UUID id=(UUID)row.get("id");
                 TenantContext tenant;
-                try{tenant=access.worker((String)row.get("space"),(String)row.get("created_by"),(String)row.get("created_role"));}
+                try{tenant=identity.backgroundActor((String)row.get("space"),(String)row.get("created_by"),(String)row.get("created_role"));}
                 catch(org.springframework.security.access.AccessDeniedException e){tasks.cancelOutsideTenant(id,"AUTHORIZATION_REVOKED");continue;}
                 if(!tasks.claim(tenant,id,instance+":"+Thread.currentThread().getId(),600))continue;
                 running.set(id);
@@ -122,10 +121,10 @@ public class DocumentTaskWorker {
                 },progress)){
                     if("READY".equals(parsed.status))tasks.finish(tenant,()->{
                         UUID candidate=DocumentTaskRepository.BILL_IMAGE.equals(kind)
-                            ?bills.candidateTask(tenant,id,receipt.sourceDocumentId(),receipt.sha256(),receipt.filename(),
-                                "IMAGE",contextText(tenant,id,"carrier"),contextText(tenant,id,"contract"),
-                                contextText(tenant,id,"statement"),parsed.pages).candidateId()
-                            :contracts.candidateImageTask(tenant,receipt.sha256(),"",receipt.filename(),parsed);
+                            ?handoff.billFromImage(tenant,id,receipt.sourceDocumentId(),receipt.sha256(),receipt.filename(),
+                                contextText(tenant,id,"carrier"),contextText(tenant,id,"contract"),
+                                contextText(tenant,id,"statement"),parsed.pages)
+                            :handoff.contractFromImage(tenant,receipt.sha256(),receipt.filename(),parsed);
                         tasks.ready(tenant,id,candidate,parsed.pages.size(),parsed.metrics);
                         return null;
                     });
@@ -135,9 +134,9 @@ public class DocumentTaskWorker {
                 bytes=tasks.sourceBytes(tenant,receipt.sourceDocumentId(),DocumentTaskService.MAX_BYTES);
                 try(var parsed=parser.parse(bytes,progress)){
                     if("READY".equals(parsed.status))tasks.finish(tenant,()->{
-                        UUID candidate=bills.candidateTask(tenant,id,receipt.sourceDocumentId(),receipt.sha256(),receipt.filename(),
-                            "PDF",contextText(tenant,id,"carrier"),contextText(tenant,id,"contract"),
-                            contextText(tenant,id,"statement"),parsed.pages).candidateId();
+                        UUID candidate=handoff.billFromPdf(tenant,id,receipt.sourceDocumentId(),receipt.sha256(),receipt.filename(),
+                            contextText(tenant,id,"carrier"),contextText(tenant,id,"contract"),
+                            contextText(tenant,id,"statement"),parsed.pages);
                         tasks.ready(tenant,id,candidate,parsed.pages.size(),parsed.metrics);
                         return null;
                     });
@@ -148,7 +147,7 @@ public class DocumentTaskWorker {
                 if(DocumentTaskRepository.DOCX.equals(kind)){
                     try(var parsed=parser.parseDocx(bytes,progress)){
                         if("READY".equals(parsed.status))tasks.finish(tenant,()->{
-                            UUID candidate=contracts.candidateDocxTask(tenant,receipt.sha256(),"",receipt.filename(),parsed);
+                            UUID candidate=handoff.contractFromDocx(tenant,receipt.sha256(),receipt.filename(),parsed);
                             tasks.ready(tenant,id,candidate,parsed.blocks.size(),parsed.metrics);
                             return null;
                         });
@@ -157,7 +156,7 @@ public class DocumentTaskWorker {
                 }else{
                     try(var parsed=parser.parse(bytes,progress)){
                         if("READY".equals(parsed.status))tasks.finish(tenant,()->{
-                            UUID candidate=contracts.candidatePdfTask(tenant,receipt.sha256(),"",receipt.filename(),parsed);
+                            UUID candidate=handoff.contractFromPdf(tenant,receipt.sha256(),receipt.filename(),parsed);
                             tasks.ready(tenant,id,candidate,parsed.pages.size(),parsed.metrics);
                             return null;
                         });

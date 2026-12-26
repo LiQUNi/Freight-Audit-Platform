@@ -1,13 +1,13 @@
 # V3 微服务演进入口
 
-本包定义从当前 Java 运费审核单应用向四业务服务演进的方案。**当前只完成规划文档编写；V3-00～V3-06 均未启动，未授权业务开发、数据迁移或部署。** 实时状态只在 [ledger](ledger.md) 维护；本段是规划初始声明，后续授权时同步调整入口。
+本包定义从当前 Java 运费审核单应用向四业务服务演进的方案。**V3-00 已 PASSED；V3-01 执行中（A 批已过，B/C/D 见台账）。** 实时状态只在 [ledger](ledger.md) 维护；新增授权与批次结果以台账为准。
 
 ## 阅读顺序
 
 1. 根 [AGENTS.md](../../AGENTS.md)：权限、冲突处理、Git 和安全边界。
 2. [台账](ledger.md)：授权、当前批次、真实证据和接续动作。
 3. [总路线](roadmap.md)、[现状基线](baseline.md)、[整体架构](architecture.md)。
-4. [不变量](invariants.md)、[服务契约](service-contracts.md)、[迁移与回退](migration.md)、[验证与 Git](validation.md)、[验收索引](test-matrix.md)。
+4. [不变量](invariants.md)、[服务契约](service-contracts.md)、[数据权威](data-ownership.md)、[内部契约目录](contracts/README.md)、[迁移与回退](migration.md)、[验证与 Git](validation.md)、[验收索引](test-matrix.md)。
 5. 当前阶段 intent → spec → plan、关联 [决策](decisions/README.md) 与 [实际交接](handoff/README.md)。
 
 ## 文档职责

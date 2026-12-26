@@ -71,11 +71,26 @@ audit 发布不可变结果版本，提供收费稳定身份、资格、币种�
 
 ## 5. 构建、运行与基础设施
 
-目标可采用 Maven 多模块：identity-service、document-service、audit-service、dispute-service、gateway/页面宿主、仅技术性的 platform-support；具体目录在 V3-01 冻结，V3-02 起按真实需求创建模块。共享包不得包含服务 Repository、领域可写实体、全量数据库权限或业务状态机。边界契约允许独立发布/兼容，不要求所有服务同版部署。
+目标采用 Maven 多模块：identity-service、document-service、audit-service、dispute-service、gateway/页面宿主、仅技术性的 platform-support。**目录与依赖规则在 V3-01 冻结如下**，02 起按真实需求创建模块，不预建空模块。
 
-同一个 document 或 audit 构建可区分 api/worker；API 与 worker 只访问本域库。本地一个 PG 实例可承载独立数据库和账号，不能共用超级权限。各服务迁移步骤与 runtime 分离，保留 RuntimeDatabaseGuard 等效检查。
+```text
+freight-audit-platform/            (root pom: packaging=pom, 仅聚合与插件管理)
+  platform-support/                纯技术：JSON/时间/日志/追踪/测试工具；禁止 Repository、领域实体、业务状态机
+  services/
+    identity-service/              独立 Boot 应用 + 独立 Flyway + 独立 runtime 账号
+    document-service/              api 与 worker 同一构建、不同启动角色；本域库
+    audit-service/                 同上；本域库与调度
+    dispute-service/               本域库；金额/审计本地事务
+    gateway/                       页面/兼容 URL facade；只依赖契约，不直连业务库
+  legacy-host/                     过渡单体：05 前保留剩余职责；不新增领域权威
+```
 
-Compose 服务名可用于本地发现；访问入口的实现需与当前 Boot/Servlet 页面适配，无理由不加注册中心、配置中心、服务网格。默认 PG 原件，若拟引入对象存储须先证明需要并解决二进制/元数据双写、授权、孤儿清理及备份恢复。
+- 依赖方向：`services/* → platform-support`、`services/* → 契约客户端（生成或手写 DTO）`、`gateway → 契约`。禁止 `platform-support` 依赖任何服务；禁止服务互相依赖实现 JAR、共享 Repository/可写实体/全量数据库权限；禁止 gateway 直连业务库。
+- 契约边界：跨服务调用只走 [contracts](contracts/README.md) 的版本化 DTO/事件；共享代码只放值对象、错误码与序列化工具，不放业务规则。
+- 构建与验收：每个服务独立 `mvnw -pl services/<svc> -am verify`；根 `clean verify` 跑跨模块契约与回归；服务间不做同版强绑，兼容窗口按契约验证。
+- 运行：本地一个 PG 实例承载独立数据库与账号，禁止共用超级权限；各服务保留 `RuntimeDatabaseGuard` 等效检查（非 owner/super/BYPASSRLS）。
+- 过渡：原单体在 02～05 期间继续作为 legacy-host 运行剩余职责；只有当流量、权限、调度和迁移证据满足后才移除，不以删除 Controller 证明。
+- 基础设施：Compose 服务名可用于本地发现；不引入注册/配置中心、服务网格或额外中间件；Redis 仍只承担既有共享模型额度。默认 PG 原件；若拟引入对象存储须先证明需要并解决二进制/元数据双写、授权、孤儿清理及备份恢复（另立决策）。
 
 ## 6. 观测及失败边界
 

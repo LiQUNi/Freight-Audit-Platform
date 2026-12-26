@@ -1,5 +1,6 @@
 package com.example.freightaudit.web;
 
+import com.example.freightaudit.boundary.CandidateConfirmation;
 import com.example.freightaudit.ingestion.BillCandidateImportService;
 import com.example.freightaudit.ingestion.BillStatementImportService;
 import java.util.*;
@@ -13,8 +14,9 @@ import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBo
 public class BillCandidates {
     private final BillCandidateImportService bills;
     private final BillStatementImportService statements;
-    public BillCandidates(BillCandidateImportService bills,BillStatementImportService statements){
-        this.bills=bills;this.statements=statements;
+    private final CandidateConfirmation confirmation;
+    public BillCandidates(BillCandidateImportService bills,BillStatementImportService statements,CandidateConfirmation confirmation){
+        this.bills=bills;this.statements=statements;this.confirmation=confirmation;
     }
 
     @PostMapping(value="/api/relations/bills/uploads",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -46,7 +48,7 @@ public class BillCandidates {
 
     @PostMapping("/api/relations/bills/{id}/confirm")
     @ResponseStatus(org.springframework.http.HttpStatus.ACCEPTED)
-    Map<String,Object> confirm(@PathVariable UUID id){return bills.confirm(id);}
+    Map<String,Object> confirm(@PathVariable UUID id){return confirmation.confirmBill(id);}
 
     @GetMapping("/api/relations/bills/{id}/source")
     ResponseEntity<StreamingResponseBody> source(@PathVariable UUID id){

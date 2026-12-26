@@ -1,6 +1,7 @@
 package com.example.freightaudit.ingestion;
 
 import static com.example.freightaudit.Json.*;
+import com.example.freightaudit.boundary.DocumentIntake;
 import com.example.freightaudit.contract.DocumentTaskRepository;
 import com.example.freightaudit.contract.DocumentTaskService;
 import com.example.freightaudit.reconciliation.*;
@@ -27,11 +28,11 @@ public class BillCandidateImportService {
     private final ParcelRelationRepository relations;
     private final BillCandidateRepository bills;
     private final DocumentTaskRepository tasks;
-    private final DocumentTaskService uploads;
+    private final DocumentIntake uploads;
     private final ParcelRelationImportService importer;
     private final TenantAccess access;
     public BillCandidateImportService(ParcelRelationRepository relations,BillCandidateRepository bills,
-            DocumentTaskRepository tasks,DocumentTaskService uploads,ParcelRelationImportService importer,TenantAccess access){
+            DocumentTaskRepository tasks,DocumentIntake uploads,ParcelRelationImportService importer,TenantAccess access){
         this.relations=relations;this.bills=bills;this.tasks=tasks;this.uploads=uploads;this.importer=importer;this.access=access;
     }
 
@@ -57,7 +58,7 @@ public class BillCandidateImportService {
             Path temp=Files.createTempFile(directory,"bill-",".bin");
             try(var input=file.getInputStream();var output=Files.newOutputStream(temp)){input.transferTo(output);}
             long size=Files.size(temp);
-            return uploads.receive(new DocumentTaskService.Upload(DocumentTaskRepository.BILL_PDF,
+            return uploads.receive(new DocumentIntake.Receipt(DocumentTaskRepository.BILL_PDF,
                 DocumentTaskService.safeName(file.getOriginalFilename()),"application/pdf",size,
                 DocumentTaskService.sha256(temp),temp),context);
         }

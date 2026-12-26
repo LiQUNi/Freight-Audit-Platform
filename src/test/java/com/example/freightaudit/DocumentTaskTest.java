@@ -2,6 +2,7 @@ package com.example.freightaudit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static com.example.freightaudit.Json.*;
+import com.example.freightaudit.boundary.*;
 import com.example.freightaudit.contract.*;
 import com.example.freightaudit.ingestion.SourceDocuments;
 import com.example.freightaudit.ingestion.document.DocumentParser;
@@ -54,7 +55,8 @@ class DocumentTaskTest {
         DocumentTaskWorker worker,SourceDocuments documents,com.example.freightaudit.reconciliation.ParcelRelationRepository relations,
         com.example.freightaudit.reconciliation.BillCandidateRepository bills,
         com.example.freightaudit.ingestion.ParcelRelationImportService importer,
-        com.example.freightaudit.ingestion.BillCandidateImportService billUploads){}
+        com.example.freightaudit.ingestion.BillCandidateImportService billUploads,
+        DocumentIntake intake,ExtractionEvidence evidence,CandidateConfirmation confirmation) {}
     static Scope scope(String prefix,String... users) throws Exception {
         HikariDataSource owner=pool(pg.getUsername(),pg.getPassword());var admin=new JdbcTemplate(owner);
         String role=prefix+"_runtime",password=UUID.randomUUID().toString();
@@ -73,10 +75,17 @@ class DocumentTaskTest {
         var bills=new com.example.freightaudit.reconciliation.BillCandidateRepository(jdbc,tx);
         var importer=new com.example.freightaudit.ingestion.ParcelRelationImportService(relations,access,
             new com.example.freightaudit.security.AlertRepository(jdbc,new io.micrometer.core.instrument.simple.SimpleMeterRegistry()));
-        var billUploads=new com.example.freightaudit.ingestion.BillCandidateImportService(relations,bills,tasks,uploads,importer,access);
-        var worker=new DocumentTaskWorker(tasks,contracts,parser,bills,access,jdbc,
+        var intake=new LocalDocumentIntake(uploads);
+        var identity=new LocalIdentityAccess(access);
+        var billUploads=new com.example.freightaudit.ingestion.BillCandidateImportService(relations,bills,tasks,intake,importer,access);
+        var confirmation=new LocalCandidateConfirmation(billUploads,contracts);
+        var handoff=new LocalCandidateHandoff(contracts,bills);
+        var documents=new SourceDocuments(jdbc,tx);
+        var evidence=new LocalExtractionEvidence(contracts,documents,tasks);
+        var worker=new DocumentTaskWorker(tasks,handoff,parser,identity,jdbc,
             new com.example.freightaudit.security.AlertRepository(jdbc,new io.micrometer.core.instrument.simple.SimpleMeterRegistry()),true);
-        return new Scope(role,owner,access,jdbc,tx,contracts,tasks,uploads,parser,worker,new SourceDocuments(jdbc,tx),relations,bills,importer,billUploads);
+        return new Scope(role,owner,access,jdbc,tx,contracts,tasks,uploads,parser,worker,documents,relations,bills,importer,billUploads,
+            intake,evidence,confirmation);
     }
     static TenantContext login(TenantAccess access,String user){
         SecurityContextHolder.getContext().setAuthentication(UsernamePasswordAuthenticationToken.authenticated(user,null,List.of()));
@@ -316,7 +325,7 @@ class DocumentTaskTest {
                 new com.example.freightaudit.ingestion.BillCandidateImportService.LineInput(1,"1","1Z999","BASE","ORIGINAL","",500,3000,1,List.of(),"人工录入：账单图片基础费 30.00 元"),
                 new com.example.freightaudit.ingestion.BillCandidateImportService.LineInput(2,"2","1Z999","REMOTE","ORIGINAL","",500,1200,1,List.of(),"人工录入：账单图片偏远费 12.00 元"))));
             assertEquals(2,((List<?>)saved.get("lines")).size());
-            var confirmed=scope.billUploads().confirm(bill);
+            var confirmed=scope.confirmation().confirmBill(bill);
             UUID input=(UUID)confirmed.get("id");
             assertEquals("PUBLISHED",admin.queryForObject("select status from parcel_input_revision where id=?",String.class,input));
             assertEquals(1,admin.queryForObject("select count(*) from parcel_shipment_revision where input_revision_id=?",Integer.class,input));
@@ -326,7 +335,7 @@ class DocumentTaskTest {
             assertEquals(0,new java.math.BigDecimal("30.00").compareTo((java.math.BigDecimal)eligible.getFirst().get("net_billed")));
             assertEquals(0,new java.math.BigDecimal("2.00").compareTo((java.math.BigDecimal)eligible.getFirst().get("difference")));
             assertEquals("CONFIRMED",admin.queryForObject("select status from bill_candidate where id=?",String.class,bill));
-            assertThrows(IllegalArgumentException.class,()->scope.billUploads().confirm(bill));
+            assertThrows(IllegalArgumentException.class,()->scope.confirmation().confirmBill(bill));
             assertThrows(org.springframework.dao.DataAccessException.class,()->admin.update(
                 "update bill_candidate_line set amount_cents=1 where space='user:d07_alice' and bill_id=?",bill));
             var bob=login(scope.access(),"d07_bob");
@@ -531,5 +540,58 @@ class DocumentTaskTest {
         var backlogError=assertThrows(IllegalStateException.class,()->
             receive(backlog.tasks(),backlogOwner,DocumentTaskRepository.PDF,pdf("BACKLOG"),"backlog.pdf"));
         assertTrue(backlogError.getMessage().contains("队列已满"),backlogError.getMessage());
+    }
+
+    @Test void boundaryPortsKeepReceiptHandoffAtomicAndRejectRevokedWorker() throws Exception {
+        var scope=scope("b01","b01_alice","b01_bob");
+        try{
+            var admin=new JdbcTemplate(scope.owner());var alice=login(scope.access(),"b01_alice");
+            byte[] first=pdf("BOUNDARY FIRST 2800");
+            Path temp=Files.createTempFile("boundary-",".pdf");Files.write(temp,first);
+            var receipt=scope.intake().receive(new DocumentIntake.Receipt(DocumentTaskRepository.PDF,
+                "boundary.pdf","application/pdf",first.length,com.example.freightaudit.ingestion.AuditStore.hash(first),temp),Map.of());
+            UUID task=(UUID)receipt.get("taskId");
+            assertTrue(Files.notExists(temp),"the receipt consumes the handed temporary file");
+            Path again=Files.createTempFile("boundary-",".pdf");Files.write(again,first);
+            var same=scope.intake().receive(new DocumentIntake.Receipt(DocumentTaskRepository.PDF,
+                "renamed.pdf","application/pdf",first.length,com.example.freightaudit.ingestion.AuditStore.hash(first),again),Map.of());
+            assertEquals(task,same.get("taskId"),"same tenant/content is received once through the port");
+            assertTrue(scope.worker().processOne());
+            assertEquals("READY",scope.intake().status(task).get("status"));
+            UUID candidate=(UUID)scope.intake().status(task).get("id");
+            assertNotNull(candidate);
+            var original=scope.evidence().candidateOriginal(alice,candidate);
+            assertArrayEquals(first,scope.evidence().smallOriginal(alice,original),"evidence returns the original bytes");
+            assertEquals(1,scope.evidence().pages(alice,candidate).size());
+            // Evidence is tenant scoped, not addressable by id alone.
+            var bob=login(scope.access(),"b01_bob");
+            assertThrows(org.springframework.dao.EmptyResultDataAccessException.class,
+                ()->scope.evidence().candidateOriginal(bob,candidate));
+            assertThrows(org.springframework.dao.EmptyResultDataAccessException.class,()->scope.evidence().pages(bob,candidate));
+            login(scope.access(),"b01_alice");
+            // A failed candidate handoff must never leave a READY task without its candidate.
+            admin.execute("revoke insert on tariff_candidate from "+scope.role());
+            byte[] second=pdf("BOUNDARY SECOND 2900");
+            Path failedTemp=Files.createTempFile("boundary-",".pdf");Files.write(failedTemp,second);
+            var failed=scope.intake().receive(new DocumentIntake.Receipt(DocumentTaskRepository.PDF,
+                "failed.pdf","application/pdf",second.length,com.example.freightaudit.ingestion.AuditStore.hash(second),failedTemp),Map.of());
+            UUID failedTask=(UUID)failed.get("taskId");
+            assertTrue(scope.worker().processOne());
+            var failedStatus=scope.intake().status(failedTask);
+            assertEquals("FAILED",failedStatus.get("status"),"handoff failure is surfaced as a failed task");
+            assertNull(failedStatus.get("id"),"a failed handoff exposes no candidate");
+            admin.execute("grant insert on tariff_candidate to "+scope.role());
+            assertEquals(0,admin.queryForObject("select count(*) from document_task where space='user:b01_alice' "
+                +"and status='READY' and candidate_id is null",Integer.class),"READY implies a visible candidate");
+            // A revoked uploader is not rebuilt into a background identity.
+            byte[] third=pdf("BOUNDARY THIRD 3000");
+            Path thirdTemp=Files.createTempFile("boundary-",".pdf");Files.write(thirdTemp,third);
+            var queued=scope.intake().receive(new DocumentIntake.Receipt(DocumentTaskRepository.PDF,
+                "revoked.pdf","application/pdf",third.length,com.example.freightaudit.ingestion.AuditStore.hash(third),thirdTemp),Map.of());
+            admin.update("update app_user set enabled=false where username='b01_alice'");
+            scope.worker().processOne();
+            assertEquals("CANCELLED",admin.queryForObject("select status from document_task where id=?",String.class,queued.get("taskId")));
+            assertEquals("AUTHORIZATION_REVOKED",admin.queryForObject("select diagnostic from document_task where id=?",String.class,queued.get("taskId")));
+        }finally{SecurityContextHolder.clearContext();scope.owner().close();}
     }
 }
