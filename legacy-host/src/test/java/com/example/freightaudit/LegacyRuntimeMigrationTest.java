@@ -25,7 +25,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 import org.testcontainers.containers.PostgreSQLContainer;
 
-@SpringBootTest(properties={"spring.flyway.enabled=false","spring.batch.jdbc.initialize-schema=never","audit.model-key=","management.tracing.export.otlp.enabled=false"})
+@SpringBootTest(properties={"audit.identity.mode=embedded","spring.flyway.enabled=false","spring.batch.jdbc.initialize-schema=never","audit.model-key=","management.tracing.export.otlp.enabled=false"})
 class LegacyRuntimeMigrationTest {
     static PostgreSQLContainer<?> pg;
     static HikariDataSource owner;
@@ -58,6 +58,7 @@ class LegacyRuntimeMigrationTest {
         String runtimePassword=UUID.randomUUID().toString();
         ApplicationRunner provision=ReflectionTestUtils.invokeMethod(new RuntimeDatabaseProvisioner(),"grantRuntime",admin,true,"audit_runtime",runtimePassword);
         Objects.requireNonNull(provision).run(new DefaultApplicationArguments());
+        com.example.freightaudit.support.IdentityFunctionGrants.grant(admin,"audit_runtime");
         properties.add("spring.datasource.url",pg::getJdbcUrl);properties.add("spring.datasource.username",()->"audit_runtime");properties.add("spring.datasource.password",()->runtimePassword);
     }
     @AfterAll static void close(){if(owner!=null)owner.close();if(pg!=null)pg.stop();}

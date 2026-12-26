@@ -26,7 +26,7 @@ class BillStatementImportTest {
         Flyway.configure().dataSource(pg.getJdbcUrl(),pg.getUsername(),pg.getPassword()).load().migrate();
     }
     @AfterAll static void stop(){if(pg!=null)pg.stop();}
-    @AfterEach void clear(){SecurityContextHolder.clearContext();}
+    @AfterEach void clear(){SecurityContextHolder.clearContext();com.example.freightaudit.security.IdentityContext.clear();}
 
     record Scope(HikariDataSource owner,TenantAccess access,JdbcTemplate jdbc,
         BillCandidateRepository bills,BillStatementImportService statements){}
@@ -44,7 +44,7 @@ class BillStatementImportTest {
         var runtime=new HikariConfig();runtime.setJdbcUrl(pg.getJdbcUrl());runtime.setUsername(role);runtime.setPassword(password);
         runtime.setMaximumPoolSize(3);runtime.setMinimumIdle(0);
         var runtimePool=new HikariDataSource(runtime);var scoped=new TenantDataSource(runtimePool);
-        var jdbc=new JdbcTemplate(scoped);var access=new TenantAccess(jdbc);
+        var jdbc=new JdbcTemplate(scoped);var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
         var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access);
         var relations=new ParcelRelationRepository(jdbc,tx);var bills=new BillCandidateRepository(jdbc,tx);
         var statements=new BillStatementImportService(relations,bills,access,new DocumentParser());

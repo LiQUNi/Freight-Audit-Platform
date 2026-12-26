@@ -35,7 +35,9 @@ public class ContractRepository {
     }
 
     private String role(TenantContext tenant){
-        return tenant.organization()?tenant.organizationRole():jdbc.queryForObject("select role from audit_login(?) where enabled",String.class,tenant.actor());
+        if(tenant.organization())return tenant.organizationRole();
+        if(tenant.platformRole()==null)throw new org.springframework.security.access.AccessDeniedException("当前账号的平台角色未通过 identity 复核");
+        return tenant.platformRole();
     }
     private void requireRole(TenantContext tenant,String message,String... allowed){
         if(!Set.of(allowed).contains(role(tenant)))throw new org.springframework.security.access.AccessDeniedException(message);

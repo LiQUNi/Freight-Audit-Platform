@@ -54,6 +54,7 @@ class SharedModelQuotaIntegrationTest {
         ownerPool=pool(pg.getJdbcUrl(),pg.getUsername(),pg.getPassword(),2);
         admin=new JdbcTemplate(ownerPool);
         new RuntimeDatabaseProvisioner().grantRuntime(admin,true,runtimeRole,runtimePassword).run(new DefaultApplicationArguments());
+        com.example.freightaudit.support.IdentityFunctionGrants.grant(admin,runtimeRole);
         runtimePoolA=pool(pg.getJdbcUrl(),runtimeRole,runtimePassword,3);
         runtimePoolB=pool(pg.getJdbcUrl(),runtimeRole,runtimePassword,3);
         jdbcA=new JdbcTemplate(runtimePoolA);

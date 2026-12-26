@@ -39,7 +39,7 @@ class CaseReadModelParityTest {
                 seed(admin);
                 try (var runtime = pool(pg, "s01_case_runtime", password); var scoped = new TenantDataSource(runtime)) {
                     var jdbc = new JdbcTemplate(scoped);
-                    var access = new TenantAccess(jdbc);
+                    var access = new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
                     var transactions = new TenantTransactions(new DataSourceTransactionManager(scoped), jdbc, access);
                     var mapper = new org.mybatis.spring.SqlSessionTemplate(
                             MyBatisPersistenceConfiguration.sessionFactory(scoped))
@@ -207,6 +207,9 @@ class CaseReadModelParityTest {
     private static void login(String username) {
         SecurityContextHolder.getContext().setAuthentication(
                 UsernamePasswordAuthenticationToken.authenticated(username, null, List.of()));
+        // V3-03-C：连接期不再查身份表，测试直读时显式绑定已解析租户。
+        com.example.freightaudit.security.IdentityContext.clear();
+        com.example.freightaudit.security.IdentityContext.open("user:"+username, username, null);
     }
 
     private static HikariDataSource pool(PostgreSQLContainer<?> pg, String username, String password) {
@@ -272,4 +275,6 @@ class CaseReadModelParityTest {
          exists(select 1 from refund_entry b where b.space=e.space and b.reversal_of=e.id) as reversed
         from refund_entry e where e.space=? and e.case_id=? order by e.created_at,e.id
         """;
+
+    @org.junit.jupiter.api.AfterEach void clearIdentityBinding(){com.example.freightaudit.security.IdentityContext.clear();SecurityContextHolder.clearContext();}
 }

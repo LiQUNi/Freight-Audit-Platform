@@ -1,6 +1,5 @@
 package com.example.freightaudit.authority;
 
-import com.example.freightaudit.Json;
 import java.util.Map;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -8,7 +7,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 过渡 authority 内部端点：document 每次动作/领取/交交接前复核当前身份。 */
+/** 过渡 authority 内部端点：原样转发 identity（03-C 起不再由宿主裁决），document 可继续复用该路径。 */
 @RestController
 @RequestMapping("/internal/identity")
 public class InternalIdentityController {
@@ -18,7 +17,7 @@ public class InternalIdentityController {
     @PostMapping("/verify")
     public ResponseEntity<Map<String,Object>> verify(@RequestBody(required=false) String body){
         try{
-            return ResponseEntity.ok(authority.verify(Json.parse(body)));
+            return ResponseEntity.ok(authority.verify(body));
         }catch(InternalCallException failure){
             var out=new java.util.LinkedHashMap<String,Object>();
             out.put("schemaVersion","1.0");

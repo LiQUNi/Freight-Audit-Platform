@@ -37,11 +37,12 @@ class ReconciliationMigrationTest {
                 assertNull(after.get("input_manifest"),"old checkpoint is preserved but never silently upgraded");
                 String role="s02_upgrade_runtime",password=UUID.randomUUID().toString();
                 new RuntimeDatabaseProvisioner().grantRuntime(admin,true,role,password).run(new DefaultApplicationArguments());
+        com.example.freightaudit.support.IdentityFunctionGrants.grant(admin,role);
                 try(var runtime=pool(pg,role,password)) {
                     var jdbc=new JdbcTemplate(new TenantDataSource(runtime));
                     new RuntimeDatabaseGuard().requireRuntimeRole(jdbc,false,false).run(new DefaultApplicationArguments());
                     assertEquals(false,jdbc.queryForObject("select has_table_privilege(current_user,'reconciliation_resource_lock','INSERT')",Boolean.class));
-                    var access=new TenantAccess(jdbc);
+                    var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
                     var tenant=access.worker(space,actor,null);
                     var tx=new TenantTransactions(new DataSourceTransactionManager(jdbc.getDataSource()),jdbc,access);
                     assertThrows(org.springframework.dao.DataAccessException.class,()->tx.write(tenant,()->jdbc.queryForObject(

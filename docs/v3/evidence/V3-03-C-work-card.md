@@ -1,0 +1,27 @@
+# V3-03-C 工作卡：宿主接 identity、document authority 改指与访问入口
+
+- 阶段/批次ID、状态：V3-03-C，PASSED（2026-12-26）。
+- 用户授权原文/范围、提交权限、阶段前置证据：用户原文“现在授权完整执行 V3-03，V3-04,V3-05阶段开发，全部完成后停止”；含 V3-03 A→B→C→D 与门禁后本地提交，不含 push/merge/tag/release/部署用户实例/真实外发/付费模型调用/真实退款。前置 V3-03-B PASSED（[工作卡](V3-03-B-work-card.md)、[报告](V3-03-B-report.md)、证据 `reports/v3-microservices/V3-03/B/20261226T152447Z/`）。
+- 分支/base HEAD、已有staged/unstaged/untracked保护：分支 `v3/microservices`，base `abbdd50`；开工时工作区含 V3-03-A/B 的文档改动、根 `pom.xml`（module）与 `services/identity-service/` 未跟踪文件，均属本阶段，不回退用户改动，不 `git add .`。
+- 业务问题、真实入口→调用者→事务/SQL/下游：现状（03-A 报告 §3）宿主登录、每请求重验、`TenantAccess/TenantDataSource/AuditStore`、`WorkspaceRepository`、`CaseRepository`、`ContractRepository`、注册/企业/邀请/成员管理、`IdentityAuthority` 直读或直写身份表。本批改为：宿主→identity 内部 API（签名信封，3 s，失败关闭），宿主不再直读/直写身份表；document `DOCUMENT_AUTHORITY_URL` 改指 identity；新增 `services/gateway` 受控反向代理。
+- 本批输入/输出、状态/错误/超时/幂等语义：输入为宿主已验证的 actor/space/role 或登录用户名口令；输出为 `authenticate`/`space/resolve`/目录结果。identity 不可达 → 用户动作 503 `IDENTITY_UNAVAILABLE`（不降级放行）；拒绝 → 403/409 原语义；写操作带 `idempotencyKey`（同 key 同摘要复用结果）。宿主 Session/CSRF/Basic/退出/切企业语义不变。
+- 数据owner、受影响契约版本与消费者：身份目录唯一写者为 identity；宿主只保留业务 `audit_event` 与自身业务数据。契约 [identity-directory-and-session](../contracts/identity-directory-and-session.md) 1.0、[identity-action-verification](../contracts/identity-action-verification.md) 1.0 不变字段；document 只改 URL 配置。
+- 允许文件（显式清单）、排除项：`legacy-host/src/main/java/com/example/freightaudit/security/**`、`authority/**`、`ingestion/AuditStore.java`、`ingestion/WorkspaceRepository.java`、`dispute/CaseRepository.java`（角色读取行）、`contract/ContractRepository.java`（角色读取行）、`legacy-host/src/main/resources/application.properties`、`legacy-host/src/test/java/**`（身份端口适配与受影响断言）、`services/gateway/**`（新建）、根 `pom.xml`（module）、`scripts/Start-V3Preview.ps1`（仅新增环境变量示例）、本阶段文档。排除：V1～V51 历史迁移 checksum、`services/identity-service` 业务逻辑（除非契约缺陷）、V3-04/05 代码、用户运行实例 8086/8087。
+- 白名单外必要修复：删除宿主 `IdentityAuthority` 直读实现后，`authority/DocumentAuthorityTest` 不再有被测逻辑 → 以 identity 侧既有动作测试覆盖，并新增宿主转发代理测试（失败断言→调用链→必要性→最小范围→补测）。
+- 全局不变量、spec验收ID及实际测试/DB断言映射：V3-03-03（撤权对 document/宿主/在途任务生效）→ 多进程撤权矩阵 + `TenantAccess.worker` 断言；V3-03-04（服务/用户身份验证、伪造头、过期/错受众、失联不降级）→ `HttpIdentityDirectoryTest`、`IdentityAuthorityProxyTest`；V3-03-05（RLS/上下文不串租户）→ `TenantDatabaseTest`、`WorkspaceRepositoryTest` 调整后保留；V3-03-06（入口路由/超时/错误/下载/健康分区）→ `services/gateway` 测试与运行证据。
+- AUTH/FIN等决策状态、待用户决定项：AUTH 产品语义（撤权即时性承诺、强制重登、OIDC、维护窗口）保持 OPEN，本批按“下一校验点生效”实现，不弱化；FIN 不涉及。
+- 隔离进程/端口/库/账号/队列/卷归属、模型关闭、敏感信息处理：Testcontainers 新建容器（随机端口、独立库名、结束删除）；多进程证据使用本次新建 `v3-03c-*` 容器/库/进程（host 8096、identity 8098、document 8097、gateway 8099），不触碰 8086/8087、`local-runtime/pg-password.txt`、`work/` 凭据；密钥只经命令行环境注入，不写文件、不打印。
+- 基线/失败反例及原始输入：见契约 §5：禁用账号旧 Session→403；移出企业/改角色后提交→403/409 且事务回滚；切企业后旧 space→409；伪造/过期/错受众/重放 nonce→401/403；identity 宕机→503 且后台暂停领取；邀请重复/过期/错账号→拒绝；重复注册→不覆盖。
+- 实施批次步骤、数据迁移/单写切换/在途任务/新写后回退：1) 宿主身份端口 + HTTP 客户端（3 s、失败关闭、不缓存）；2) `IdentityContext` 绑定与 `TenantAccess/TenantDataSource/TenantTransactions/AuditStore/`两仓库角色读取改接；3) 登录/每请求重验改身份委托；4) 注册/企业/邀请/成员管理改 identity API；5) `IdentityAuthority` 改转发；6) `services/gateway` 反向代理与健康分区；7) 测试与多进程/浏览器证据。本批不切换单写、不停旧 seed（03-D）。
+- 退出条件、风险、阻塞与恢复动作：`.\mvnw.cmd -B clean verify "-Daudit.testcontainers=true"` exit 0；多进程撤权/失联/轮换证据；普通多角色浏览器证据；证据归档 `reports/v3-microservices/V3-03/C/<UTC>/`。风险：宿主 184 测试依赖真实身份解析 → 测试作用域 in-process 身份适配（读宿主测试库，仅测试）；Docker relay 失效 → 重启 `work/v3-microservices/C/docker-relay.ps1`。
+- 实际执行记录、tested源/构建/证据hash（执行后填写）：
+  - 宿主身份端口与 HTTP 客户端：`IdentityDirectory`/`HttpIdentityDirectory`/`IdentityUnavailableException`/`IdentityDeniedException`；签名串与 identity 校验一致（`callerService|operationId|actor|spaceId|action|requestDigest|issuedAt|expiresAt|nonce`），连接/响应/总时限 ≤3 s，失败关闭，不缓存授权。
+  - 请求绑定与事务复核：`IdentityContext`（ThreadLocal）+ `TenantContext.platformRole`；`TenantDataSource` 连接期不再查身份表（已认证会话只接受与本人一致的 actor 绑定，worker 绑定不切换已认证会话）；`TenantTransactions` 把 `access.revalidate` 移到取连接前（原实现事务内 revalidate 导致单连接池耗尽）。
+  - 登录与每请求重验：`SecurityConfiguration` 删除宿主 `UserDetailsService`，`AuthenticationProvider` 委托 identity；`IdentityRevalidationFilter` 每请求 `space/resolve`，拒绝清会话 403、失联 503；个人空间只校验平台角色仍在（不重建），企业空间按成员角色重建（MANAGER/CASHIER 追加 VIEWER）。
+  - 业务读取与目录写：`AuditStore`、`WorkspaceRepository`（企业名/平台用户列表改目录，失败降级该字段）、`CaseRepository`、`ContractRepository`、`RegistrationApplicationService`、`OrganizationApplicationService` 全部改经身份端口；`IdentityAuthority` 改透明转发。
+  - 访问入口：新增 `services/gateway`（最长前缀、前缀剥离、流式、64 MiB、2 s 连接/15 s 响应、502/504、`/health`、`/health/upstreams` 分区），根 `pom.xml` 增 module。
+  - 验收中暴露并修复（白名单外，见报告 §5.3）：`workspace.js` 企业页表单由 multipart 改 urlencoded+`X-CSRF-TOKEN`（原提交被 `CsrfFilter` 403）；`GatewayProxy` 增加 `Location` 入口改写（原实现把上游 8116 暴露给浏览器），新增 `GatewayRoutingTest.rewritesAbsoluteRedirectsToEntryAddress`。
+  - 全量门禁：`mvn -B clean verify "-Daudit.testcontainers=true"`（`DOCKER_HOST=tcp://127.0.0.1:2375` relay）→ 见报告 §4（243 方法、0 失败、0 错误、8 跳过；证据 `reports/v3-microservices/V3-03/C/` 下 verify 日志）。
+  - 多进程 + 浏览器：`work/v3-microservices/C/multiprocess.ps1`（identity 8098 / 宿主 8116 / document 8097 / gateway 8099，隔离容器 `audit-v3-03-c-pg` 55443、库 `audit_v3_03_c`/`identity_v3_03_c`/`document_v3_03_c`、运行账号 `c03_runtime`）与 `work/v3-microservices/C/browser-org.mjs`；最近一次全绿证据 `reports/v3-microservices/V3-03/C/20261226T183331Z/`（`matrix.json` 14 项、`browser/browser.json` 9 项、`browserExit=0`）。
+- Git暂存文件清单、门禁、实际commit或未提交说明：未 stage；03-D 门禁后逐文件提交。
+- 下一动作/交接：03-D（停宿主 seed 与旧直写/旁路、撤 `RuntimeDatabaseProvisioner` 身份函数授权、authority 兼容端点退役决策、回退演练、全回归、交接、逐文件提交）。

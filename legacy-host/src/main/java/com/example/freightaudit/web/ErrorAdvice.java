@@ -43,6 +43,16 @@ public class ErrorAdvice {
     ResponseEntity<?> missing() { return ResponseEntity.status(404).body(Map.of("detail","记录不存在")); }
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     ResponseEntity<?> tooLarge(jakarta.servlet.http.HttpServletRequest request) { return response(413,"文件超过允许大小",request); }
+    @ExceptionHandler(com.example.freightaudit.security.IdentityUnavailableException.class)
+    ResponseEntity<?> identityUnavailable(com.example.freightaudit.security.IdentityUnavailableException error,
+            jakarta.servlet.http.HttpServletRequest request) {
+        return response(503,Objects.toString(error.getMessage(),"身份服务不可用，请稍后重试"),request);
+    }
+    @ExceptionHandler(com.example.freightaudit.security.IdentityDeniedException.class)
+    ResponseEntity<?> identityDenied(com.example.freightaudit.security.IdentityDeniedException error,
+            jakarta.servlet.http.HttpServletRequest request) {
+        return response(error.status(),Objects.toString(error.getMessage(),"身份服务拒绝了本次操作"),request);
+    }
     @ExceptionHandler(AccessDeniedException.class)
     ResponseEntity<?> forbidden() { return ResponseEntity.status(403).body(Map.of("detail","当前用户无权执行此操作")); }
 }

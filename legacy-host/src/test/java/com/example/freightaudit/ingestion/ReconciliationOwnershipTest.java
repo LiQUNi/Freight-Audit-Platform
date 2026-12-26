@@ -11,7 +11,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 class ReconciliationOwnershipTest {
     @BeforeAll static void database(){ReconciliationRunTest.start();}
     @AfterAll static void closeDatabase(){ReconciliationRunTest.stop();}
-    @AfterEach void clear(){SecurityContextHolder.clearContext();}
+    @AfterEach void clear(){SecurityContextHolder.clearContext();com.example.freightaudit.security.IdentityContext.clear();}
 
     private UUID input(Scope scope,String user) {
         contract(new JdbcTemplate(scope.owner),"user:"+user,"TEST","C-RUN");

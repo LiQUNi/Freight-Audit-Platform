@@ -563,8 +563,9 @@ public class CaseRepository {
             throw new IllegalArgumentException("企业案件须由另一人复核，不能批准或退回自己经办的材料");
     }
     public String role(TenantContext tenant){
-        return tenant.organization()?tenant.organizationRole()
-            :db.queryForObject("select role from app_user where username=? and enabled",String.class,tenant.actor());
+        if(tenant.organization())return tenant.organizationRole();
+        if(tenant.platformRole()==null)throw new AccessDeniedException("当前账号的平台角色未通过 identity 复核");
+        return tenant.platformRole();
     }
     private void requireRole(TenantContext tenant,String... roles){
         if(!Arrays.asList(roles).contains(role(tenant)))

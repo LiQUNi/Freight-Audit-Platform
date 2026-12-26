@@ -44,9 +44,9 @@
 
 ## 6. 关键源码导航
 
-- 文档原子边界：[DocumentTaskWorker](../../src/main/java/com/example/freightaudit/contract/DocumentTaskWorker.java)、[DocumentTaskRepository.finish](../../src/main/java/com/example/freightaudit/contract/DocumentTaskRepository.java)。后者仅包装现有本地事务；现有progress/ready等写入条件不等于可直接多实例安全运行，02必须建立旧执行者反例。
-- 原件兼容回落：[SourceDocuments](../../src/main/java/com/example/freightaudit/ingestion/SourceDocuments.java)。
-- 身份请求与事务：[SecurityConfiguration](../../src/main/java/com/example/freightaudit/security/SecurityConfiguration.java)、[TenantAccess](../../src/main/java/com/example/freightaudit/security/TenantAccess.java)、[TenantTransactions](../../src/main/java/com/example/freightaudit/security/TenantTransactions.java)。拆库后不能保留对身份表的跨库查询函数；各域用已验证上下文设置本地事务隔离，并按AUTH协议保持动作守卫。
-- 同构建部署角色：[AuditRole](../../src/main/java/com/example/freightaudit/security/AuditRole.java)；核验持久化与执行：[ParcelRelationRepository](../../src/main/java/com/example/freightaudit/reconciliation/ParcelRelationRepository.java)、[ParcelRelationImportService](../../src/main/java/com/example/freightaudit/ingestion/ParcelRelationImportService.java)。
-- 资金边界：[CaseRepository](../../src/main/java/com/example/freightaudit/dispute/CaseRepository.java)、[RecoveryRepository](../../src/main/java/com/example/freightaudit/dispute/RecoveryRepository.java)。
-- 配额：[SharedModelQuota](../../src/main/java/com/example/freightaudit/security/SharedModelQuota.java)；最终历史报告：[S04-report](../v2_plan/docs/tech-upgrade/handoff/S04-report.md)。
+- 文档原子边界：[DocumentTaskWorker](../../legacy-host/src/main/java/com/example/freightaudit/contract/DocumentTaskWorker.java)、[DocumentTaskRepository.finish](../../legacy-host/src/main/java/com/example/freightaudit/contract/DocumentTaskRepository.java)。后者仅包装现有本地事务；现有progress/ready等写入条件不等于可直接多实例安全运行，02必须建立旧执行者反例。
+- 原件兼容回落：[SourceDocuments](../../legacy-host/src/main/java/com/example/freightaudit/ingestion/SourceDocuments.java)。
+- 身份请求与事务：[SecurityConfiguration](../../legacy-host/src/main/java/com/example/freightaudit/security/SecurityConfiguration.java)、[TenantAccess](../../legacy-host/src/main/java/com/example/freightaudit/security/TenantAccess.java)、[TenantTransactions](../../legacy-host/src/main/java/com/example/freightaudit/security/TenantTransactions.java)。拆库后不能保留对身份表的跨库查询函数；各域用已验证上下文设置本地事务隔离，并按AUTH协议保持动作守卫。
+- 同构建部署角色：[AuditRole](../../legacy-host/src/main/java/com/example/freightaudit/security/AuditRole.java)；核验持久化与执行：[ParcelRelationRepository](../../legacy-host/src/main/java/com/example/freightaudit/reconciliation/ParcelRelationRepository.java)、[ParcelRelationImportService](../../legacy-host/src/main/java/com/example/freightaudit/ingestion/ParcelRelationImportService.java)。
+- 资金边界：[CaseRepository](../../legacy-host/src/main/java/com/example/freightaudit/dispute/CaseRepository.java)、[RecoveryRepository](../../legacy-host/src/main/java/com/example/freightaudit/dispute/RecoveryRepository.java)。
+- 配额：[SharedModelQuota](../../legacy-host/src/main/java/com/example/freightaudit/security/SharedModelQuota.java)；最终历史报告：[S04-report](../v2_plan/docs/tech-upgrade/handoff/S04-report.md)。

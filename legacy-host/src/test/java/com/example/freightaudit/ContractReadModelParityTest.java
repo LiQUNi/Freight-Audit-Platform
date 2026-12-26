@@ -38,7 +38,7 @@ class ContractReadModelParityTest {
                 seed(admin);
                 try (var runtime = pool(pg, "s01_contract_runtime", password); var scoped = new TenantDataSource(runtime)) {
                     var jdbc = new JdbcTemplate(scoped);
-                    var access = new TenantAccess(jdbc);
+                    var access = new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
                     var transactions = new TenantTransactions(new DataSourceTransactionManager(scoped), jdbc, access);
                     var mapper = TestMappers.contracts(scoped);
                     var repository = new ContractRepository(jdbc, transactions, mapper,new com.example.freightaudit.contract.CandidateEvidence(jdbc,transactions,null,null,false));
@@ -199,6 +199,9 @@ class ContractReadModelParityTest {
     private static void login(String username) {
         SecurityContextHolder.getContext().setAuthentication(
                 UsernamePasswordAuthenticationToken.authenticated(username, null, List.of()));
+        // V3-03-C：连接期不再查身份表，测试直读时显式绑定已解析租户。
+        com.example.freightaudit.security.IdentityContext.clear();
+        com.example.freightaudit.security.IdentityContext.open("user:"+username, username, null);
     }
 
     private static HikariDataSource pool(PostgreSQLContainer<?> pg, String username, String password) {
@@ -222,4 +225,6 @@ class ContractReadModelParityTest {
         left join tariff_version p on p.space=v.space and p.id=v.supersedes_id
         where v.space=? order by v.start_date desc,v.revision_no desc,v.id
         """;
+
+    @org.junit.jupiter.api.AfterEach void clearIdentityBinding(){com.example.freightaudit.security.IdentityContext.clear();SecurityContextHolder.clearContext();}
 }

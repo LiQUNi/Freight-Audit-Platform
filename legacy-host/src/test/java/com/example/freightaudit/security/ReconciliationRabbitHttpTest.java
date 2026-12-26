@@ -32,7 +32,7 @@ import org.springframework.amqp.rabbit.listener.SimpleMessageListenerContainer;
 import org.testcontainers.containers.*;
 import org.testcontainers.containers.wait.strategy.Wait;
 
-@SpringBootTest(properties={"spring.flyway.enabled=false","spring.batch.jdbc.initialize-schema=never","audit.model-key=",
+@SpringBootTest(properties={"audit.identity.mode=embedded","spring.flyway.enabled=false","spring.batch.jdbc.initialize-schema=never","audit.model-key=",
     "audit.schedule.enabled=false","management.tracing.export.otlp.enabled=false","audit.reconciliation.mode=rabbit",
     "audit.reconciliation.publish-ms=3600000","audit.reconciliation.reconcile-ms=3600000"})
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -61,6 +61,7 @@ class ReconciliationRabbitHttpTest {
         new ResourceDatabasePopulator(new ClassPathResource("org/springframework/batch/core/schema-postgresql.sql")).execute(owner);
         String password=UUID.randomUUID().toString();
         new RuntimeDatabaseProvisioner().grantRuntime(admin,true,"rabbit_runtime",password).run(new DefaultApplicationArguments());
+        com.example.freightaudit.support.IdentityFunctionGrants.grant(admin,"rabbit_runtime");
         properties.add("spring.datasource.url",pg::getJdbcUrl);properties.add("spring.datasource.username",()->"rabbit_runtime");properties.add("spring.datasource.password",()->password);
         properties.add("spring.rabbitmq.host",broker::getHost);properties.add("spring.rabbitmq.port",()->broker.getMappedPort(5672));
         properties.add("spring.rabbitmq.username",()->"s02_test");properties.add("spring.rabbitmq.password",()->brokerPassword);

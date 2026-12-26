@@ -1,0 +1,26 @@
+# V3-03-D 工作卡：身份单写切换收尾、旧 seed/旁路退场与回退演练
+
+- 阶段/批次ID、状态：V3-03-D，PASSED（2026-12-26）。
+- 用户授权原文/范围、提交权限、阶段前置证据：用户原文“现在授权完整执行 V3-03，V3-04,V3-05阶段开发，全部完成后停止”；含 V3-03 A→B→C→D 与门禁后本地提交，不含 push/merge/tag/release/部署用户实例/真实外发/付费模型调用/真实退款。前置 V3-03-C PASSED（[工作卡](V3-03-C-work-card.md)、[报告](V3-03-C-report.md)、门禁证据 `reports/v3-microservices/V3-03/C/20261226T185121Z/`、多进程/浏览器证据 `reports/v3-microservices/V3-03/C/20261226T183331Z/`）。
+- 分支/base HEAD、已有staged/unstaged/untracked保护：分支 `v3/microservices`，base `abbdd50`；工作区含 03-A/B/C 全部未提交改动（文档、`services/identity-service`、`services/gateway`、宿主身份改动），均属本阶段，不回退用户改动，不 `git add .`。
+- 业务问题、真实入口→调用者→事务/SQL/下游：C 已把宿主登录/每请求重验/目录读写改为 identity API，但宿主仍保留 (a) 启动 seed 直写 `app_user`（`SecurityConfiguration.seedUsers`），(b) `RuntimeDatabaseProvisioner` 给运行账号授予 8 个身份函数 EXECUTE（`audit_login`、`audit_identity_space`、`audit_register_account`、`audit_member_role`、`audit_initial_manager`、`audit_invitation_consumed`、`audit_account_invitable`、`audit_platform_admin`），(c) `/internal/identity/verify` 兼容代理。这些是身份双写/旁路残留，本批停用。
+- 本批输入/输出、状态/错误/超时/幂等语义：输入同 C（已验证 actor/space/role 或用户名口令）。输出不变。停 seed 后宿主不再产生任何 `app_user`/`membership`/`invitation`/`organization` 写入；运行账号失去身份函数 EXECUTE 后，任何回退到旧函数的代码路径会直接 permission denied（失败关闭，不静默降级）。
+- 数据owner、受影响契约版本与消费者：身份目录唯一写者为 identity（本批起宿主生产路径零写入）。契约 [identity-directory-and-session](../contracts/identity-directory-and-session.md) 1.0；[ADR-002](../decisions/ADR-002-identity-transition.md) 补 03-D 决定（seed 移除、函数授权回收、兼容端点保留条件）。
+- 允许文件（显式清单）、排除项：`legacy-host/src/main/java/com/example/freightaudit/security/SecurityConfiguration.java`、`RuntimeDatabaseProvisioner.java`、`legacy-host/src/main/resources/application.properties`、受影响的宿主测试、`docs/v3/**`（ADR-002、契约、ledger、evidence、handoff、migration）。排除：V1～V51 历史迁移 checksum（不允许改）、identity/document 业务逻辑、V3-04/05 代码、用户运行实例 8086/8087。
+- 白名单外必要修复：若测试仍依赖 seed 账号（Basic/表单登录），改为在测试内显式创建或改用 mock 认证；不改产品行为换取测试通过。
+- 全局不变量、spec验收ID及实际测试/DB断言映射：V3-03-07（旧写者/seed/旁路停用，兼容桥只读代理，凭据日志检查）→ 代码移除 + `RuntimeDatabaseGuard` 断言运行账号无身份函数 EXECUTE + 停 seed 后 `app_user` 行数不变；V3-03-08（隔离复制/切换/恢复与写后回退，新增成员/撤权不丢，历史引用可追溯）→ 回退演练脚本：identity→宿主反向复制 + 行数/摘要对比 + 新成员/撤权在副本中可见；V3-03-09（同源完整离线、多进程矩阵、浏览器/直连 API、失联恢复、AUTH 依赖开销）→ 复跑 C 的矩阵与浏览器 + 本批新增断言。
+- AUTH/FIN 等决策状态、待用户决定项：AUTH 产品语义（撤权即时性承诺、强制重登、OIDC、维护窗口）保持 OPEN，本批不弱化；FIN 不涉及。
+- 隔离进程/端口/库/账号/队列/卷归属、模型关闭、敏感信息处理：复用 C 的隔离容器 `audit-v3-03-c-pg`（55443，标签 `audit.scope=r4-isolated`）与本次新建库/账号；回退演练在副本库（`…_rollback`）进行，不触碰用户实例、`local-runtime/pg-password.txt`、`work/` 凭据；密钥只经命令环境注入。
+- 基线/失败反例及原始输入：停 seed 后首次启动不得出现新 `app_user`；运行账号 `select audit_login('x')` 必须 permission denied；`/internal/identity/verify` 在 identity 停机时 503（不透传放行）；反向复制后新注册成员/被移除成员在宿主副本中可见/不存在。
+- 实施批次步骤、数据迁移/单写切换/在途任务/新写后回退：1) 移除宿主 seed 与密码属性；2) 回收运行账号身份函数授权；3) 兼容端点决定留档（保留只读转发，记录退役条件）；4) 回退演练（identity 库→宿主库反向复制 + 校验）；5) 多进程矩阵与浏览器复跑 + 运行账号权限断言；6) 全量回归；7) 文档与交接；8) 逐文件本地提交（03-A～D 一并提交）。
+- 退出条件、风险、阻塞与恢复动作：`mvn -B clean verify "-Daudit.testcontainers=true"` exit 0；多进程矩阵与浏览器全绿；回退演练行数/摘要一致；证据归档 `reports/v3-microservices/V3-03/D/<UTC>/`。风险：移除 seed 后演示环境无初始账号 → 由注册页/identity 目录创建，文档记录；`RuntimeDatabaseGuard` 若强依赖身份函数授权需同步调整断言。
+- 实际执行记录、tested源/构建/证据hash（执行后填写）：
+  - 停 seed：删除 `SecurityConfiguration.seedUsers` 与不再使用的 `passwordEncoder` bean、`application.properties` 的 `ADMIN/REVIEWER/VIEWER_PASSWORD`；`scripts/Start-V3Preview.ps1` 不再注入 `ADMIN_PASSWORD`。
+  - 回收授权：`RuntimeDatabaseProvisioner` 移出 8 个身份函数（`audit_login`、`audit_identity_space`、`audit_register_account`、`audit_member_role`、`audit_initial_manager`、`audit_invitation_consumed`、`audit_account_invitable`、`audit_platform_admin`），其余 Batch/文档/复算/`claim_key` 授权不变。
+  - 兼容端点：`/internal/identity/verify` 保留为透明代理，退役条件写入 ADR-002 §V3-03-D；document 已直连 identity。
+  - 回退演练：`work/v3-microservices/D/rollback.ps1`（identity→`audit_v3_03_d_rollback` 五表反向复制，行数与逐行摘要一致，切换后新增账号/成员关系存在）；`work/v3-microservices/D/base-login.ps1`（`git archive abbdd50` 构建上一版本，运行在回退副本上：切换后新增账号登录 302/工作台 200/企业空间 1、被移除成员空间 0）。
+  - 测试收敛：新增 `support/IdentityFunctionGrants`（仅测试，为自建运行角色补测试所需身份函数授权）；`ApplicationFlowTest` 自建 `admin/reviewer/viewer`（`space='team'`）；`ReconciliationRoleAndHealthTest` 改为断言“不 seed + 运行账号零身份函数 EXECUTE”。三轮失败修复过程见报告 §4。
+  - 门禁：`mvn -B clean verify "-Daudit.testcontainers=true"` → BUILD SUCCESS，244 方法/0 失败/0 错误/8 跳过；证据 `reports/v3-microservices/V3-03/D/20261226T203800Z/verify.log`。
+  - 多进程 + 浏览器：`work/v3-microservices/D/multiprocess.ps1`（含函数泄漏/seed 行/旧函数拒绝三项断言）+ `browser-org.mjs`；证据 `reports/v3-microservices/V3-03/D/20261226T190151Z/matrix.json`（19 项全过、`browserExit=0`）。
+- Git暂存文件清单、门禁、实际commit或未提交说明：本批门禁后逐文件 stage 03-A～D（禁用 `git add .`），本地提交，不 push。
+- 下一动作/交接：进入 V3-04-A（audit 服务设计与 FIN 协议核对）。

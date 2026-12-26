@@ -31,7 +31,7 @@ class DocumentTaskTest {
         Flyway.configure().dataSource(pg.getJdbcUrl(),pg.getUsername(),pg.getPassword()).load().migrate();
     }
     @AfterAll static void stop(){if(pg!=null)pg.stop();}
-    @AfterEach void clear(){SecurityContextHolder.clearContext();cleanupSeeds();}
+    @AfterEach void clear(){SecurityContextHolder.clearContext();com.example.freightaudit.security.IdentityContext.clear();cleanupSeeds();}
     /** The queue directory and storage budgets are instance-wide, so seeded rows must not leak between tests. */
     static void cleanupSeeds(){
         if(pg==null||!pg.isRunning())return;
@@ -67,7 +67,7 @@ class DocumentTaskTest {
         admin.execute("grant execute on all functions in schema public to "+role);
         for(String user:users)admin.update("insert into app_user(username,password_hash,role,space) values(?, 'unused','OWNER',?)",user,"user:"+user);
         var runtime=pool(role,password);var scoped=new TenantDataSource(runtime);
-        var jdbc=new JdbcTemplate(scoped);var access=new TenantAccess(jdbc);
+        var jdbc=new JdbcTemplate(scoped);var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
         var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access);
         var contracts=new ContractRepository(jdbc,tx,TestMappers.contracts(scoped),new com.example.freightaudit.contract.CandidateEvidence(jdbc,tx,null,null,false));var tasks=new DocumentTaskRepository(jdbc,tx);
         var parser=new DocumentParser();var uploads=new DocumentTaskService(tasks,access);
@@ -89,6 +89,9 @@ class DocumentTaskTest {
     }
     static TenantContext login(TenantAccess access,String user){
         SecurityContextHolder.getContext().setAuthentication(UsernamePasswordAuthenticationToken.authenticated(user,null,List.of()));
+        // V3-03-C：连接期不再查身份表，测试直读时显式绑定已解析租户。
+        com.example.freightaudit.security.IdentityContext.clear();
+        com.example.freightaudit.security.IdentityContext.open("user:"+user,user,null);
         return access.current();
     }
     static byte[] pdf(String text) throws Exception {

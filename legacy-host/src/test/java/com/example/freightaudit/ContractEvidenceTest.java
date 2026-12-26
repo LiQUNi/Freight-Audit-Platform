@@ -67,7 +67,7 @@ class ContractEvidenceTest {
                 admin.execute("grant execute on all functions in schema public to evidence_runtime");
                 admin.update("insert into app_user(username,password_hash,role,space) values('alice','unused','OWNER','user:alice'),('bob','unused','OWNER','user:bob')");
                 try(var runtime=pool(pg,"evidence_runtime",password);var scoped=new TenantDataSource(runtime)){
-                    var jdbc=new JdbcTemplate(scoped);var access=new TenantAccess(jdbc);
+                    var jdbc=new JdbcTemplate(scoped);var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
                     var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access);
                     var repo=new ContractRepository(jdbc,tx,TestMappers.contracts(scoped),new com.example.freightaudit.contract.CandidateEvidence(jdbc,tx,null,null,false));login("alice");var alice=access.current();
                     byte[] pdf=evidencePdf();UUID candidate;

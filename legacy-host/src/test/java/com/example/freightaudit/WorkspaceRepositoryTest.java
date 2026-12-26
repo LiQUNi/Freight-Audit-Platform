@@ -31,9 +31,11 @@ class WorkspaceRepositoryTest {
                 admin.update("insert into app_user(username,password_hash,role,space) values('alice','unused','OWNER','user:alice'),('bob','unused','OWNER','user:bob'),('readonly','unused','VIEWER','team'),('platform','unused','ADMIN','team')");
                 UUID[] a=fixture(admin,"alice"),b=fixture(admin,"bob");
                 try(var runtime=pool(pg,"workspace_runtime",password);var scoped=new TenantDataSource(runtime)){
-                    var jdbc=new PageHookJdbc(scoped);var access=new TenantAccess(jdbc);
+                    SecurityContextHolder.clearContext();
+                    com.example.freightaudit.security.IdentityContext.clear();
+                    var jdbc=new PageHookJdbc(scoped);var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
                     var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access);
-                    var workspace=new WorkspaceRepository(jdbc,tx,null,null,false);
+                    var workspace=new WorkspaceRepository(jdbc,tx,null,null,false,com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
                     var queue=new QueueRepository(jdbc,tx,new ChineseLabels(),Clock.fixed(Instant.parse("2026-10-20T00:00:00Z"),ZoneId.of("Asia/Shanghai")));
                     assertFalse(jdbc.queryForObject("select rolsuper or rolbypassrls from pg_roles where rolname=current_user",Boolean.class));
                     assertEquals(0,jdbc.queryForObject("select count(*) from pg_class where relowner=(select oid from pg_roles where rolname=current_user)",Integer.class));

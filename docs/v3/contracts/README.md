@@ -1,6 +1,6 @@
 # V3 内部契约目录（V3-01-C 冻结方向）
 
-状态：V3-01-C 设计交付。**不是已上线 API，也没有远程实现**。V3-01 只有同进程本地适配（[boundary](../../../src/main/java/com/example/freightaudit/boundary/) + [V3-01-B 报告](../evidence/V3-01-B-report.md)）；远程端点、服务身份、部署拓扑在 02 起的阶段实现并另出证据。契约冻结不等于 AUTH/FIN 产品语义获批。
+状态：V3-01-C 设计交付。**不是已上线 API，也没有远程实现**。V3-01 只有同进程本地适配（[boundary](../../../legacy-host/src/main/java/com/example/freightaudit/boundary/) + [V3-01-B 报告](../evidence/V3-01-B-report.md)）；远程端点、服务身份、部署拓扑在 02 起的阶段实现并另出证据。契约冻结不等于 AUTH/FIN 产品语义获批。
 
 ## 1. 通用规则
 
@@ -20,6 +20,7 @@
 | 文件 | 契约 | Owner → Consumer | 阶段 |
 |---|---|---|---|
 | [identity-action-verification](identity-action-verification.md) | Identity/ActionVerification（含撤权与失联） | 宿主 authority → document/audit/dispute/入口 | 01 设计，02 本地/远程，03 迁 identity |
+| [identity-directory-and-session](identity-directory-and-session.md) | 认证委托、目录写/查询、会话与访问入口边界 | identity → 宿主/入口/业务服务 | 03-A 冻结，03-B/C 实现 |
 | [document-intake-and-evidence](document-intake-and-evidence.md) | DocumentReceipt/TaskStatus/Cancel、EvidenceRead | document → 页面 facade / 业务服务 | 02 |
 | [extraction-review-import](extraction-review-import.md) | ExtractionResult、ReviewImport、候选/旧 ID 映射 | document → audit 宿主 | 02 |
 | [claim-admission](claim-admission.md) | ClaimAdmission、SourceMutationGuard、PublishedAssessmentSnapshot | audit ↔ dispute | 04 设计冻结，05 迁移 |

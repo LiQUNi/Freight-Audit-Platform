@@ -37,7 +37,7 @@ class ContractWorkflowTest {
                 admin.update("insert into organization(space,name,created_by) values('org:d01','示例企业','boss')");
                 admin.update("insert into membership(space,username,role) values('org:d01','boss','MANAGER'),('org:d01','buyer','LOGISTICS'),('org:d01','checker','REVIEWER'),('org:d01','keeper','MANAGER')");
                 try(var runtime=pool(pg,"workflow_runtime",password);var scoped=new TenantDataSource(runtime)){
-                    var jdbc=new JdbcTemplate(scoped);var access=new TenantAccess(jdbc);
+                    var jdbc=new JdbcTemplate(scoped);var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
                     var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access);
                     var repo=new ContractRepository(jdbc,tx,TestMappers.contracts(scoped),new com.example.freightaudit.contract.CandidateEvidence(jdbc,tx,null,null,false));
                     var boss=login(access,"boss","MANAGER");

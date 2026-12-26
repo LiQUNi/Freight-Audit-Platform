@@ -9,14 +9,11 @@ import org.springframework.security.core.context.SecurityContextHolder;
 /** Binds RLS context to the same connection and transaction as each JDBC operation. */
 public final class TenantDataSource extends AbstractDataSource implements AutoCloseable {
     private final DataSource delegate;
-    private static final ThreadLocal<String> worker=new ThreadLocal<>();
     public TenantDataSource(DataSource delegate) {this.delegate=delegate;}
 
     public static <T> T inWorker(String tenant,java.util.function.Supplier<T> work) {
         if(tenant==null||tenant.isBlank())throw new IllegalArgumentException("后台任务缺少租户");
-        String before=worker.get();
-        try{worker.set(tenant);return work.get();}
-        finally{if(before==null)worker.remove();else worker.set(before);}
+        return IdentityContext.with(tenant,"",null,work);
     }
     /** Unscoped connection for infrastructure probes that must not depend on tenant context (health select 1). */
     public Connection rawConnection() throws SQLException {return delegate.getConnection();}
@@ -27,19 +24,22 @@ public final class TenantDataSource extends AbstractDataSource implements AutoCl
     @Override public void close() throws Exception {if(delegate instanceof AutoCloseable c)c.close();}
 
     private record Identity(String tenant,String actor) {}
-    private static Identity identity(Connection raw) throws SQLException {
+    /**
+     * V3-03-C：连接期不再查询身份表。租户上下文只来自已解析身份的线程绑定
+     * （请求复核过滤器、TenantTransactions、inWorker/恢复），未绑定且已认证时直接拒绝。
+     */
+    private static Identity identity() {
         var auth=SecurityContextHolder.getContext().getAuthentication();
-        if(auth==null||!auth.isAuthenticated()||auth instanceof org.springframework.security.authentication.AnonymousAuthenticationToken)
-            return new Identity(java.util.Objects.toString(worker.get(),""),"");
-        var org=auth.getDetails() instanceof SecurityConfiguration.Organization o?o:null;
-        try(var statement=raw.prepareStatement("select space from audit_identity_space(?,?,?)")) {
-            statement.setString(1,auth.getName());
-            statement.setString(2,org==null?null:org.space());statement.setString(3,org==null?null:org.role());
-            try(var rows=statement.executeQuery()){
-                if(!rows.next())throw new org.springframework.security.access.AccessDeniedException("账号或企业成员权限已失效");
-                return new Identity(rows.getString(1),auth.getName());
-            }
+        boolean authenticated=auth!=null&&auth.isAuthenticated()
+            &&!(auth instanceof org.springframework.security.authentication.AnonymousAuthenticationToken);
+        var bound=IdentityContext.current();
+        if(bound!=null&&!bound.space().isBlank()){
+            // 已认证会话只能用与本人一致的绑定（请求/事务绑定携带 actor）；后台 worker 绑定（无 actor）不得切换已认证会话。
+            if(!authenticated||(!bound.actor().isBlank()&&bound.actor().equals(auth.getName())))
+                return new Identity(bound.space(),bound.actor());
         }
+        if(authenticated)throw new org.springframework.security.access.AccessDeniedException("缺少已解析的租户上下文，已拒绝数据库访问");
+        return new Identity("","");
     }
     private static Connection scoped(Connection raw) {
         var handler=new InvocationHandler(){
@@ -47,7 +47,7 @@ public final class TenantDataSource extends AbstractDataSource implements AutoCl
             private void initialize() throws SQLException {
                 if(initialized)return;
                 if(raw.getAutoCommit()){raw.setAutoCommit(false);ownedTransaction=true;}
-                var identity=identity(raw);
+                var identity=identity();
                 try(var statement=raw.prepareStatement("select set_config('audit.tenant',?,true),set_config('audit.actor',?,true)")){
                     statement.setString(1,identity.tenant());statement.setString(2,identity.actor());statement.execute();
                 }

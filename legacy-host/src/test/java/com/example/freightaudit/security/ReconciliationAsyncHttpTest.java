@@ -27,7 +27,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 import org.testcontainers.containers.PostgreSQLContainer;
 
-@SpringBootTest(properties={"spring.flyway.enabled=false","spring.batch.jdbc.initialize-schema=never","audit.model-key=","audit.schedule.enabled=false","management.tracing.export.otlp.enabled=false"})
+@SpringBootTest(properties={"audit.identity.mode=embedded","spring.flyway.enabled=false","spring.batch.jdbc.initialize-schema=never","audit.model-key=","audit.schedule.enabled=false","management.tracing.export.otlp.enabled=false"})
 class ReconciliationAsyncHttpTest {
     static PostgreSQLContainer<?> pg;
     static HikariDataSource owner;
@@ -41,6 +41,7 @@ class ReconciliationAsyncHttpTest {
         new ResourceDatabasePopulator(new ClassPathResource("org/springframework/batch/core/schema-postgresql.sql")).execute(owner);
         String password=UUID.randomUUID().toString();
         new RuntimeDatabaseProvisioner().grantRuntime(admin,true,"async_runtime",password).run(new DefaultApplicationArguments());
+        com.example.freightaudit.support.IdentityFunctionGrants.grant(admin,"async_runtime");
         properties.add("spring.datasource.url",pg::getJdbcUrl);properties.add("spring.datasource.username",()->"async_runtime");properties.add("spring.datasource.password",()->password);
     }
     @AfterAll static void close(){if(owner!=null)owner.close();if(pg!=null)pg.stop();}

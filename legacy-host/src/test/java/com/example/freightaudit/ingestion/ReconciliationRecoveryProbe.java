@@ -16,7 +16,7 @@ public final class ReconciliationRecoveryProbe {
         config.setMaximumPoolSize(2);config.setMinimumIdle(0);
         try(var pool=new HikariDataSource(config)){
             var source=new TenantDataSource(pool);var jdbc=new JdbcTemplate(source);
-            var tx=new TenantTransactions(new DataSourceTransactionManager(source),jdbc,new TenantAccess(jdbc));
+            var tx=new TenantTransactions(new DataSourceTransactionManager(source),jdbc,new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc)));
             int recovered=new ParcelRelationRepository(jdbc,tx).recoverRuns();
             System.out.println("S02_RECOVERED="+recovered);
         }

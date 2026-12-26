@@ -28,7 +28,7 @@ class ReconciliationRunTest {
         Flyway.configure().dataSource(pg.getJdbcUrl(),pg.getUsername(),pg.getPassword()).load().migrate();
     }
     @AfterAll static void stop(){if(pg!=null)pg.stop();}
-    @AfterEach void clear(){SecurityContextHolder.clearContext();}
+    @AfterEach void clear(){SecurityContextHolder.clearContext();com.example.freightaudit.security.IdentityContext.clear();}
 
     static HikariDataSource pool(String user,String password){
         var config=new HikariConfig();config.setJdbcUrl(pg.getJdbcUrl());config.setUsername(user);config.setPassword(password);
@@ -60,7 +60,7 @@ class ReconciliationRunTest {
         admin.execute("grant execute on all functions in schema public to "+role);
         for(String user:users)admin.update("insert into app_user(username,password_hash,role,space) values(?, 'unused','OWNER',?)",user,"user:"+user);
         var runtime=pool(role,password);var scoped=new TenantDataSource(runtime);
-        var jdbc=new JdbcTemplate(scoped);var access=new TenantAccess(jdbc);
+        var jdbc=new JdbcTemplate(scoped);var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
         var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access);
         var relations=new ParcelRelationRepository(jdbc,tx);
         var meter=new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
@@ -70,6 +70,9 @@ class ReconciliationRunTest {
     }
     static void login(TenantAccess access,String user){
         SecurityContextHolder.getContext().setAuthentication(UsernamePasswordAuthenticationToken.authenticated(user,null,List.of()));
+        // V3-03-C：连接期不再查身份表，测试直读时显式绑定已解析租户。
+        com.example.freightaudit.security.IdentityContext.clear();
+        com.example.freightaudit.security.IdentityContext.open("user:"+user,user,null);
     }
     static void contract(JdbcTemplate admin,String space,String carrier,String contract){
         var terms=new ContractTerms(carrier,contract,ContractTerms.ROUTE,ContractTerms.SERVICE,ContractTerms.CURRENCY,

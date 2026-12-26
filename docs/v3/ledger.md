@@ -14,19 +14,21 @@
 
 **2026-12-26 新增授权（V3-02）**：用户原文“好的，授权执行 V3-02 阶段”。V3-01 已 PASSED（本地提交 `d86e7e57`）。据此 V3-02 进入实施，授权含 A→B→C→D 全部批次与门禁后的**本地提交**，不含 push/merge/tag/release/部署用户实例/真实外发/付费模型调用。执行 base：`9649350`（`main`，工作区干净），实施分支 `v3/microservices`。本阶段允许首次创建 `services/document-service` 实际模块、根聚合构建与 `legacy-host` 目录调整、document 本域迁移、过渡 authority 客户端与最小 facade；不创建 identity/audit/dispute 空模块，不改 V1～V49 历史迁移，不改变 AUTH/FIN 仍 OPEN 的产品语义。
 
+**2026-12-26 新增授权（V3-03/04/05，连续三阶段）**：用户原文“现在授权完整执行 V3-03，V3-04,V3-05阶段开发，全部完成后停止”。V3-02 已 PASSED（本地提交 `abbdd50`）。据此 V3-03→V3-04→V3-05 顺序实施，每阶段含其 plan 全部批次与门禁后的**本地提交**；不含 push/merge/tag/release/部署用户实例/真实外发/付费模型调用/真实退款。执行 base：`abbdd50`（分支 `v3/microservices`，工作区干净）。阶段顺序不可跳过：前一阶段未 PASSED 不进入下一阶段；全部三阶段完成后停止，不自动进入 V3-06。本授权允许创建 `services/identity-service`、`services/audit-service`、`services/dispute-service`、访问入口模块及其本域迁移/测试；仍不改 V1～V51 历史迁移 checksum、不改 AUTH/FIN 的产品语义（撤权即时性、重登、币种/金额政策）。
+
 ## 2. 阶段与固定小批次
 
 | 阶段 | 小批次顺序 | 授权 | 实施状态 | 验收/证据/实际commit |
 |---|---|---|---|---|
 | V3-00 | A→B→C→D | 2026-12-26 完整阶段（含本地提交） | PASSED | A/B/C/D 见 §6；阶段交接 [V3-00](handoff/V3-00.md)；本地提交 `2427844`（SHA 由本行补录） | `24278440cb1e161ba144c096b7719f144c85698d` |
 | V3-01 | A→B→C→D | 2026-12-26 完整阶段（含本地提交） | PASSED | A/B/C/D 完成；167 测试 0 失败 8 跳过、12/12 浏览器、真实 PG 边界；交接 [V3-01](handoff/V3-01.md)；本地提交 `d86e7e57` | `reports/v3-microservices/V3-01/D/20261226T074252Z/`（verify.log、browser/suites.json、tenant-boundary.txt、tested-source-sha256.txt）；`d86e7e57e2ec8ff44fb22eb772649981d37c333f` |
-| V3-02 | A→B→C→D | 2026-12-26 完整阶段（含本地提交） | IN_PROGRESS（A/B/C 完成，待 D） | A：[工作卡](evidence/V3-02-A-work-card.md)/[报告](evidence/V3-02-A-report.md)，167/0/8+9/0；B：[工作卡](evidence/V3-02-B-work-card.md)/[报告](evidence/V3-02-B-report.md)，177/0/8+19/0，真实两进程 PASS；C：[工作卡](evidence/V3-02-C-work-card.md)/[报告](evidence/V3-02-C-report.md)，184/0/8+28/0，两进程+fake model+中文浏览器 7 步 PASS | A `reports/v3-microservices/V3-02/A/20261226T090225Z/`；B `reports/v3-microservices/V3-02/B/20261226T102546Z/`；C `reports/v3-microservices/V3-02/C/20261226T131459Z/` |
-| V3-03 | A→B→C→D | 未授权 | NOT_STARTED | 未执行 / 无 / 无 |
-| V3-04 | A→B→C→D→E | 未授权 | NOT_STARTED | 未执行 / 无 / 无 |
-| V3-05 | A→B→C→D | 未授权 | NOT_STARTED | 未执行 / 无 / 无 |
+| V3-02 | A→B→C→D | 2026-12-26 完整阶段（含本地提交） | PASSED | A/B/C/D 完成；交接 [V3-02](handoff/V3-02.md)；本地提交 `abbdd50` | A `reports/v3-microservices/V3-02/A/20261226T090225Z/`；B `.../B/20261226T102546Z/`；C `.../C/20261226T131459Z/`；D `.../D/20261226T142653Z/` |
+| V3-03 | A→B→C→D | 2026-12-26 完整阶段（含本地提交） | PASSED | 见 §10 | 完成 |
+| V3-04 | A→B→C→D→E | 2026-12-26 连续授权（含本地提交） | NOT_STARTED | 未执行 / 无 / 无 |
+| V3-05 | A→B→C→D | 2026-12-26 连续授权（含本地提交） | NOT_STARTED | 未执行 / 无 / 无 |
 | V3-06 | A→B→C→D | 未授权 | NOT_STARTED | 未执行 / 无 / 无 |
 
-当前实施批次：V3-02-D（隔离复制/对账/在途收口、单写切换与回退、完整回归与 3 轮资源隔离实验；分支 `v3/microservices`，base `9649350`）。V3-02-A/B/C 已完成并留证，工作区为本阶段未提交改动。每次授权追加原文范围/来源、前置、有效阶段与允许提交范围，再按模板开工作卡。一个批次跨会话保留同ID；不得引用历史授权代替。
+当前实施批次：V3-03-D（停宿主 seed/旧直写旁路与过渡 authority、撤身份函数授权、回退演练、全回归、交接与提交；分支 `v3/microservices`，base `abbdd50`）。每次授权追加原文范围/来源、前置、有效阶段与允许提交范围，再按模板开工作卡。一个批次跨会话保留同ID；不得引用历史授权代替。
 
 ## 3. 当前决策与风险
 
@@ -93,7 +95,7 @@ base `e2fd3830`（`main`），阶段内未 push/部署/外发。阶段本地提�
 
 ## 9. V3-02 实际执行记录（2026-12-26 起）
 
-base `9649350`，分支 `v3/microservices`，阶段内未 push/部署/外发；本阶段改动未提交（A→D 完成后门禁）。
+base `9649350`，分支 `v3/microservices`，阶段内未 push/部署/外发；A→D 完成后按门禁本地提交 `abbdd50`（SHA 由本次 V3-03 文档提交补录）。
 
 | 批次 | 状态 | 工作卡/报告 | 交付 | 说明 |
 |---|---|---|---|---|
@@ -101,3 +103,14 @@ base `9649350`，分支 `v3/microservices`，阶段内未 push/部署/外发；�
 | V3-02-B | PASSED | [工作卡](evidence/V3-02-B-work-card.md) / [报告](evidence/V3-02-B-report.md) | 过渡 authority 端点与客户端、远程 facade、多进程领取与租约 fencing、outbox→宿主 inbox 与交接状态 | legacy 177/0/8、document 19/0，`clean verify` BUILD SUCCESS；真实两进程 6 任务两 worker 各 3/attempts=1/无多 owner；authority 宕机 503 且 0 任务；隔离容器已删除；被测源树 289 文件 `350ed564…94d3` |
 | V3-02-C | PASSED | [工作卡](evidence/V3-02-C-work-card.md) / [报告](evidence/V3-02-C-report.md) | document 模型网关/脱敏、同步合同与旧账单提取、宿主远程 facade/提取代理、只读候选投影、能力标志、V3 迁移 | legacy 184/0/8、document 28/0，`clean verify` BUILD SUCCESS；两进程 + fake model（3 次，每次动作 1 次）+ 中文浏览器 7 步 PASS；投影 `CONTRACT|LEGACY|document`、提取 `VALIDATED`、outbox 已交付、document 宕机 503 且工作台 200；配额表 0 行；`document_runtime` 非特权且自有表 0；隔离容器已删除 |
 | V3-02-D | PASSED | [工作卡](evidence/V3-02-D-work-card.md) / [报告](evidence/V3-02-D-report.md) | 费率附件原件/行/诊断迁 document（V4 去版本列）、audit 归属表 `tariff_version_attachment`（host V51 回填、去反向依赖）、远程 facade 与复核/发布门槛、隔离复制对账/在途收口/单写切换/新写后回退 | `clean verify` 全绿（见 `reports/v3-microservices/V3-02/D/20261226T142653Z/` 与 `work/v3-microservices/D/verify-D.log`）；复制对账行数/字节/SHA/页块序逐字相等、孤儿 0；V51 回填 1、版本列/索引删除；V4 演练旧行保留；在途 RUNNING→QUEUED→CANCELLED、outbox 0；远程上传后宿主附件/原件不增行、document+归属各 +1；三轮停机 503+恢复幂等；中文浏览器远程流程 PASS |
+
+## 10. V3-03 实际执行记录（2026-12-26 起）
+
+base `abbdd50`，分支 `v3/microservices`，阶段内不 push/部署/外发；A→D 完成后门禁提交。
+
+| 批次 | 状态 | 工作卡/报告 | 交付 | 说明 |
+|---|---|---|---|---|
+| V3-03-A | PASSED | [工作卡](evidence/V3-03-A-work-card.md) / [报告](evidence/V3-03-A-report.md) | [ADR-002 §V3-03-A](decisions/ADR-002-identity-transition.md)、[identity-directory-and-session](contracts/identity-directory-and-session.md)、migration §6.2、宿主调用点清单 | 组件实测 Boot 4.1.3/Security 7.1.3/BCrypt 沿用；方案 A 冻结；会话/Basic/CSRF 边界、撤权顺序、6 步切换窗口与写后回退；产品语义仍 OPEN 未改；文档检查 0 问题（余 2 处历史缺口） |
+| V3-03-B | PASSED | [工作卡](evidence/V3-03-B-work-card.md) / [报告](evidence/V3-03-B-report.md) | `services/identity-service`（独立 V1、24 动作 verify、authenticate/resolve、目录 API、幂等、运行账号检查、14 测试） | `clean verify` BUILD SUCCESS（14/0/0）；隔离复制 5 表行数/摘要 0 差异、BCrypt 原串可校验、邀请分组与孤儿 0、epoch 水位延续；隔离容器 health UP、owner 被拒；证据 `reports/v3-microservices/V3-03/B/20261226T152447Z/`；未提交 |
+| V3-03-C | PASSED | [工作卡](evidence/V3-03-C-work-card.md) / [报告](evidence/V3-03-C-report.md) | 宿主身份端口 `IdentityDirectory`/`HttpIdentityDirectory`、`IdentityContext`（连接期不再查身份表）、登录与每请求重验委托 identity、目录写改 identity API、`IdentityAuthority` 转发、新建 `services/gateway`（前缀路由/超时/502-504/健康分区/跳转改写） | `clean verify` BUILD SUCCESS（244 方法、0 失败、0 错误、8 跳过；legacy-host 192、document 33、identity 14、gateway 5），证据 `reports/v3-microservices/V3-03/C/20261226T185121Z/verify.log`；多进程权限矩阵 14 项（移除/降级/停用→403、重登→200、identity 停机业务与登录→503 且 gateway→200、恢复→200、Basic→200）与普通多角色浏览器 9 项全过，证据 `reports/v3-microservices/V3-03/C/20261226T183331Z/`；验收中修复企业页表单 CSRF（multipart→urlencoded+头）与 gateway `Location` 入口改写（见报告 §5.3）；未提交 |
+| V3-03-D | PASSED | [工作卡](evidence/V3-03-D-work-card.md) / [报告](evidence/V3-03-D-report.md) | 停宿主 seed（删除 `seedUsers` 与 `ADMIN/REVIEWER/VIEWER_PASSWORD`）、回收运行账号 8 个身份函数 EXECUTE、`/internal/identity/verify` 保留为透明代理并写明退役条件（ADR-002 §V3-03-D）、回退演练（identity→宿主反向复制 + 上一版本 `abbdd50` 认证切换后账号） | `clean verify` BUILD SUCCESS（244 方法、0 失败、0 错误、8 跳过），证据 `reports/v3-microservices/V3-03/D/20261226T203800Z/verify.log`；多进程矩阵 19 项含“身份函数泄漏=0、宿主 seed 行=0、`audit_login` permission denied”与浏览器 9 项，证据 `reports/v3-microservices/V3-03/D/20261226T190151Z/`；回退演练五表行数/摘要一致、切换后账号可登录、被移除成员空间 0；交接 [V3-03](handoff/V3-03.md)；未推送 |

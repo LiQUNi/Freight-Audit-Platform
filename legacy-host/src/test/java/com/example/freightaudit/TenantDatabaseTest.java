@@ -47,6 +47,8 @@ class TenantDatabaseTest {
                     admin.update("insert into dispute_case(id,run_id,tracking_id,status) values(?,?,'CN001','DISPUTE_SENT')",entry.getValue(),entry.getKey());
                 }
                 try(var runtime=pool(pg,"audit_runtime",password);var scoped=new TenantDataSource(runtime)) {
+                    SecurityContextHolder.clearContext();
+                    com.example.freightaudit.security.IdentityContext.clear();
                     var plain=new JdbcTemplate(runtime);var jdbc=new JdbcTemplate(scoped);
                     assertEquals(0,plain.queryForObject("select count(*) from dataset",Integer.class));
                     assertFalse(plain.queryForObject("select rolsuper or rolbypassrls from pg_roles where rolname=current_user",Boolean.class));
@@ -55,6 +57,11 @@ class TenantDatabaseTest {
                     assertEquals(2,jdbc.queryForList("select * from audit_due_datasets()").size());
                     assertEquals(0,jdbc.queryForObject("select count(*) from shipment_result",Integer.class));
                     SecurityContextHolder.getContext().setAuthentication(UsernamePasswordAuthenticationToken.authenticated("alice",null,List.of()));
+                    com.example.freightaudit.security.IdentityContext.clear();
+                    assertThrows(org.springframework.security.access.AccessDeniedException.class,
+                        ()->jdbc.queryForList("select id from dataset"),
+                        "已认证但没有已解析租户时必须拒绝：连接期不再查询身份表");
+                    try(var bound=com.example.freightaudit.security.IdentityContext.open("user:alice","alice",null)){
                     assertEquals(List.of(a),jdbc.queryForList("select id from dataset",UUID.class));
                     assertEquals(List.of(caseA),jdbc.queryForList("select id from recovery_balance",UUID.class));
                     var tx=new TransactionTemplate(new DataSourceTransactionManager(scoped));tx.setReadOnly(true);
@@ -71,7 +78,12 @@ class TenantDatabaseTest {
                     assertThrows(org.springframework.dao.DataAccessException.class,()->jdbc.update(
                         "insert into claim_registration values('user:alice','cross-tenant',?)",caseB));
                     assertEquals(1,jdbc.queryForObject("select count(*) from audit_run",Integer.class));
+                    }
+                    // 撤权在 identity 校验点生效：禁用账号后 current()/revalidate 立即拒绝（连接期不再读取身份表）。
                     admin.update("update app_user set enabled=false where username='alice'");
+                    var identityAccess=new com.example.freightaudit.security.TenantAccess(
+                        com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
+                    assertThrows(org.springframework.security.access.AccessDeniedException.class,identityAccess::current);
                     assertThrows(org.springframework.security.access.AccessDeniedException.class,()->jdbc.queryForList("select * from dataset"));
                     SecurityContextHolder.clearContext();
                     assertEquals(0,jdbc.queryForObject("select count(*) from dataset",Integer.class));
@@ -193,12 +205,14 @@ class TenantDatabaseTest {
                     +" and (not c.relrowsecurity or not exists(select 1 from pg_policies p where p.schemaname='public' and p.tablename=c.relname))",
                     Integer.class),"Every tenant table with a space column needs RLS and a policy");
                 try(var runtime=pool(pg,"audit_runtime",password);var scoped=new TenantDataSource(runtime)) {
+                    SecurityContextHolder.clearContext();
+                    com.example.freightaudit.security.IdentityContext.clear();
                     var plain=new JdbcTemplate(runtime);var jdbc=new JdbcTemplate(scoped);
                     for(String table:tables.split(","))
                         assertEquals(0,plain.queryForObject("select count(*) from "+table,Integer.class),"missing tenant "+table);
                     SecurityContextHolder.getContext().setAuthentication(
                         UsernamePasswordAuthenticationToken.authenticated("alice",null,List.of()));
-                    try{
+                    try(var bound=com.example.freightaudit.security.IdentityContext.open("user:alice","alice",null)){
                         for(String table:tables.split(",")){
                             int expected=table.equals("charge_line")||table.equals("charge_revision")?2:1;
                             assertEquals(expected,jdbc.queryForObject("select count(*) from "+table,Integer.class),"alice "+table);
@@ -222,7 +236,8 @@ class TenantDatabaseTest {
                         assertThrows(org.springframework.dao.DataAccessException.class,()->jdbc.update(
                             "insert into refund_entry(id,space,case_id,reference,amount,actor,note) values(?,?,?,'R2',1,'fixture','fixture')",
                             UUID.randomUUID(),"user:alice",b.get("case")));
-                    }finally{SecurityContextHolder.clearContext();}
+                    }
+                    SecurityContextHolder.clearContext();
                     assertThrows(org.springframework.dao.DataAccessException.class,()->plain.execute("create table p4_ddl_probe(id int)"));
                     for(String directory:List.of("audit_run_directory","audit_schedule_directory","document_task_directory"))
                         assertThrows(org.springframework.dao.DataAccessException.class,()->plain.queryForList("select * from "+directory),

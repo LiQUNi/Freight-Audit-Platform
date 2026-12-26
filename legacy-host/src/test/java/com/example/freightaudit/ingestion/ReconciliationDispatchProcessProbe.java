@@ -13,7 +13,7 @@ public final class ReconciliationDispatchProcessProbe {
         config.setUsername(System.getenv("S02_TEST_DB_USER"));config.setPassword(System.getenv("S02_TEST_DB_PASSWORD"));
         config.setMaximumPoolSize(4);config.setMinimumIdle(0);
         try(var pool=new HikariDataSource(config)){
-            var source=new TenantDataSource(pool);var jdbc=new JdbcTemplate(source);var access=new TenantAccess(jdbc);
+            var source=new TenantDataSource(pool);var jdbc=new JdbcTemplate(source);var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
             boolean safe=jdbc.queryForObject("select not rolsuper and not rolbypassrls and not exists(select 1 from pg_class where relowner=r.oid) from pg_roles r where rolname=current_user",Boolean.class);
             if(!safe)throw new IllegalStateException("调度探针拒绝特权数据库账号");
             var tx=new TenantTransactions(new DataSourceTransactionManager(source),jdbc,access);

@@ -46,9 +46,11 @@ public class RuntimeDatabaseProvisioner {
                     for(String table:tables)statement.execute("grant select,insert,update,delete on "+table+" to "+identifier);
                     statement.execute("grant usage,select on all sequences in schema public to "+identifier);
                     statement.execute("grant select on recovery_balance to "+identifier);
-                    for(String function:List.of("claim_key(jsonb)","audit_due_datasets()","audit_open_runs()","audit_identity_space(text,text,text)",
-                        "audit_login(text)","audit_platform_admin(text)","audit_member_role(text,text)","audit_initial_manager(text,text)",
-                        "audit_invitation_consumed(text,text,text)","audit_account_invitable(text,text)","audit_register_account(text,text)",
+                    // V3-03-D：运行账号不再获得任何身份函数 EXECUTE（audit_login / audit_identity_space /
+                    // audit_register_account / audit_member_role / audit_initial_manager / audit_invitation_consumed /
+                    // audit_account_invitable / audit_platform_admin）。身份唯一写者是 identity 服务，
+                    // 回退到旧函数的代码路径应直接 permission denied，而不是静默双写。
+                    for(String function:List.of("claim_key(jsonb)","audit_due_datasets()","audit_open_runs()",
                         "audit_document_queue()","audit_document_backlog()","audit_recover_document_tasks(boolean)",
                         "audit_source_document_bytes()","audit_lock_reconciliation_resources(text,jsonb)",
                         "audit_assert_reconciliation_writable(text,jsonb)","audit_lock_dispatch_capacity(text)","audit_claim_reconciliation_dispatch(text)",

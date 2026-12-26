@@ -25,7 +25,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 
 @EnabledIfEnvironmentVariable(named="AUDIT_LIVE_AUTHORIZED",matches="true")
-@SpringBootTest(properties={"spring.flyway.enabled=true","spring.batch.jdbc.initialize-schema=always","audit.database-allow-owner=true","audit.admin-password=live-test-admin","audit.model-key=${DEEPSEEK_API_KEY:}","management.tracing.export.otlp.enabled=false"})
+@SpringBootTest(properties={"audit.identity.mode=embedded","spring.flyway.enabled=true","spring.batch.jdbc.initialize-schema=always","audit.database-allow-owner=true","audit.model-key=${DEEPSEEK_API_KEY:}","management.tracing.export.otlp.enabled=false"})
 @WithMockUser(username="live_owner",roles="OWNER")
 class LiveDocumentFlowTest {
     static PostgreSQLContainer<?> postgres;

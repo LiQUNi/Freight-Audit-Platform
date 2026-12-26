@@ -53,12 +53,13 @@ audit_event/告警按业务owner拆出可追溯历史，保留原事件ID和acto
 
 ### 6.2 identity（03）
 
-- 范围：`app_user`、`organization`、`membership`、`invitation` 与身份函数。
-- 复制：保留 `password_hash`、`enabled`、个人 space、企业、角色、邀请摘要与过期；不重置密码、不重分租户。
-- 在途：旧会话按契约转换或要求重登（需用户批准具体语义）；撤权 `revocationEpoch` 迁移后单调延续。
-- 切换：identity 成为唯一权威；各服务只经 verify 取得 actor/space/action；旧身份写路径停用。
-- 回退：切换后新邀请/角色变更若已写入，回退需保留新事实并验证映射；不做“换镜像即回滚”。
-- 对账：账号/成员/邀请行数、个人空间唯一性、角色分布、禁用账号、密码哈希非空、平台 ADMIN 例外。
+- 范围：`app_user`、`organization`、`membership`、`invitation`、`identity_revocation_epoch` 与身份函数（`audit_login`、`audit_identity_space`、`audit_member_role`、`audit_register_account`、`audit_account_invitable`、`audit_initial_manager`、`audit_platform_admin`、`audit_invitation_consumed`）及身份表 RLS 策略；本地 `audit_event`。
+- 复制：保留 `password_hash`（BCrypt 原串）、`enabled`、既有角色、个人 space、企业、成员角色、邀请摘要/过期/使用时间、`revocationEpoch` 水位；不重置密码、不重分租户、不改角色政策。
+- 对账（逐项 0 差异）：账号/成员/邀请行数、`enabled` 分布、`role` 分布、个人空间 `user:<name>` 唯一、密码哈希格式与非空计数、邀请未使用/已使用/过期分组、成员孤儿 0、企业创建者孤儿 0。
+- 在途：旧会话按契约转换或要求重登（需用户批准具体语义）；本阶段**不强制重登**——宿主进程与 Session 存储不变，切换后首次请求即经 identity 复核，失败按现有 403/重登语义处理。撤权 `revocationEpoch` 迁移后从迁移水位单调延续，不回退为 0。
+- 隔离切换窗口（演练，不部署用户实例）：①停旧身份写（宿主 seed、注册、组织/成员/邀请入口进入维护提示）；②只读复制并核对；③identity 获得单写；④宿主与 document 切换到 identity `verify`/目录 API；⑤验证注册/登录/退登/切企业/邀请/禁用/移出/改角色；⑥观察后关闭旧写路径。窗口内不允许两侧同时写身份。
+- 回退：切换后若 identity 已有新写入（注册/邀请/成员/角色），不得用旧备份覆盖；先停写、导出新事实与 epoch 水位，验证反向导入或前向修复后再恢复旧路径；旧身份表在窗口内只读保留、不授予写权限。
+- 停用判据：宿主/业务服务对 `app_user/membership/organization/invitation` 的直读写为 0；旧 seed 与 `audit_register_account` 写入口停用；`/internal/identity/verify` 只由 identity 提供；身份目录行数与哈希对账 0 差异。
 
 ### 6.3 audit（04）
 

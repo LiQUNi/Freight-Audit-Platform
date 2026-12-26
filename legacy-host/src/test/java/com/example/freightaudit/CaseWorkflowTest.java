@@ -37,7 +37,7 @@ class CaseWorkflowTest {
                 var team=fixture(admin,"org:acme");
                 try(var runtime=pool(pg,"case_runtime",password);var scoped=new TenantDataSource(runtime)){
                     var jdbc=new JdbcTemplate(scoped);
-                    var access=new TenantAccess(jdbc);
+                    var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
                     var alerts=new com.example.freightaudit.security.AlertRepository(jdbc,
                         new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
                     var cases=new CaseApplicationService(new CaseRepository(jdbc,
@@ -106,7 +106,7 @@ class CaseWorkflowTest {
                                 login("alice",null,null);ready.countDown();go.await();
                                 try{cases.create((UUID)fixture.get("assessment"),money("9.12"),"并发建案","并发");
                                     return true;}catch(IllegalArgumentException expected){return false;}
-                                finally{SecurityContextHolder.clearContext();}
+                                finally{SecurityContextHolder.clearContext();com.example.freightaudit.security.IdentityContext.clear();}
                             }));
                         }
                         assertTrue(ready.await(10,TimeUnit.SECONDS));go.countDown();
@@ -224,7 +224,7 @@ class CaseWorkflowTest {
                     cases.close(legacy,oldVersion,"旧案结清");
                     assertEquals("CLOSED",cases.detail(legacy).get("status"));
                     SecurityContextHolder.clearContext();
-                }finally{SecurityContextHolder.clearContext();}
+                }finally{SecurityContextHolder.clearContext();com.example.freightaudit.security.IdentityContext.clear();}
             }
         }
     }
@@ -359,6 +359,9 @@ class CaseWorkflowTest {
         var token=UsernamePasswordAuthenticationToken.authenticated(user,null,List.of());
         if(org!=null)token.setDetails(new SecurityConfiguration.Organization(org,role));
         SecurityContextHolder.getContext().setAuthentication(token);
+        // V3-03-C：连接期不再查身份表，测试直接读写时显式绑定已解析租户（等价请求过滤器/事务绑定）。
+        com.example.freightaudit.security.IdentityContext.clear();
+        com.example.freightaudit.security.IdentityContext.open(org==null?"user:"+user:org,user,role);
     }
     private static BigDecimal money(String value){return new BigDecimal(value);}
     private static HikariDataSource pool(PostgreSQLContainer<?> pg,String user,String password){

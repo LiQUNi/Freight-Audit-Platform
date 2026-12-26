@@ -32,10 +32,9 @@ if($previous){
     Assert-DockerSuccess
 }
 $env:DB_PASSWORD=(Get-Content -LiteralPath work/v3/secret -Raw).Trim()
-$env:ADMIN_PASSWORD=[guid]::NewGuid().ToString()
 $traceDisabled=if($Tracing){'false'}else{'true'}
 $traceEnabled=if($Tracing){'true'}else{'false'}
-docker run -d --name audit-v3-web --network audit-v3-net -e DB_PASSWORD -e ADMIN_PASSWORD -e DB_USER=freight -e DATABASE_URL=jdbc:postgresql://audit-v3-pg:5432/audit_v3 -e SERVER_ADDRESS=0.0.0.0 -e OTEL_SDK_DISABLED=$traceDisabled -e OTEL_ENABLED=$traceEnabled -e OTEL_ENDPOINT=http://audit-v3-jaeger:4318/v1/traces -e SCHEDULE_ENABLED=false -e DEEPSEEK_API_KEY= -p 127.0.0.1:8089:8086 audit-v3-build | Out-Null
+docker run -d --name audit-v3-web --network audit-v3-net -e DB_PASSWORD -e DB_USER=freight -e DATABASE_URL=jdbc:postgresql://audit-v3-pg:5432/audit_v3 -e SERVER_ADDRESS=0.0.0.0 -e OTEL_SDK_DISABLED=$traceDisabled -e OTEL_ENABLED=$traceEnabled -e OTEL_ENDPOINT=http://audit-v3-jaeger:4318/v1/traces -e SCHEDULE_ENABLED=false -e DEEPSEEK_API_KEY= -p 127.0.0.1:8089:8086 audit-v3-build | Out-Null
 Assert-DockerSuccess
 for($attempt=0;$attempt -lt 60;$attempt++){
     try{

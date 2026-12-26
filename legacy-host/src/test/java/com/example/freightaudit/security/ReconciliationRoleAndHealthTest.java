@@ -65,8 +65,7 @@ class ReconciliationRoleAndHealthTest {
         props.put("audit.reconciliation.poll-ms","3600000");props.put("audit.reconciliation.metrics-ms","3600000");
         props.put("audit.reconciliation.recovery-ms","3600000");props.put("audit.document.poll-ms","3600000");
         props.put("audit.model-key","dummy-key-must-not-enable-worker");props.put("audit.demo.enabled","false");
-        props.put("audit.admin-password","worker-should-not-seed");props.put("audit.reviewer-password","worker-reviewer-secret");
-        props.put("audit.viewer-password","worker-viewer-secret");props.put("audit.database-allow-owner","true");
+        props.put("audit.database-allow-owner","true");
         props.put("audit.recover-on-startup","true");props.put("audit.schedule.enabled","true");
         props.put("audit.schedule.cron","0 0 3 * * *");props.put("server.port","0");props.put("server.address","127.0.0.1");
         props.put("spring.main.banner-mode","off");
@@ -112,8 +111,8 @@ class ReconciliationRoleAndHealthTest {
             assertTrue(transport.isPublisherEnabled());
             var container=web.getBean(SimpleMessageListenerContainer.class);
             assertFalse(container.isAutoStartup(),"web 角色不启动复算 consumer");
-            assertTrue(admin.queryForObject("select count(*) from app_user where username='admin'",Integer.class)>=1,
-                "web 角色执行 bootstrap seed");
+            assertEquals(0,admin.queryForObject("select count(*) from app_user where username='admin'",Integer.class),
+                "V3-03-D：宿主不再 seed 账号，账号只由 identity 创建");
             assertEquals("FAILED",admin.queryForObject("select status from audit_run where id=?",String.class,legacyRun),
                 "web 角色执行 AuditBatch 启动恢复");
             int port=Integer.parseInt(web.getEnvironment().getProperty("local.server.port"));
@@ -159,6 +158,14 @@ class ReconciliationRoleAndHealthTest {
                 var snapshot=runtimeJdbc.queryForObject("select audit_reconciliation_metrics()::text",String.class);
                 assertTrue(snapshot.contains("outboxPending")&&snapshot.contains("oldestPendingAgeSeconds"));
                 assertFalse(runtimeJdbc.queryForObject("select rolsuper or rolbypassrls from pg_roles where rolname='role_runtime'",Boolean.class));
+                var identityFunctions=runtimeJdbc.queryForList("""
+                    select p.proname from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+                    where n.nspname='public' and p.proname in ('audit_login','audit_identity_space','audit_register_account',
+                        'audit_member_role','audit_initial_manager','audit_invitation_consumed','audit_account_invitable','audit_platform_admin')
+                    and has_function_privilege('role_runtime',p.oid,'EXECUTE')
+                    """,String.class);
+                assertTrue(identityFunctions.isEmpty(),
+                    "V3-03-D：运行账号不得再执行身份函数，回退到旧写路径必须 permission denied："+identityFunctions);
             }
             assertTrue(AuditFailpoint.NONE.active("HALT_MID_CHUNK")==false);
         }finally{if(web!=null)web.close();}

@@ -43,7 +43,7 @@ class MyBatisPersistenceTest {
                 try (var runtime = pool(pg, ROLE, password); var scoped = new TenantDataSource(runtime)) {
                     var jdbc = new JdbcTemplate(scoped);
                     var plain = new JdbcTemplate(runtime);
-                    var access = new TenantAccess(jdbc);
+                    var access = new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
                     var transactions = new TenantTransactions(new DataSourceTransactionManager(scoped), jdbc, access);
                     SqlSessionFactory factory = MyBatisPersistenceConfiguration.sessionFactory(scoped);
                     var mapper = new SqlSessionTemplate(factory).getMapper(ProbeMapper.class);
@@ -97,6 +97,7 @@ class MyBatisPersistenceTest {
                     login("bob");
                     assertEquals(List.of(bob.toString()), ids(mapper));
                     SecurityContextHolder.clearContext();
+                    com.example.freightaudit.security.IdentityContext.clear();
                     assertEquals(0, mapper.datasetCount(), "no identity means no rows");
                     login("alice");
                     assertEquals(2, mapper.datasetCount());
@@ -114,9 +115,13 @@ class MyBatisPersistenceTest {
                     assertEquals(0, plain.queryForObject("select count(*) from pg_class where relowner=(select oid from pg_roles where rolname=current_user)", Integer.class));
 
                     /* MB-06 worker threads get the recorded tenant only, and are cleaned afterwards */
-                    assertEquals(2, TenantDataSource.inWorker("user:bob", mapper::datasetCount),
-                            "an authenticated session keeps its own tenant; the hint cannot switch it");
+                    // V3-03-C：已认证会话不接受与之不一致的 worker 提示，直接拒绝（连接期不再回退身份表）。
+                    var rejected=assertThrows(org.mybatis.spring.MyBatisSystemException.class,
+                            () -> TenantDataSource.inWorker("user:bob", mapper::datasetCount),
+                            "an authenticated session keeps its own tenant; a worker hint cannot switch it");
+                    assertInstanceOf(org.springframework.security.access.AccessDeniedException.class,rejected.getMostSpecificCause());
                     SecurityContextHolder.clearContext();
+                    com.example.freightaudit.security.IdentityContext.clear();
                     assertEquals(1, TenantDataSource.inWorker("user:bob", mapper::datasetCount));
                     assertEquals(0, mapper.datasetCount());
                     try (var threads = Executors.newFixedThreadPool(2)) {
@@ -149,6 +154,9 @@ class MyBatisPersistenceTest {
     private static void login(String username) {
         SecurityContextHolder.getContext().setAuthentication(
                 UsernamePasswordAuthenticationToken.authenticated(username, null, List.of()));
+        // V3-03-C：连接期不再查身份表，测试直读时显式绑定已解析租户。
+        com.example.freightaudit.security.IdentityContext.clear();
+        com.example.freightaudit.security.IdentityContext.open("user:"+username, username, null);
     }
 
     private static HikariDataSource pool(PostgreSQLContainer<?> pg, String username, String password) {
@@ -160,4 +168,6 @@ class MyBatisPersistenceTest {
         config.setMinimumIdle(0);
         return new HikariDataSource(config);
     }
+
+    @org.junit.jupiter.api.AfterEach void clearIdentityBinding(){com.example.freightaudit.security.IdentityContext.clear();SecurityContextHolder.clearContext();}
 }

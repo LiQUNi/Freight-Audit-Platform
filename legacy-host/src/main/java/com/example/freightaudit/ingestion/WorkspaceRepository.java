@@ -14,16 +14,22 @@ public class WorkspaceRepository {
     private final TenantTransactions transactions;
     private final com.example.freightaudit.document.RemoteDocumentClient remote;
     private final com.example.freightaudit.document.RemoteReplies replies;
+    private final IdentityDirectory identity;
     private final boolean remoteEnabled;
     public WorkspaceRepository(JdbcTemplate jdbc,TenantTransactions transactions,
             com.example.freightaudit.document.RemoteDocumentClient remote,
             com.example.freightaudit.document.RemoteReplies replies,
-            @org.springframework.beans.factory.annotation.Value("${audit.document.remote-enabled:false}") boolean remoteEnabled){
+            @org.springframework.beans.factory.annotation.Value("${audit.document.remote-enabled:false}") boolean remoteEnabled,
+            IdentityDirectory identity){
         this.jdbc=jdbc;this.transactions=transactions;this.remote=remote;this.replies=replies;this.remoteEnabled=remoteEnabled;
+        this.identity=identity;
     }
 
+    /** 角色只取自已复核的租户上下文（企业成员角色或平台角色），不再查询身份表。 */
     private String role(TenantContext tenant){
-        return tenant.organization()?tenant.organizationRole():jdbc.queryForObject("select role from app_user where username=? and enabled",String.class,tenant.actor());
+        String role=tenant.organization()?tenant.organizationRole():tenant.platformRole();
+        if(role==null)throw new AccessDeniedException("当前工作空间角色未通过 identity 复核");
+        return role;
     }
     private void requireRole(TenantContext tenant,String... allowed){
         if(!Set.of(allowed).contains(role(tenant)))throw new AccessDeniedException("当前工作空间角色无此权限");
@@ -41,13 +47,16 @@ public class WorkspaceRepository {
         });
     }
     public Map<String,Object> snapshot(TenantContext tenant,UUID dataset){
+        if(tenant==null)throw new AccessDeniedException("缺少租户上下文");
+        // 企业名称由 identity 目录提供（跨域读取 2-D 口径：一次请求内单次读取，失败只影响该字段）。
+        String spaceName=tenant.organization()?organizationName(tenant):tenant.tenant().equals("team")?"内部团队":"个人空间";
         var result=transactions.readSnapshot(tenant,()->{
             String role=role(tenant),space=tenant.tenant();
             var out=new LinkedHashMap<String,Object>();
             out.put("publish",Set.of("MANAGER","ADMIN","OWNER").contains(role));
             out.put("reviewContract",Set.of("MANAGER","ADMIN","OWNER","REVIEWER").contains(role));
             out.put("space",space);
-            out.put("spaceName",tenant.organization()?jdbc.queryForObject("select name from organization where space=?",String.class,space):space.equals("team")?"内部团队":"个人空间");
+            out.put("spaceName",spaceName);
             out.put("username",tenant.actor());out.put("admin",role.equals("ADMIN"));
             out.put("manage",Set.of("LOGISTICS","ADMIN","OWNER").contains(role));
             out.put("cashier",Set.of("CASHIER","OWNER","ADMIN").contains(role));
@@ -59,11 +68,15 @@ public class WorkspaceRepository {
             if(dataset!=null)out.put("data",MAPPER.convertValue(parse(jdbc.queryForObject("select body::text from dataset where space=? and id=?",String.class,space,dataset)),Map.class));
             if(!role.equals("VIEWER"))out.put("extractions",jdbc.queryForList("select id,filename,status,created_at from extraction where space=? order by created_at desc",space));
             if(role.equals("ADMIN")){
-                out.put("users",jdbc.queryForList("select username,role,enabled from app_user order by username"));
                 out.put("events",jdbc.queryForList("select actor,action,created_at,resource_id from audit_event where space=? order by id desc limit 100",space));
             }
             return out;
         });
+        // 平台用户列表由 identity 目录提供；身份服务故障只影响该列表，不拖垮工作台其他查询。
+        if(role(tenant).equals("ADMIN")){
+            try{result.put("users",identity.users(tenant.actor()));}
+            catch(RuntimeException unavailable){result.put("users",List.of());result.put("usersUnavailable",true);}
+        }
         // 远程模式：提取历史由 document 提供；document 故障只影响该列表，不拖垮工作台其他查询。
         if(remoteEnabled&&!role(tenant).equals("VIEWER")){
             try{result.put("extractions",replies.list(remote.extractions(tenant,10)));}
@@ -71,14 +84,28 @@ public class WorkspaceRepository {
         }
         return result;
     }
+    /** 企业名称只经 identity 目录读取；目录不可用时退回空间标识，不阻塞工作台。 */
+    private String organizationName(TenantContext tenant){
+        try{
+            Object rows=identity.spaces(tenant.actor(),null).get("spaces");
+            if(rows instanceof List<?> list)for(Object row:list)
+                if(row instanceof Map<?,?> map&&tenant.tenant().equals(map.get("space"))&&map.get("name")!=null)
+                    return String.valueOf(map.get("name"));
+        }catch(RuntimeException unavailable){
+            // 身份服务故障只影响展示名
+        }
+        return tenant.tenant();
+    }
+    /** 平台账号启停/角色由 identity 目录执行；宿主先完成本地授权与动作审计，再调用 identity（不持连接做外部调用）。 */
     public void user(TenantContext tenant,String username,boolean enabled,String role){
         transactions.write(tenant,()->{
             requireRole(tenant,"ADMIN");
             if(!Set.of("OWNER","VIEWER","REVIEWER").contains(role))throw new IllegalArgumentException("角色无效");
-            if(jdbc.update("update app_user set enabled=?,role=? where username=? and role<>'ADMIN' and ((space='team' and ?<>'OWNER') or (space<>'team' and ?='OWNER'))",enabled,role,username,role,role)!=1)
-                throw new IllegalArgumentException("不能跨空间授权");
-            event(tenant,"USER_CHANGED",username,Map.of("role",role,"enabled",enabled));return null;
+            event(tenant,"USER_CHANGED",username,Map.of("role",role,"enabled",enabled));
+            return null;
         });
+        try{identity.updateUser(tenant.actor(),username,enabled,role,UUID.randomUUID().toString());}
+        catch(IdentityDeniedException denied){throw new IllegalArgumentException(denied.getMessage());}
     }
     public void schedule(TenantContext tenant,UUID dataset,boolean enabled){
         transactions.write(tenant,()->{

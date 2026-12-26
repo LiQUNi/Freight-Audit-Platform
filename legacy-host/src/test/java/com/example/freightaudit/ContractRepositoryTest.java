@@ -31,7 +31,7 @@ class ContractRepositoryTest {
                 admin.update("insert into app_user(username,password_hash,role,space) values('alice','unused','OWNER','user:alice'),('bob','unused','OWNER','user:bob')");
                 try(var runtime=pool(pg,"contract_runtime",password);var scoped=new TenantDataSource(runtime)){
                     var jdbc=new JdbcTemplate(scoped);
-                    var access=new TenantAccess(jdbc);
+                    var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
                     var transactions=new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access);
                     var repository=new ContractRepository(jdbc,transactions,TestMappers.contracts(scoped),new com.example.freightaudit.contract.CandidateEvidence(jdbc,transactions,null,null,false));
                     assertThrows(org.springframework.security.access.AccessDeniedException.class,()->repository.list(null));

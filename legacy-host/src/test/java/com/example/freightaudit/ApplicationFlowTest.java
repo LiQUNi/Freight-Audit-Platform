@@ -25,7 +25,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import static org.mockito.Mockito.*;
 import org.testcontainers.containers.PostgreSQLContainer;
 
-@SpringBootTest(properties={"spring.flyway.enabled=true","spring.batch.jdbc.initialize-schema=always","audit.database-allow-owner=true","audit.model-key=","audit.admin-password=test-admin-password","audit.reviewer-password=test-reviewer-password","audit.viewer-password=test-viewer-password","management.tracing.export.otlp.enabled=false"})
+@SpringBootTest(properties={"audit.identity.mode=embedded","spring.flyway.enabled=true","spring.batch.jdbc.initialize-schema=always","audit.database-allow-owner=true","audit.model-key=","management.tracing.export.otlp.enabled=false"})
 class ApplicationFlowTest {
     @MockitoSpyBean AuditStore store;
     @Autowired AuditBatch batch;
@@ -49,15 +49,21 @@ class ApplicationFlowTest {
             registry.add("spring.datasource.url",container::getJdbcUrl);registry.add("spring.datasource.username",container::getUsername);registry.add("spring.datasource.password",container::getPassword);
         }
     }
-    @BeforeEach void teamFixture(){
-        fixtureSpace().set("team");
-    }
-    @AfterEach void clearFixture(){fixtureSpace().remove();}
+    @BeforeEach void teamFixture(){fixtureSpace().set("team");identityFixture=com.example.freightaudit.security.IdentityContext.open("team","",null);}
+    @AfterEach void clearFixture(){fixtureSpace().remove();if(identityFixture!=null){identityFixture.close();identityFixture=null;}}
+    com.example.freightaudit.security.IdentityContext.Scope identityFixture;
     @SuppressWarnings("unchecked")
     ThreadLocal<String> fixtureSpace(){
         return (ThreadLocal<String>)org.springframework.test.util.ReflectionTestUtils.getField(store,"workerSpace");
     }
     @BeforeEach void setup() {mvc=MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();}
+    /** V3-03-D：宿主不再 seed 账号，测试自建 mock 认证所需的平台账号（沿用旧 seed 的 team 空间）。 */
+    @BeforeEach void platformAccounts(){
+        for(String[] account:new String[][]{{"admin","ADMIN"},{"reviewer","REVIEWER"},{"viewer","VIEWER"}}){
+            store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused',?,'team') on conflict(username) do nothing",
+                account[0],account[1]);
+        }
+    }
     UUID imported() throws Exception {return store.importDataset(Files.readString(Path.of("fixtures/upstream/dataset.json")),"test");}
     @Test void legacyStartupRecoveryLeavesLeasedRelationExecutionUntouched() throws Exception {
         String name="lease_"+UUID.randomUUID().toString().substring(0,8),space="user:"+name;
@@ -132,6 +138,8 @@ class ApplicationFlowTest {
         mvc.perform(post("/cases/"+c+"/draft").param("version","0").param("draft","bad").with(userB).with(csrf())).andExpect(status().isNotFound());
         assertNull(store.jdbc().queryForObject("select draft from dispute_case where id=?",String.class,c));
         fixtureSpace().remove();
+        // V3-03-C：租户上下文只来自已解析身份绑定；绑定退出后即使已认证也必须拒绝，连接期不再回退身份表。
+        identityFixture.close();identityFixture=null;
         assertThrows(org.springframework.security.access.AccessDeniedException.class,()->store.space());
         try(var pool=Executors.newSingleThreadExecutor()){
             assertEquals("user:"+a,pool.submit(()->store.scheduledSpace("user:"+a,()->store.space())).get());
@@ -558,10 +566,13 @@ class ApplicationFlowTest {
         }finally{doCallRealMethod().when(gateway).generate(anyString(),anyString(),anyString());}
     }
     @Test void registrationAndPrivateWorkspace() throws Exception {
-        String name="注册_"+UUID.randomUUID().toString().substring(0,8);
+        String name="reg_"+UUID.randomUUID().toString().substring(0,8);
         String password=UUID.randomUUID().toString();
         mvc.perform(get("/register")).andExpect(status().isOk());
         mvc.perform(post("/register")).andExpect(status().isForbidden());
+        // 用户名规则由 identity 唯一裁决：非 ASCII 用户名被拒绝且不创建账号。
+        mvc.perform(post("/register").with(csrf()).param("username","注册_"+UUID.randomUUID().toString().substring(0,8))
+            .param("password",password).param("confirmPassword",password)).andExpect(model().attributeExists("error"));
         mvc.perform(post("/register").with(csrf()).param("username",name).param("password",password)
             .param("confirmPassword","wrong")).andExpect(model().attributeExists("error"));
         mvc.perform(post("/register").with(csrf()).param("username",name).param("password",password)

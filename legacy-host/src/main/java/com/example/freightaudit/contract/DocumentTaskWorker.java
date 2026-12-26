@@ -82,6 +82,10 @@ public class DocumentTaskWorker {
                 TenantContext tenant;
                 try{tenant=identity.backgroundActor((String)row.get("space"),(String)row.get("created_by"),(String)row.get("created_role"));}
                 catch(org.springframework.security.access.AccessDeniedException e){tasks.cancelOutsideTenant(id,"AUTHORIZATION_REVOKED");continue;}
+                catch(com.example.freightaudit.security.IdentityUnavailableException paused){
+                    log.warn("identity 不可达，暂停领取文档任务：{}",paused.getMessage());
+                    return false;
+                }
                 if(!tasks.claim(tenant,id,instance+":"+Thread.currentThread().getId(),600))continue;
                 running.set(id);
                 try{execute(tenant,id);}finally{running.set(null);}

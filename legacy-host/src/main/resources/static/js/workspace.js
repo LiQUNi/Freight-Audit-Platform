@@ -736,7 +736,7 @@ async function organizations(w){
   if(form.action.endsWith('/remove')&&!confirm('移除后该成员将失去本企业的访问权限，确认移除？'))return;
   const button=form.querySelector('button');button.disabled=true;
   try{
-   const r=await api(form.action,{method:'POST',body:new FormData(form)});
+   const r=await api(form.action,{method:'POST',headers:{'X-CSRF-TOKEN':csrf,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(new FormData(form))});
    if(r.code){$('#invite').textContent='请私下转交给受邀人，24 小时内有效。邀请码 '+r.code;return}
    if(r.space)await api('/api/organizations/switch',{method:'POST',body:new URLSearchParams({_csrf:csrf,space:r.space})});
    location.replace('/organizations')

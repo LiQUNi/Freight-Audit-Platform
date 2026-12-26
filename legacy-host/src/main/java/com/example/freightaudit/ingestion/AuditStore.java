@@ -17,18 +17,25 @@ import io.micrometer.observation.ObservationRegistry;
 public class AuditStore {
     private final JdbcTemplate jdbc;
     private final ObservationRegistry observations;
-    public AuditStore(JdbcTemplate jdbc,ObservationRegistry observations) { this.jdbc=jdbc;this.observations=observations; }
+    private final com.example.freightaudit.security.IdentityDirectory identity;
+    public AuditStore(JdbcTemplate jdbc,ObservationRegistry observations,
+            com.example.freightaudit.security.IdentityDirectory identity) {
+        this.jdbc=jdbc;this.observations=observations;this.identity=identity;
+    }
     public JdbcTemplate jdbc() { return jdbc; }
+    /** 已解析租户优先（请求/事务/后台绑定）；否则向 identity 复核当前会话，绝不回退本地身份表。 */
     public String space() {
+        var bound=com.example.freightaudit.security.IdentityContext.current();
+        if(bound!=null&&!bound.space().isBlank())return bound.space();
+        if(workerSpace.get()!=null)return workerSpace.get();
         var auth=org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
-        if(auth==null){
-            if(workerSpace.get()==null)throw new org.springframework.security.access.AccessDeniedException("缺少工作空间");
-            return workerSpace.get();
-        }
-        if(auth.getDetails() instanceof com.example.freightaudit.security.SecurityConfiguration.Organization org){
-            return jdbc.queryForObject("select m.space from membership m join app_user u using(username) where u.enabled and username=? and m.space=? and m.role=?",String.class,auth.getName(),org.space(),org.role());
-        }
-        return jdbc.queryForObject("select space from app_user where username=? and enabled",String.class,auth.getName());
+        if(auth==null||!auth.isAuthenticated()||auth instanceof org.springframework.security.authentication.AnonymousAuthenticationToken)
+            throw new org.springframework.security.access.AccessDeniedException("缺少工作空间");
+        var organization=auth.getDetails() instanceof com.example.freightaudit.security.SecurityConfiguration.Organization o?o:null;
+        boolean personal=organization==null||organization.role()==null;
+        return identity.resolve(auth.getName(),personal?"PERSONAL":"ORGANIZATION",
+            personal?(organization==null?null:organization.space()):organization.space(),
+            personal?null:organization.role()).space();
     }
     public <T> T scheduledSpace(String space,java.util.function.Supplier<T> action) {
         String prior=workerSpace.get();

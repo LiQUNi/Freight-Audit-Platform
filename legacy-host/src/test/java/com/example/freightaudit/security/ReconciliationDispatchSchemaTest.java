@@ -25,6 +25,7 @@ class ReconciliationDispatchSchemaTest {
                 }
                 String role="quota_runtime",password=UUID.randomUUID().toString();
                 new RuntimeDatabaseProvisioner().grantRuntime(admin,true,role,password).run(new DefaultApplicationArguments());
+        com.example.freightaudit.support.IdentityFunctionGrants.grant(admin,role);
                 try(var runtime=pool(pg,role,password)){
                     var jdbc=new JdbcTemplate(new TenantDataSource(runtime));
                     var claims=new ArrayList<Map<String,Object>>();
@@ -68,9 +69,10 @@ class ReconciliationDispatchSchemaTest {
                 admin.update("insert into audit_run(id,space,dataset_id,status,rule_version,as_of_date,initiated_by) values(?,?,?,'QUEUED','test',date '2026-12-17',?)",run,space,data,actor);
                 String role="dispatch_runtime",password=UUID.randomUUID().toString();
                 new RuntimeDatabaseProvisioner().grantRuntime(admin,true,role,password).run(new DefaultApplicationArguments());
+        com.example.freightaudit.support.IdentityFunctionGrants.grant(admin,role);
                 try(var runtime=pool(pg,role,password)) {
                     var jdbc=new JdbcTemplate(new TenantDataSource(runtime));
-                    var access=new TenantAccess(jdbc);
+                    var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
                     var tenant=access.worker(space,actor,null);
                     var tx=new TenantTransactions(new DataSourceTransactionManager(jdbc.getDataSource()),jdbc,access);
                     assertEquals(true,admin.queryForObject("select relforcerowsecurity from pg_class where oid='reconciliation_dispatch'::regclass",Boolean.class));

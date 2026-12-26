@@ -39,11 +39,12 @@ public class TenantTransactions {
     }
     private <T> T execute(TenantContext context,boolean readOnly,int isolation,int seconds,Supplier<T> action) {
         if(context==null)throw new org.springframework.security.access.AccessDeniedException("缺少租户上下文");
-        return TenantDataSource.inWorker(context.tenant(),()->{
+        return IdentityContext.with(context.tenant(),context.actor(),context.organizationRole(),()->{
+            // 复核在任何数据库连接取得之前完成：identity 调用不占用连接，也不在事务内发起外部调用。
+            access.revalidate(context);
             var transaction=new TransactionTemplate(manager);transaction.setReadOnly(readOnly);transaction.setIsolationLevel(isolation);
             if(seconds>0)transaction.setTimeout(seconds);
             return transaction.execute(status->{
-                access.revalidate(context);
                 jdbc.queryForObject("select set_config('audit.tenant',?,true),set_config('audit.actor',?,true)",
                     (rs,index)->rs.getString(1),context.tenant(),context.actor());
                 if(seconds>0)jdbc.queryForObject("select set_config('statement_timeout',?,true),set_config('idle_in_transaction_session_timeout',?,true)",
