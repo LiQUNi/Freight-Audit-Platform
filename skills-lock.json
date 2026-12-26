@@ -1,0 +1,131 @@
+{
+  "skills": {
+    "api-contract-review": {
+      "commit": "049043449da59b04dc8fa9967466b171be5e49a7",
+      "computedHash": "2d11505762f892ae0f5b2f669c71d2fc26f129d1e397b4fa4ff0841659915101",
+      "skillPath": "skills/api-contract-review/SKILL.md",
+      "source": "decebals/claude-code-java",
+      "sourceType": "github"
+    },
+    "architecture-review": {
+      "commit": "049043449da59b04dc8fa9967466b171be5e49a7",
+      "computedHash": "39fa75f125e468574b75408f0bec905e6601e3118c6b1033bb1200e1e08bb01c",
+      "skillPath": "skills/architecture-review/SKILL.md",
+      "source": "decebals/claude-code-java",
+      "sourceType": "github"
+    },
+    "changelog-generator": {
+      "commit": "049043449da59b04dc8fa9967466b171be5e49a7",
+      "computedHash": "48299d0ecd915152437989be71d96020275f5ffc429552408f7a695b9a24d79e",
+      "skillPath": "skills/changelog-generator/SKILL.md",
+      "source": "decebals/claude-code-java",
+      "sourceType": "github"
+    },
+    "clean-code": {
+      "commit": "049043449da59b04dc8fa9967466b171be5e49a7",
+      "computedHash": "28fe62f74fdf96d37524e947c8af9f56713860e59c8c0d067afbd92d30695dc7",
+      "skillPath": "skills/clean-code/SKILL.md",
+      "source": "decebals/claude-code-java",
+      "sourceType": "github"
+    },
+    "concurrency-review": {
+      "commit": "049043449da59b04dc8fa9967466b171be5e49a7",
+      "computedHash": "19e82434992a8543ee38f5d8f2032b721f37bcebe7fd3e648f639f7639f14a3e",
+      "skillPath": "skills/concurrency-review/SKILL.md",
+      "source": "decebals/claude-code-java",
+      "sourceType": "github"
+    },
+    "design-patterns": {
+      "commit": "049043449da59b04dc8fa9967466b171be5e49a7",
+      "computedHash": "7b464ea9da57c835c6be2a22b36dfcbee78f14bac4e87f3f6be0eeefb8fa0902",
+      "skillPath": "skills/design-patterns/SKILL.md",
+      "source": "decebals/claude-code-java",
+      "sourceType": "github"
+    },
+    "git-commit": {
+      "commit": "049043449da59b04dc8fa9967466b171be5e49a7",
+      "computedHash": "35fed8460d360efec47088661f2e335115d8ac583a77dcd539815ab79df2985d",
+      "skillPath": "skills/git-commit/SKILL.md",
+      "source": "decebals/claude-code-java",
+      "sourceType": "github"
+    },
+    "issue-triage": {
+      "commit": "049043449da59b04dc8fa9967466b171be5e49a7",
+      "computedHash": "c36537e0b0182f14a192e89a4cb94b99e09ce09164162df2cc22863aec83ff4f",
+      "skillPath": "skills/issue-triage/SKILL.md",
+      "source": "decebals/claude-code-java",
+      "sourceType": "github"
+    },
+    "java-code-review": {
+      "commit": "049043449da59b04dc8fa9967466b171be5e49a7",
+      "computedHash": "0e43e12b31d618c20d7197f9dab08e314d2ae25697cef92d6f0d0db6f9a71682",
+      "skillPath": "skills/java-code-review/SKILL.md",
+      "source": "decebals/claude-code-java",
+      "sourceType": "github"
+    },
+    "java-migration": {
+      "commit": "049043449da59b04dc8fa9967466b171be5e49a7",
+      "computedHash": "f53796b81aa29e2d80314bd4217329831ead1689b3f93941fc14694524ea1bac",
+      "skillPath": "skills/java-migration/SKILL.md",
+      "source": "decebals/claude-code-java",
+      "sourceType": "github"
+    },
+    "jpa-patterns": {
+      "commit": "049043449da59b04dc8fa9967466b171be5e49a7",
+      "computedHash": "d7c7df442c6ae65ae026c5e5f876f6ba9ba8771fea50ee256c10d941e0d591a8",
+      "skillPath": "skills/jpa-patterns/SKILL.md",
+      "source": "decebals/claude-code-java",
+      "sourceType": "github"
+    },
+    "logging-patterns": {
+      "commit": "049043449da59b04dc8fa9967466b171be5e49a7",
+      "computedHash": "22defc31e82f2ca2b2a6316265a910bbd667a25882b9a41925bfaecb8a870d89",
+      "skillPath": "skills/logging-patterns/SKILL.md",
+      "source": "decebals/claude-code-java",
+      "sourceType": "github"
+    },
+    "maven-dependency-audit": {
+      "commit": "049043449da59b04dc8fa9967466b171be5e49a7",
+      "computedHash": "2cdf22ffeef24ed02e857997bf3ea4d1275a1d7465472810457d44745ef73ee0",
+      "skillPath": "skills/maven-dependency-audit/SKILL.md",
+      "source": "decebals/claude-code-java",
+      "sourceType": "github"
+    },
+    "performance-smell-detection": {
+      "commit": "049043449da59b04dc8fa9967466b171be5e49a7",
+      "computedHash": "38b15c8d3b92da1b89d03b99a7bdbb228a9f9e5051b70799bcbffd90fa0c3b0b",
+      "skillPath": "skills/performance-smell-detection/SKILL.md",
+      "source": "decebals/claude-code-java",
+      "sourceType": "github"
+    },
+    "security-audit": {
+      "commit": "049043449da59b04dc8fa9967466b171be5e49a7",
+      "computedHash": "ba28bfcc223fab9aee79ce42487d4dbd11937d906862178fd207abb90479df18",
+      "skillPath": "skills/security-audit/SKILL.md",
+      "source": "decebals/claude-code-java",
+      "sourceType": "github"
+    },
+    "solid-principles": {
+      "commit": "049043449da59b04dc8fa9967466b171be5e49a7",
+      "computedHash": "d3a8d809f4060c712f3d53f2d4d48d24b158b582225845ca19ad8d1be7f1838c",
+      "skillPath": "skills/solid-principles/SKILL.md",
+      "source": "decebals/claude-code-java",
+      "sourceType": "github"
+    },
+    "spring-boot-patterns": {
+      "commit": "049043449da59b04dc8fa9967466b171be5e49a7",
+      "computedHash": "0a2b656567f78823e54f933f68d1e35027a8b50c4c3c52617a563707030dff48",
+      "skillPath": "skills/spring-boot-patterns/SKILL.md",
+      "source": "decebals/claude-code-java",
+      "sourceType": "github"
+    },
+    "test-quality": {
+      "commit": "049043449da59b04dc8fa9967466b171be5e49a7",
+      "computedHash": "29fd389c7f7a7de5f237f5c1c91c5734e87ef4ec50ab35d36c6d61f3bd8d6e99",
+      "skillPath": "skills/test-quality/SKILL.md",
+      "source": "decebals/claude-code-java",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
