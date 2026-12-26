@@ -15,5 +15,5 @@
 - 实施批次步骤、数据迁移/单写切换/在途任务/新写后回退：①在本批容器内 `pg_dump` → 新库 `audit_r4_restore` 恢复 → 84 项指标比对；②生成 `artifacts.sha256`/`commands.txt`/`summary.md`；③更新台账与阶段交接；④环境还原；⑤逐文件 stage → `diff --cached`/`--check` → 本地提交 → 核验 SHA。
 - 退出条件、风险、阻塞与恢复动作：退出=00-06 有可比对证据且 0 差异、文档链接/编号一致、门禁检查通过；风险=恢复库留在已停容器卷内（已文档化，不对外）；阻塞=无。
 - 实际执行记录、tested源/构建/证据hash（执行后填写）：恢复 `db/restore/restore-comparison.json`（dump 12,781,539 字节，84 项指标，0 差异）；证据根 215 文件已哈希；被测 JAR `17B9ADAC…2276B`。
-- Git暂存文件清单、门禁、实际commit或未提交说明：逐个文件 stage（`docs/v3/ledger.md`、`docs/v3/evidence/V3-00-A/B/C/D-*.md`、`docs/v3/evidence/V3-00-performance-profile.md`、`docs/v3/handoff/V3-00.md`），提交前跑 `git diff --cached --check/--stat` 与敏感信息检查；实际 SHA 提交后核验并由下一次文档提交补录。
+- Git暂存文件清单、门禁、实际commit或未提交说明：逐个文件 stage（`docs/v3/ledger.md`、`docs/v3/evidence/V3-00-A/B/C/D-*.md`、`docs/v3/evidence/V3-00-performance-profile.md`、`docs/v3/handoff/V3-00.md`，共 10 文件），`git diff --cached --check` 通过、无密钥、无未授权文件；本地提交 `24278440cb1e161ba144c096b7719f144c85698d`，未 push/merge/tag。
 - 下一动作/交接：V3-00 阶段 PASSED 后停止，不进入 V3-01（未授权）。

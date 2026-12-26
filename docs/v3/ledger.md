@@ -14,7 +14,7 @@
 
 | 阶段 | 小批次顺序 | 授权 | 实施状态 | 验收/证据/实际commit |
 |---|---|---|---|---|
-| V3-00 | A→B→C→D | 2026-12-26 完整阶段（含本地提交） | READY_TO_COMMIT | A/B/C/D 见 §6；D 证据索引/交接/环境还原完成；阶段交接 [V3-00](handoff/V3-00.md) | 本阶段本地提交（SHA 提交后核验，下一文档提交补录） |
+| V3-00 | A→B→C→D | 2026-12-26 完整阶段（含本地提交） | PASSED | A/B/C/D 见 §6；阶段交接 [V3-00](handoff/V3-00.md)；本地提交 `2427844`（SHA 由本行补录） | `24278440cb1e161ba144c096b7719f144c85698d` |
 | V3-01 | A→B→C→D | 未授权 | NOT_STARTED | 未执行 / 无 / 无 |
 | V3-02 | A→B→C→D | 未授权 | NOT_STARTED | 未执行 / 无 / 无 |
 | V3-03 | A→B→C→D | 未授权 | NOT_STARTED | 未执行 / 无 / 无 |
@@ -61,10 +61,10 @@
 
 | 批次 | 状态 | 工作卡/报告 | 证据根 | 说明 |
 |---|---|---|---|---|
-| V3-00-A | READY_TO_COMMIT | [工作卡](evidence/V3-00-A-work-card.md) / [报告](evidence/V3-00-A-report.md) | `reports/v3-microservices/V3-00/A/20261226T055040Z/` | 只读盘点：HEAD/工作区/依赖/49 迁移/fixtures/历史证据/端口归属；旧 target JAR 非当前 HEAD 产物，登记未知项 |
-| V3-00-B | READY_TO_COMMIT | [工作卡](evidence/V3-00-B-work-card.md) / [报告](evidence/V3-00-B-report.md) | `reports/v3-microservices/V3-00/B/20261226T060154Z/` | 122 方法级映射、51 表/46 函数/40 触发器/74 FK 静态清单；精确定位文档候选事务、身份重验、案件收费锁、V35 闭包；API 兼容矩阵（动态响应待 C） |
-| V3-00-C | READY_TO_COMMIT | [工作卡](evidence/V3-00-C-work-card.md) / [报告](evidence/V3-00-C-report.md) / [profile](evidence/V3-00-performance-profile.md) | `reports/v3-microservices/V3-00/C/20261226T060401Z/` | `clean verify` exit 0（162/0F/0E/8S，JAR `17B9ADAC…2276B`）；12/12 普通账号浏览器 exit 0（含 1200 票重启恢复/续算/取消）；3 轮混合 360 样本 0 错误、1200 票 15 个完整运行、100k 规则 150 610 rows/s；fresh 库 58 表/46 函数/70 触发器/79 FK/56 策略、runtime 非 super/bypass；恢复演练 84 项 0 差异；性能 profile 已冻结并记录未达缺口（30 运行、1000 ops 等） |
-| V3-00-D | READY_TO_COMMIT | [工作卡](evidence/V3-00-D-work-card.md) / [交接](handoff/V3-00.md) | `reports/v3-microservices/V3-00/C/20261226T060401Z/db/restore/` | 恢复演练 84 项指标 0 差异（dump 12.78 MB → `audit_r4_restore`）；`artifacts.sha256`/`commands.txt`/`summary.md` 就位；环境还原（应用/容器停止、历史容器名恢复、`work/r4/preview` 复原）；待门禁后本地提交 |
+| V3-00-A | PASSED | [工作卡](evidence/V3-00-A-work-card.md) / [报告](evidence/V3-00-A-report.md) | `reports/v3-microservices/V3-00/A/20261226T055040Z/` | 只读盘点：HEAD/工作区/依赖/49 迁移/fixtures/历史证据/端口归属；旧 target JAR 非当前 HEAD 产物，登记未知项 |
+| V3-00-B | PASSED | [工作卡](evidence/V3-00-B-work-card.md) / [报告](evidence/V3-00-B-report.md) | `reports/v3-microservices/V3-00/B/20261226T060154Z/` | 122 方法级映射、51 表/46 函数/40 触发器/74 FK 静态清单；精确定位文档候选事务、身份重验、案件收费锁、V35 闭包；API 兼容矩阵（动态响应待 C） |
+| V3-00-C | PASSED | [工作卡](evidence/V3-00-C-work-card.md) / [报告](evidence/V3-00-C-report.md) / [profile](evidence/V3-00-performance-profile.md) | `reports/v3-microservices/V3-00/C/20261226T060401Z/` | `clean verify` exit 0（162/0F/0E/8S，JAR `17B9ADAC…2276B`）；12/12 普通账号浏览器 exit 0（含 1200 票重启恢复/续算/取消）；3 轮混合 360 样本 0 错误、1200 票 15 个完整运行、100k 规则 150 610 rows/s；fresh 库 58 表/46 函数/70 触发器/79 FK/56 策略、runtime 非 super/bypass；恢复演练 84 项 0 差异；性能 profile 已冻结并记录未达缺口（30 运行、1000 ops 等） |
+| V3-00-D | PASSED | [工作卡](evidence/V3-00-D-work-card.md) / [交接](handoff/V3-00.md) | `reports/v3-microservices/V3-00/C/20261226T060401Z/db/restore/` | 恢复演练 84 项指标 0 差异（dump 12.78 MB → `audit_r4_restore`）；`artifacts.sha256`/`commands.txt`/`summary.md` 就位；环境还原（应用/容器停止、历史容器名恢复、`work/r4/preview` 复原）；待门禁后本地提交 |
 
 环境动作：为 C 批 Testcontainers 启动了本机 Docker Desktop（Engine 29.8.2，执行中曾退出并重启）；创建本批新容器 `audit-r4-preview-pg`（label `r4-isolated`、`127.0.0.1:55441`、新卷）与库 `audit_r4_preview`，历史容器仅改名 `audit-r4-preview-pg-s04`（未启动/未写入），完成后按工作卡还原名称；未触碰 8086/8087、55435、历史 preview 卷、Redis 6379。Testcontainers 命名管道存在性检查在本机不可用，测试期用 ignored `work/v3-microservices/C/docker-relay.ps1` 的 127.0.0.1:2375 TCP→npipe 转发绕行，未改仓库脚本与用户 Docker 配置。
 
