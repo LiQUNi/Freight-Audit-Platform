@@ -1,0 +1,40 @@
+# V3 微服务演进入口
+
+本包定义从当前 Java 运费审核单应用向四业务服务演进的方案。**当前只完成规划文档编写；V3-00～V3-06 均未启动，未授权业务开发、数据迁移或部署。** 实时状态只在 [ledger](ledger.md) 维护；本段是规划初始声明，后续授权时同步调整入口。
+
+## 阅读顺序
+
+1. 根 [AGENTS.md](../../AGENTS.md)：权限、冲突处理、Git 和安全边界。
+2. [台账](ledger.md)：授权、当前批次、真实证据和接续动作。
+3. [总路线](roadmap.md)、[现状基线](baseline.md)、[整体架构](architecture.md)。
+4. [不变量](invariants.md)、[服务契约](service-contracts.md)、[迁移与回退](migration.md)、[验证与 Git](validation.md)、[验收索引](test-matrix.md)。
+5. 当前阶段 intent → spec → plan、关联 [决策](decisions/README.md) 与 [实际交接](handoff/README.md)。
+
+## 文档职责
+
+| 文件 | 定义 | 不负责 |
+|---|---|---|
+| intent | 业务问题、拆分理由、收益假设、非目标与代价 | 运行状态、承诺实测收益 |
+| spec | 可验证行为、数据权威、契约、失败语义与具名断言 | 逐条执行日志 |
+| plan | 按依赖排序的可验收小批次、文件范围、证据与停点 | 更改 spec 来迎合实现 |
+| roadmap | 阶段顺序、前置与最终范围 | 开发授权、实时成绩 |
+| ledger | 唯一执行状态和证据/commit 索引 | 重新定义业务规则 |
+| decisions | 跨阶段选择、替代关系及尚未解除的决策门 | 把建议写成用户已批准 |
+
+## 阶段入口
+
+| 阶段 | Intent | Spec | Plan |
+|---|---|---|---|
+| V3-00 基线 | [为什么](phases/V3-00-baseline/intent.md) | [验收](phases/V3-00-baseline/spec.md) | [步骤](phases/V3-00-baseline/plan.md) |
+| V3-01 边界准备 | [为什么](phases/V3-01-boundaries/intent.md) | [验收](phases/V3-01-boundaries/spec.md) | [步骤](phases/V3-01-boundaries/plan.md) |
+| V3-02 文档服务 | [为什么](phases/V3-02-document/intent.md) | [验收](phases/V3-02-document/spec.md) | [步骤](phases/V3-02-document/plan.md) |
+| V3-03 身份组织 | [为什么](phases/V3-03-identity/intent.md) | [验收](phases/V3-03-identity/spec.md) | [步骤](phases/V3-03-identity/plan.md) |
+| V3-04 核验服务 | [为什么](phases/V3-04-audit/intent.md) | [验收](phases/V3-04-audit/spec.md) | [步骤](phases/V3-04-audit/plan.md) |
+| V3-05 争议追偿 | [为什么](phases/V3-05-dispute/intent.md) | [验收](phases/V3-05-dispute/spec.md) | [步骤](phases/V3-05-dispute/plan.md) |
+| V3-06 最终交付 | [为什么](phases/V3-06-delivery/intent.md) | [验收](phases/V3-06-delivery/spec.md) | [步骤](phases/V3-06-delivery/plan.md) |
+
+## 历史与当前事实
+
+历史 V3-M0～M6、`reports/v3/`、`Start-V3Preview.ps1` 不属于本次微服务升级。新批次固定使用 V3-00～V3-06，新运行证据放 `reports/v3-microservices/`，不重用旧证据路径。
+
+V2 的 S04 已有历史报告；本轮仅阅读相关源码和报告，没有重新运行测试或确认在线状态。当前事实见 [baseline](baseline.md)，历史限制不能被新架构图消除。新 Agent 不因本包存在而自动实施 V3-00；先取得阶段授权。
