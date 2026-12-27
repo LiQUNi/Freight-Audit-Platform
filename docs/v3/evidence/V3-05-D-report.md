@@ -69,8 +69,8 @@
 
 ## 5. 生产前必做（未完成，不按已完成计）
 
-1. 在真实历史数据副本上跑同一 `migrate.sql`/`reconcile.sql`，覆盖含 `confirmed_difference`、`case_allocation` 的关系型案件，并核对 `relation_claim_delta`、`allocation_sum_delta`。
-2. 关系型案件复制依赖宿主审计侧 `charge_line` 等链路；生产源库自带这些行，演练环境没有，因此该分支需在真实副本上取证。
+1. ~~关系型 `confirmed_difference`/`case_allocation` 迁移行级证据~~：已由 **V3-05-E** 补齐（独立 `dispute_drill` 库对账 0 差），见 [E 报告](V3-05-E-report.md)。
+2. 生产停写窗口与真实规模舍入/对账仍须在真实副本上执行；演练环境只覆盖 1 差额 / 1 分配。
 3. 迁移后 `source_unresolved=true` 的差额需要有产品侧处理口径（是否可申诉、是否展示“来源不可解析”），当前只做标记，未新增业务规则。
 4. 宿主旧表与旧本地写路径的退役（删除或降为只读镜像）尚未进行，属后续阶段。
 
