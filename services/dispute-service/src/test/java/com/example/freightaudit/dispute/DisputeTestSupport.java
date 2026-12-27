@@ -143,6 +143,10 @@ abstract class DisputeTestSupport {
         long expected=request.path("expectedSourceVersion").asLong(3);
         var guard=GUARDS.computeIfAbsent(key,value->new Guard());
         synchronized(guard){
+            if(expected<guard.sourceVersion){
+                fail(exchange,409,"CLAIM_STALE","来源版本已变化，许可过期");
+                return;
+            }
             if(claimKey.equals(guard.claimKey)&&("ACTIVE".equals(guard.state)||"BOUND".equals(guard.state))){
                 write(exchange,200,guardJson(guard,claimKey,"ALLOW"));
                 return;
@@ -225,7 +229,8 @@ abstract class DisputeTestSupport {
         return Json.write(out);
     }
     private static String envelopeSpace(HttpExchange exchange){
-        String raw=exchange.getRequestHeaders().getFirst(ENVELOPE_HEADER);
+        // audit stub 只处理 dispute 出站请求，信封头是 X-Audit-Envelope（入站是 X-Dispute-Envelope）。
+        String raw=exchange.getRequestHeaders().getFirst("X-Audit-Envelope");
         return raw==null?"":Json.parse(raw).path("space").path("id").asText();
     }
     private static void write(HttpExchange exchange,int status,String body) throws IOException{
@@ -244,6 +249,9 @@ abstract class DisputeTestSupport {
     record Source(UUID assessment,UUID run,UUID line,UUID revision,String obligation,String difference) {}
 
     Source source(String space,String obligation,String difference,String currency){
+        return source(space,obligation,difference,currency,3);
+    }
+    Source source(String space,String obligation,String difference,String currency,int sourceVersion){
         UUID assessment=UUID.randomUUID(),run=UUID.randomUUID(),line=UUID.randomUUID(),revision=UUID.randomUUID();
         var node=Json.MAPPER.createObjectNode();
         node.put("schemaVersion","1.0");
@@ -252,7 +260,7 @@ abstract class DisputeTestSupport {
         node.put("runStatus","COMPLETED");
         node.put("chargeLineId",line.toString());
         node.put("identityStatus","CONFIRMED");
-        node.put("sourceVersion",3);
+        node.put("sourceVersion",sourceVersion);
         node.put("chargeRevisionId",revision.toString());
         node.put("revision",1);
         node.put("feeCode","BASE");

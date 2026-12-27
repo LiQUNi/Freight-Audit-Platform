@@ -589,8 +589,10 @@ public class CaseRepository {
                     return Map.of("duplicate",true);
                 throw new ConcurrentModificationException("流水已使用，不能分配两次");
             }
-            var entry=db.queryForMap("select id,amount from refund_entry where space=? and case_id=? and id=? for update",
+            var entries=db.queryForList("select id,amount from refund_entry where space=? and case_id=? and id=? for update",
                 tenant.tenant(),id,entryId);
+            if(entries.isEmpty())throw DisputeApiException.notFound("原到账流水不存在");
+            var entry=entries.getFirst();
             BigDecimal original=CaseRows.bd(entry.get("amount"));
             if(original.signum()<=0)throw new IllegalArgumentException("只能冲正正数到账流水");
             if(amount.compareTo(original)>0)throw new IllegalArgumentException("冲正金额不能超过原到账金额");

@@ -95,9 +95,10 @@ public class RecoveryRepository {
                     return Map.of("duplicate",true);
                 throw new ConcurrentModificationException("流水已使用，不能分配两次");
             }
-            if(reverse!=null)db.queryForObject("""
+            if(reverse!=null&&db.queryForList("""
                 select id from refund_entry where space=? and case_id=? and id=? and amount=? and reversal_of is null
-                """,UUID.class,space,id,reverse,amount);
+                """,space,id,reverse,amount).isEmpty())
+                throw DisputeApiException.notFound("原到账流水不存在或已冲正");
             if(signed.compareTo(CaseRows.bd(row.get("remaining")))>0)
                 throw new IllegalArgumentException("本次到账超过待核销余额");
             UUID entry=UUID.randomUUID();
