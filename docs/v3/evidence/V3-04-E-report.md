@@ -114,6 +114,7 @@
 - 命令：`$env:DOCKER_HOST='tcp://127.0.0.1:2375'; mvn -B clean verify "-Daudit.testcontainers=true"`（relay 由 `work/v3-microservices/C/docker-relay.ps1` 启动）。
 - 结果：**BUILD SUCCESS**；295 测试、失败 0、错误 0、跳过 8（legacy-host 203/跳过 8、document 33、identity 14、audit 39、gateway 6）。
 - 说明：首次运行因 Docker relay 未启动导致 84 个 Testcontainers 用例 `IllegalStateException: Previous attempts to find a Docker environment failed`（环境原因，非代码失败）；启动 relay 后同命令通过，日志以通过那次为准。
+- 提交：`e49ba84`（115 文件，+12374/−82；暂存树 `6348e05f…`），提交前对空白修复后的 audit 模块复验 `39/39` 通过。
 
 ## 7. 未完成与风险
 
