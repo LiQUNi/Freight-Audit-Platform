@@ -77,7 +77,8 @@ D 批把“run 提交/执行/取消/恢复、调度（DB/Rabbit）、outbox、�
 ## 6. 未完成与需决策项（不得按已完成计）
 
 1. **E 批已执行完毕**：默认远程模式下的普通账号浏览器端到端、停 audit 的 503 与宿主不写、切换后回退（旧读路径 200、无双写）、1/2/4 执行者 × 3 轮与 Rabbit 2 执行者均已在隔离多进程环境通过，见 `docs/v3/evidence/V3-04-E-report.md` 与 `reports/v3-microservices/V3-04/E/20261227T101703Z/matrix.json`。
-2. **Rabbit 传输与 outbox**：E 批用真实 RabbitMQ 4.4.2（隔离容器，`audit.scope=r4-isolated`）跑 2 执行者 × 1 轮，3/3 完成、`dispatch` 全 `DONE`、无重复执行；未做 Rabbit 断连/重投故障注入。
+2. **Rabbit 传输与 outbox**：E 批用真实 RabbitMQ 4.4.2（隔离容器，`audit.scope=r4-isolated`）跑 2 执行者 × 1 轮，3/3 完成、`dispatch` 全 `DONE`、无重复执行。
 3. **账单表上传/确认远程链路**：E 批已在默认远程模式跑通上传（3 行 `READY`）、重复上传幂等（`duplicate=true`）与确认后复算 `COMPLETED 2/2`；`BillStatementImportTest` 仍只覆盖关闭开关的旧路径，远程路径由 E 的主链路脚本覆盖。
 4. **旧数据集 Spring Batch 路径**：E 批在真实运行进程完成样例数据集导入 → 批次 `COMPLETED` → `/results` 队列 252 行 → 运单详情 200；未验证进程崩溃后的 run 重启。
 5. **默认开关/部署拓扑**：用户已决定宿主 `audit.remote.enabled` 默认 `true`（2026-12-27）；测试基座通过 surefire 系统属性固定为 `false`，远程模式由用例显式构造。宿主 8086 实例重启后默认需要 audit/document/identity 在线；单进程调试需显式 `AUDIT_REMOTE_ENABLED=false`。
+6. **本批出口的未覆盖项（留待 V3-05/后续决策，不按已完成计）**：取消（cancel）与发布竞争的专用用例、旧 `fencing_token` 旧执行者提交被拒的专用用例、运行中撤权用例、真实 PG+MQ 多 JVM 的取消/重投/版本错演练、原 S02 故障矩阵复跑均未执行；Rabbit 只跑正常路径。明细与证据边界见 [E 报告](V3-04-E-report.md) §7.1。
