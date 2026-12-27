@@ -10,7 +10,11 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 @SpringBootApplication
 @EnableScheduling
 public class AuditServiceApplication {
-    public static void main(String[] args){SpringApplication.run(AuditServiceApplication.class,args);}
+    public static void main(String[] args){
+        var context=SpringApplication.run(AuditServiceApplication.class,args);
+        // 一次性 migrator 模式：完成 Flyway 迁移后关闭上下文并退出（与 legacy-host 引导语义一致）。
+        if(context.getEnvironment().getProperty("audit.bootstrap-only",Boolean.class,false))context.close();
+    }
     /** 日期口径（有效期/紧急度）统一用服务器时钟；测试可注入固定时钟。 */
     @Bean Clock clock(){return Clock.systemUTC();}
 }

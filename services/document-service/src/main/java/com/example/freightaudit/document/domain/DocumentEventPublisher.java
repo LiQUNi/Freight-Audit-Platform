@@ -39,9 +39,10 @@ public class DocumentEventPublisher {
     private final boolean enabled;
     public DocumentEventPublisher(JdbcTemplate jdbc,@Value("${document.host.url:}") String hostUrl,
             @Value("${document.internal.secret:}") String secret,
-            @Value("${document.handoff.enabled:true}") boolean enabled){
+            @Value("${document.handoff.enabled:true}") boolean enabled,
+            @Value("${document.bootstrap-only:false}") boolean bootstrap){
         this.jdbc=jdbc;this.hostUrl=hostUrl==null?"":hostUrl.replaceAll("/+$","");
-        this.secret=secret.getBytes(StandardCharsets.UTF_8);this.enabled=enabled;
+        this.secret=secret.getBytes(StandardCharsets.UTF_8);this.enabled=enabled&&!bootstrap;
     }
     public boolean configured(){return enabled&&!hostUrl.isBlank()&&secret.length>=16;}
 

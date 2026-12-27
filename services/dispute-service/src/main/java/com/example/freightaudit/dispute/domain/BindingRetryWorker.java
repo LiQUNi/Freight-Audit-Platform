@@ -26,14 +26,18 @@ public class BindingRetryWorker {
     private final AuditAuthorityClient audit;
     private final TenantTransactions transactions;
     private final int batch;
+    private final boolean enabled;
     public BindingRetryWorker(JdbcTemplate db,ClaimBindingRepository bindings,AuditAuthorityClient audit,
-            TenantTransactions transactions,@Value("${dispute.binding.batch:20}") int batch){
+            TenantTransactions transactions,@Value("${dispute.binding.batch:20}") int batch,
+            @Value("${dispute.bootstrap-only:false}") boolean bootstrap){
         this.db=db;this.bindings=bindings;this.audit=audit;this.transactions=transactions;
         this.batch=batch<1?20:Math.min(batch,200);
+        this.enabled=!bootstrap;
     }
 
     @Scheduled(fixedDelayString="${dispute.binding.retry-ms:5000}",initialDelayString="${dispute.binding.retry-ms:5000}")
     public void retry(){
+        if(!enabled)return;
         List<String> spaces;
         try{
             spaces=db.queryForList("select space from binding_work order by created_at limit 50",String.class);

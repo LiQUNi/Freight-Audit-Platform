@@ -1,0 +1,20 @@
+# V3-06 交付镜像：打包已构建的 Spring Boot 可执行 JAR；不复制本机 ignored fixtures。
+# 文档解析需要 OCR 引擎与锁定语言模型：tesseract-ocr（基础镜像仓库 5.5.0，与 config/ocr-lock.json 一致）
+# 与 tools/tessdata（新机器先运行 scripts/v3/Prepare-V3OcrAssets.ps1 从锁定公开修订下载并校验）。
+FROM eclipse-temurin:21-jre
+WORKDIR /app
+ARG JAR_FILE
+# 每个服务使用独立 UID：Linux 文档工作进程按 UID 限制 RLIMIT_NPROC=256，
+# 多容器共用同一 UID 会让线程总数互相挤占导致子进程无法创建线程。
+ARG APP_UID=10001
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tesseract-ocr \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system --gid ${APP_UID} audit && useradd --system --uid ${APP_UID} --gid audit --home /app audit \
+ && mkdir -p /app/work && chown -R audit:audit /app
+COPY ${JAR_FILE} app.jar
+COPY config/ocr-lock.json ./config/ocr-lock.json
+COPY tools/tessdata ./tools/tessdata
+USER audit
+EXPOSE 8086
+ENTRYPOINT ["java", "-jar", "app.jar"]

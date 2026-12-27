@@ -1,0 +1,378 @@
+# V3-06 交付：四域微服务 + 过渡宿主 + 网关的可复现隔离编排。
+# 前置：work/v3/compose.env（scripts/v3/New-V3Env.ps1 生成）与 work/v3/synthetic（generate-synthetic.mjs 生成）；
+# 构建产物：mvnw -B -DskipTests package（各模块 target/*-1.0.0.jar）。
+# 用法：docker compose -f compose.v3.yml --env-file work/v3/compose.env up -d --build
+# 说明：migrator 容器以 owner 账号运行 Flyway 后退出（BOOTSTRAP_ONLY）；roles-migrate 创建各域非特权运行账号；
+#      运行服务只使用本域 runtime 账号，不跨库授权，不连接其他域数据库。
+name: freight-audit-v3
+
+x-v3-labels: &v3-labels
+  audit.scope: v3-isolated
+
+x-v3-net: &v3-net [v3]
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    labels: *v3-labels
+    networks: *v3-net
+    environment:
+      POSTGRES_USER: freight
+      POSTGRES_PASSWORD: ${V3_DB_PASSWORD:?缺少 V3_DB_PASSWORD（先运行 scripts/v3/New-V3Env.ps1）}
+      POSTGRES_DB: postgres
+    ports: ["127.0.0.1:${V3_DB_PORT:-55506}:5432"]
+    volumes:
+      - v3-pg-data:/var/lib/postgresql/data
+      - ./deploy/v3/init-db.sql:/docker-entrypoint-initdb.d/10-init-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U freight -d postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  rabbitmq:
+    image: rabbitmq:4.4.2-alpine
+    labels: *v3-labels
+    networks: *v3-net
+    environment:
+      RABBITMQ_DEFAULT_USER: ${V3_BROKER_USER:-v3broker}
+      RABBITMQ_DEFAULT_PASS: ${V3_BROKER_PASSWORD:?缺少 V3_BROKER_PASSWORD}
+    ports: ["127.0.0.1:${V3_RABBIT_PORT:-56806}:5672"]
+    volumes: ["v3-rabbit-data:/var/lib/rabbitmq"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  redis:
+    image: redis:7
+    labels: *v3-labels
+    networks: *v3-net
+    environment:
+      REDISCLI_AUTH: ${V3_REDIS_PASSWORD:?缺少 V3_REDIS_PASSWORD}
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always", "--maxmemory", "64mb", "--maxmemory-policy", "noeviction", "--requirepass", "${V3_REDIS_PASSWORD}"]
+    ports: ["127.0.0.1:${V3_REDIS_PORT:-56406}:6379"]
+    volumes: ["v3-redis-data:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "--no-auth-warning", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  # ---------- 四域 + 宿主独立 migrator（owner 账号，一次性退出） ----------
+  identity-migrate:
+    build: {context: ., dockerfile: Dockerfile.v3, args: {JAR_FILE: services/identity-service/target/identity-service-1.0.0.jar, APP_UID: 10101}}
+    image: freight-audit-v3-identity:local
+    labels: *v3-labels
+    networks: *v3-net
+    restart: "no"
+    depends_on:
+      postgres: {condition: service_healthy}
+    environment:
+      PORT: "0"
+      IDENTITY_DB_URL: jdbc:postgresql://postgres:5432/identity
+      IDENTITY_DB_USER: freight
+      IDENTITY_DB_PASSWORD: ${V3_DB_PASSWORD}
+      IDENTITY_FLYWAY_ENABLED: "true"
+      IDENTITY_DB_ALLOW_OWNER: "true"
+      IDENTITY_BOOTSTRAP_ONLY: "true"
+      IDENTITY_INTERNAL_SECRET: ${V3_INTERNAL_SECRET:?缺少 V3_INTERNAL_SECRET}
+
+  document-migrate:
+    build: {context: ., dockerfile: Dockerfile.v3, args: {JAR_FILE: services/document-service/target/document-service-1.0.0.jar, APP_UID: 10102}}
+    image: freight-audit-v3-document:local
+    labels: *v3-labels
+    networks: *v3-net
+    restart: "no"
+    depends_on:
+      postgres: {condition: service_healthy}
+    environment:
+      PORT: "0"
+      DOCUMENT_DB_URL: jdbc:postgresql://postgres:5432/document
+      DOCUMENT_DB_USER: freight
+      DOCUMENT_DB_PASSWORD: ${V3_DB_PASSWORD}
+      DOCUMENT_FLYWAY_ENABLED: "true"
+      DOCUMENT_DB_ALLOW_OWNER: "true"
+      DOCUMENT_BOOTSTRAP_ONLY: "true"
+      DOCUMENT_INTERNAL_SECRET: ${V3_INTERNAL_SECRET}
+
+  audit-migrate:
+    build: {context: ., dockerfile: Dockerfile.v3, args: {JAR_FILE: services/audit-service/target/audit-service-1.0.0.jar, APP_UID: 10103}}
+    image: freight-audit-v3-audit:local
+    labels: *v3-labels
+    networks: *v3-net
+    restart: "no"
+    depends_on:
+      postgres: {condition: service_healthy}
+    environment:
+      PORT: "0"
+      AUDIT_DB_URL: jdbc:postgresql://postgres:5432/audit
+      AUDIT_DB_USER: freight
+      AUDIT_DB_PASSWORD: ${V3_DB_PASSWORD}
+      AUDIT_FLYWAY_ENABLED: "true"
+      AUDIT_BOOTSTRAP_ONLY: "true"
+      AUDIT_BATCH_SCHEMA: always
+      AUDIT_DATABASE_ALLOW_OWNER: "true"
+      AUDIT_INTERNAL_SECRET: ${V3_INTERNAL_SECRET}
+
+  dispute-migrate:
+    build: {context: ., dockerfile: Dockerfile.v3, args: {JAR_FILE: services/dispute-service/target/dispute-service-1.0.0.jar, APP_UID: 10104}}
+    image: freight-audit-v3-dispute:local
+    labels: *v3-labels
+    networks: *v3-net
+    restart: "no"
+    depends_on:
+      postgres: {condition: service_healthy}
+    environment:
+      PORT: "0"
+      DISPUTE_DB_URL: jdbc:postgresql://postgres:5432/dispute
+      DISPUTE_DB_USER: freight
+      DISPUTE_DB_PASSWORD: ${V3_DB_PASSWORD}
+      DISPUTE_FLYWAY_ENABLED: "true"
+      DISPUTE_BOOTSTRAP_ONLY: "true"
+      DISPUTE_DATABASE_ALLOW_OWNER: "true"
+      DISPUTE_INTERNAL_SECRET: ${V3_INTERNAL_SECRET}
+
+  host-migrate:
+    build: {context: ., dockerfile: Dockerfile.v3, args: {JAR_FILE: legacy-host/target/legacy-host-1.0.0.jar, APP_UID: 10105}}
+    image: freight-audit-v3-host:local
+    labels: *v3-labels
+    networks: *v3-net
+    restart: "no"
+    depends_on:
+      postgres: {condition: service_healthy}
+    environment:
+      DATABASE_URL: jdbc:postgresql://postgres:5432/platform?reWriteBatchedInserts=true
+      DB_USER: freight
+      DB_PASSWORD: ${V3_DB_PASSWORD}
+      FLYWAY_ENABLED: "true"
+      BATCH_SCHEMA_INITIALIZE: always
+      BOOTSTRAP_ONLY: "true"
+      RUNTIME_DB_USER: host_runtime
+      RUNTIME_DB_PASSWORD: ${V3_HOST_RUNTIME_PASSWORD:?缺少 V3_HOST_RUNTIME_PASSWORD}
+      DEEPSEEK_API_KEY: ""
+
+  roles-migrate:
+    image: postgres:16-alpine
+    labels: *v3-labels
+    networks: *v3-net
+    restart: "no"
+    depends_on:
+      identity-migrate: {condition: service_completed_successfully}
+      document-migrate: {condition: service_completed_successfully}
+      audit-migrate: {condition: service_completed_successfully}
+      dispute-migrate: {condition: service_completed_successfully}
+      host-migrate: {condition: service_completed_successfully}
+    environment:
+      PGPASSWORD: ${V3_DB_PASSWORD}
+      V3_IDENTITY_RUNTIME_PASSWORD: ${V3_IDENTITY_RUNTIME_PASSWORD:?缺少 V3_IDENTITY_RUNTIME_PASSWORD}
+      V3_DOCUMENT_RUNTIME_PASSWORD: ${V3_DOCUMENT_RUNTIME_PASSWORD:?缺少 V3_DOCUMENT_RUNTIME_PASSWORD}
+      V3_AUDIT_RUNTIME_PASSWORD: ${V3_AUDIT_RUNTIME_PASSWORD:?缺少 V3_AUDIT_RUNTIME_PASSWORD}
+      V3_DISPUTE_RUNTIME_PASSWORD: ${V3_DISPUTE_RUNTIME_PASSWORD:?缺少 V3_DISPUTE_RUNTIME_PASSWORD}
+    volumes:
+      - ./deploy/v3/roles.sql:/deploy/roles.sql:ro
+    command:
+      - sh
+      - -c
+      - >-
+        psql -v ON_ERROR_STOP=1 -h postgres -U freight -d postgres
+        -v identity_pw="$$V3_IDENTITY_RUNTIME_PASSWORD"
+        -v document_pw="$$V3_DOCUMENT_RUNTIME_PASSWORD"
+        -v audit_pw="$$V3_AUDIT_RUNTIME_PASSWORD"
+        -v dispute_pw="$$V3_DISPUTE_RUNTIME_PASSWORD"
+        -f /deploy/roles.sql
+
+  # ---------- 运行服务（本域 runtime 非特权账号） ----------
+  identity:
+    build: {context: ., dockerfile: Dockerfile.v3, args: {JAR_FILE: services/identity-service/target/identity-service-1.0.0.jar, APP_UID: 10101}}
+    image: freight-audit-v3-identity:local
+    labels: *v3-labels
+    networks: *v3-net
+    restart: unless-stopped
+    depends_on:
+      roles-migrate: {condition: service_completed_successfully}
+    environment:
+      PORT: "8098"
+      IDENTITY_DB_URL: jdbc:postgresql://postgres:5432/identity
+      IDENTITY_DB_USER: identity_runtime
+      IDENTITY_DB_PASSWORD: ${V3_IDENTITY_RUNTIME_PASSWORD}
+      IDENTITY_FLYWAY_ENABLED: "false"
+      IDENTITY_DB_ALLOW_OWNER: "false"
+      IDENTITY_BOOTSTRAP_ONLY: "false"
+      IDENTITY_INTERNAL_SECRET: ${V3_INTERNAL_SECRET}
+      IDENTITY_INTERNAL_CALLERS: legacy-host,document,audit,dispute,gateway
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8098'"]
+      interval: 3s
+      timeout: 4s
+      retries: 40
+
+  document:
+    build: {context: ., dockerfile: Dockerfile.v3, args: {JAR_FILE: services/document-service/target/document-service-1.0.0.jar, APP_UID: 10102}}
+    image: freight-audit-v3-document:local
+    labels: *v3-labels
+    networks: *v3-net
+    restart: unless-stopped
+    depends_on:
+      roles-migrate: {condition: service_completed_successfully}
+      identity: {condition: service_healthy}
+    environment:
+      PORT: "8097"
+      DOCUMENT_DB_URL: jdbc:postgresql://postgres:5432/document
+      DOCUMENT_DB_USER: document_runtime
+      DOCUMENT_DB_PASSWORD: ${V3_DOCUMENT_RUNTIME_PASSWORD}
+      DOCUMENT_FLYWAY_ENABLED: "false"
+      DOCUMENT_DB_ALLOW_OWNER: "false"
+      DOCUMENT_BOOTSTRAP_ONLY: "false"
+      DOCUMENT_INTERNAL_SECRET: ${V3_INTERNAL_SECRET}
+      DOCUMENT_AUTHORITY_URL: http://identity:8098
+      DOCUMENT_HOST_URL: http://legacy-host:8086
+      DOCUMENT_WORKER_ENABLED: "true"
+      DOCUMENT_HANDOFF_ENABLED: "true"
+      DOCUMENT_ROLE: all
+      DOCUMENT_MODEL_KEY: ""
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8097'"]
+      interval: 3s
+      timeout: 4s
+      retries: 40
+
+  audit:
+    build: {context: ., dockerfile: Dockerfile.v3, args: {JAR_FILE: services/audit-service/target/audit-service-1.0.0.jar, APP_UID: 10103}}
+    image: freight-audit-v3-audit:local
+    labels: *v3-labels
+    networks: *v3-net
+    restart: unless-stopped
+    depends_on:
+      roles-migrate: {condition: service_completed_successfully}
+      identity: {condition: service_healthy}
+      document: {condition: service_healthy}
+    environment:
+      PORT: "8095"
+      AUDIT_DB_URL: jdbc:postgresql://postgres:5432/audit
+      AUDIT_DB_USER: audit_runtime
+      AUDIT_DB_PASSWORD: ${V3_AUDIT_RUNTIME_PASSWORD}
+      AUDIT_FLYWAY_ENABLED: "false"
+      AUDIT_BOOTSTRAP_ONLY: "false"
+      AUDIT_DATABASE_ALLOW_OWNER: "false"
+      AUDIT_INTERNAL_SECRET: ${V3_INTERNAL_SECRET}
+      AUDIT_INTERNAL_CALLERS: legacy-host,dispute-host
+      AUDIT_RECONCILIATION_MODE: db
+      AUDIT_DISPATCH_ENABLED: "true"
+      AUDIT_PUBLISHER_ENABLED: "false"
+      AUDIT_CONSUMER_ENABLED: "false"
+      AUDIT_ROLE: all
+      AUDIT_RECOVER_ON_STARTUP: "false"
+      DOCUMENT_SERVICE_URL: http://document:8097
+      DOCUMENT_EVENT_SECRET: ${V3_INTERNAL_SECRET}
+    command: ["--audit.authority.url=http://identity:8098"]
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8095'"]
+      interval: 3s
+      timeout: 4s
+      retries: 40
+
+  dispute:
+    build: {context: ., dockerfile: Dockerfile.v3, args: {JAR_FILE: services/dispute-service/target/dispute-service-1.0.0.jar, APP_UID: 10104}}
+    image: freight-audit-v3-dispute:local
+    labels: *v3-labels
+    networks: *v3-net
+    restart: unless-stopped
+    depends_on:
+      roles-migrate: {condition: service_completed_successfully}
+      identity: {condition: service_healthy}
+      audit: {condition: service_healthy}
+    environment:
+      PORT: "8096"
+      DISPUTE_DB_URL: jdbc:postgresql://postgres:5432/dispute
+      DISPUTE_DB_USER: dispute_runtime
+      DISPUTE_DB_PASSWORD: ${V3_DISPUTE_RUNTIME_PASSWORD}
+      DISPUTE_FLYWAY_ENABLED: "false"
+      DISPUTE_BOOTSTRAP_ONLY: "false"
+      DISPUTE_DATABASE_ALLOW_OWNER: "false"
+      DISPUTE_INTERNAL_SECRET: ${V3_INTERNAL_SECRET}
+      DISPUTE_INTERNAL_CALLERS: legacy-host
+      DISPUTE_AUDIT_CALLER: dispute-host
+      IDENTITY_SERVICE_URL: http://identity:8098
+      AUDIT_SERVICE_URL: http://audit:8095
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8096'"]
+      interval: 3s
+      timeout: 4s
+      retries: 40
+
+  legacy-host:
+    build: {context: ., dockerfile: Dockerfile.v3, args: {JAR_FILE: legacy-host/target/legacy-host-1.0.0.jar, APP_UID: 10105}}
+    image: freight-audit-v3-host:local
+    labels: *v3-labels
+    networks: *v3-net
+    restart: unless-stopped
+    depends_on:
+      roles-migrate: {condition: service_completed_successfully}
+      identity: {condition: service_healthy}
+      document: {condition: service_healthy}
+      audit: {condition: service_healthy}
+      dispute: {condition: service_healthy}
+    environment:
+      PORT: "8086"
+      SERVER_ADDRESS: 0.0.0.0
+      DATABASE_URL: jdbc:postgresql://postgres:5432/platform?reWriteBatchedInserts=true
+      DB_USER: host_runtime
+      DB_PASSWORD: ${V3_HOST_RUNTIME_PASSWORD}
+      FLYWAY_ENABLED: "false"
+      BATCH_SCHEMA_INITIALIZE: never
+      SCHEDULE_ENABLED: "false"
+      DEEPSEEK_API_KEY: ""
+      OTEL_ENABLED: "false"
+      IDENTITY_SERVICE_URL: http://identity:8098
+      AUDIT_INTERNAL_SECRET: ${V3_INTERNAL_SECRET}
+      AUDIT_REMOTE_ENABLED: "true"
+      AUDIT_SERVICE_URL: http://audit:8095
+      DISPUTE_REMOTE_ENABLED: "true"
+      DISPUTE_SERVICE_URL: http://dispute:8096
+      DISPUTE_INTERNAL_SECRET: ${V3_INTERNAL_SECRET}
+      DOCUMENT_REMOTE_ENABLED: "true"
+      DOCUMENT_SERVICE_URL: http://document:8097
+      RECONCILIATION_MODE: db
+      RECONCILIATION_PUBLISHER_ENABLED: "false"
+      RECONCILIATION_CONSUMER_ENABLED: "false"
+      AUDIT_ROLE: all
+    volumes:
+      - ${V3_SYNTHETIC_DIR:-./work/v3/synthetic}/fixtures:/app/fixtures:ro
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8086'"]
+      interval: 3s
+      timeout: 4s
+      retries: 40
+
+  gateway:
+    build: {context: ., dockerfile: Dockerfile.v3, args: {JAR_FILE: services/gateway/target/gateway-1.0.0.jar, APP_UID: 10106}}
+    image: freight-audit-v3-gateway:local
+    labels: *v3-labels
+    networks: *v3-net
+    restart: unless-stopped
+    depends_on:
+      legacy-host: {condition: service_healthy}
+      identity: {condition: service_healthy}
+      document: {condition: service_healthy}
+    environment:
+      PORT: "8099"
+      SERVER_ADDRESS: 0.0.0.0
+      GATEWAY_HOST_URL: http://legacy-host:8086
+      GATEWAY_IDENTITY_URL: http://identity:8098
+      GATEWAY_DOCUMENT_URL: http://document:8097
+    ports: ["127.0.0.1:${V3_GATEWAY_PORT:-18099}:8099"]
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8099'"]
+      interval: 3s
+      timeout: 4s
+      retries: 40
+
+networks:
+  v3:
+
+volumes:
+  v3-pg-data:
+  v3-rabbit-data:
+  v3-redis-data:

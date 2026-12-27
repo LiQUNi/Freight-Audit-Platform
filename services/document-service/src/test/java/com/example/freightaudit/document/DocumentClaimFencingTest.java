@@ -47,7 +47,7 @@ class DocumentClaimFencingTest extends DocumentTestSupport {
     @BeforeEach void resetAuthority(){AuthorityStub.reset(AuthorityStub.Mode.ALLOW);}
 
     private DocumentTaskWorker worker(){
-        return new DocumentTaskWorker(tasks,candidates,parser,authority,jdbc,true,"worker");
+        return new DocumentTaskWorker(tasks,candidates,parser,authority,jdbc,true,"worker",false);
     }
     private TenantContext tenant(String space,String actor,String role,String action) throws Exception{
         var envelope=envelope(actor,space,role,action,EnvelopeVerifier.requestDigest("GET","/internal/documents/tasks"),

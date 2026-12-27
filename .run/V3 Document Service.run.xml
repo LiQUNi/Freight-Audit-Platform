@@ -1,0 +1,12 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="V3 Document Service" type="Application" factoryName="Application">
+    <option name="ALTERNATIVE_JRE_PATH" value="21" />
+    <option name="ALTERNATIVE_JRE_PATH_ENABLED" value="true" />
+    <option name="MAIN_CLASS_NAME" value="com.example.freightaudit.document.DocumentServiceApplication" />
+    <module name="document-service" />
+    <option name="PROGRAM_PARAMETERS" value="--spring.config.import=optional:file:work/v3/idea.env[.properties] --server.port=18097" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>

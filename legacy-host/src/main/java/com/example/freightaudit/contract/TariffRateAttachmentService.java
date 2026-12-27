@@ -138,7 +138,7 @@ public class TariffRateAttachmentService {
         if(!remoteEnabled)return attachments.list(tenant,version);
         var links=auditRemote()?auditReplies.list(audit.attachments(tenant,version)):attachments.attachments(tenant,version);
         if(links.isEmpty())return List.of();
-        var ids=links.stream().map(link->(UUID)link.get("attachment_id")).toList();
+        var ids=links.stream().map(link->link.get("attachment_id") instanceof UUID id?id:UUID.fromString(String.valueOf(link.get("attachment_id")))).toList();
         var byId=new LinkedHashMap<UUID,Map<String,Object>>();
         for(var summary:replies.list(remote.rateAttachmentSummaries(tenant,ids)))
             byId.put(UUID.fromString(String.valueOf(summary.get("id"))),summary);

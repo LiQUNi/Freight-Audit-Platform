@@ -51,9 +51,10 @@ public class DocumentTaskWorker {
     public DocumentTaskWorker(DocumentRepository tasks,CandidateWriter candidates,DocumentParser parser,
             AuthorityClient authority,JdbcTemplate jdbc,
             @Value("${document.worker.enabled:true}") boolean enabled,
-            @Value("${document.role:all}") String role){
+            @Value("${document.role:all}") String role,
+            @Value("${document.bootstrap-only:false}") boolean bootstrap){
         this.tasks=tasks;this.candidates=candidates;this.parser=parser;this.authority=authority;this.jdbc=jdbc;
-        this.enabled=enabled&&runsWorker(role);
+        this.enabled=enabled&&!bootstrap&&runsWorker(role);
     }
     private static boolean runsWorker(String role){return "all".equals(role)||"worker".equals(role);}
     public boolean isEnabled(){return enabled;}

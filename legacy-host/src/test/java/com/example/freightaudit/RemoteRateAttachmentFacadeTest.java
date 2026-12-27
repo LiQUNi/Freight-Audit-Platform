@@ -3,6 +3,8 @@ package com.example.freightaudit;
 import static com.example.freightaudit.Json.write;
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.example.freightaudit.auditremote.AuditReplies;
+import com.example.freightaudit.auditremote.AuditServiceClient;
 import com.example.freightaudit.contract.CandidateEvidence;
 import com.example.freightaudit.contract.ContractRepository;
 import com.example.freightaudit.contract.ContractTerms;
@@ -177,6 +179,47 @@ class RemoteRateAttachmentFacadeTest {
                 assertArrayEquals(bytes,output.toByteArray());
             }
         }finally{org.springframework.security.core.context.SecurityContextHolder.clearContext();scope.owner().close();}
+    }
+
+    @Test void listReadsAttachmentIdsFromAuditRemoteJson() throws Exception {
+        var scope=DocumentTaskTest.scope("d08r6","d08r6_alice");
+        try{
+            DocumentTaskTest.login(scope.access(),"d08r6_alice");
+            try(var stub=new Stub();var auditStub=new AuditStub(stub.attachment)){
+                var service=new TariffRateAttachmentService(new TariffRateAttachmentRepository(scope.jdbc(),scope.tx()),
+                    scope.parser(),scope.access(),scope.documents(),new RemoteDocumentClient(stub.url(),SECRET),
+                    new RemoteReplies(),true,new AuditServiceClient(true,auditStub.url(),SECRET),new AuditReplies(),true);
+                var list=service.list(UUID.randomUUID());
+                assertEquals(1,list.size(),"audit 远程返回的 attachment_id 为 JSON 字符串时应正确解析");
+                assertEquals(stub.attachment.toString(),list.getFirst().get("id"));
+                assertEquals(true,list.getFirst().get("usable"));
+                assertEquals(1,stub.summaries.get(),"应通过摘要批量接口读取附件摘要");
+            }
+        }finally{org.springframework.security.core.context.SecurityContextHolder.clearContext();scope.owner().close();}
+    }
+
+    /** 过渡 audit 桩：返回 JSON 字符串 id 的附件归属与空映射列表。 */
+    static final class AuditStub implements AutoCloseable {
+        final HttpServer server;
+        AuditStub(UUID attachment){
+            try{
+                server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+                server.createContext("/",exchange->{
+                    String path=exchange.getRequestURI().getPath();
+                    exchange.getRequestBody().readAllBytes();
+                    String body=path.endsWith("/attachments")?"[{\"attachment_id\":\""+attachment+"\"}]":
+                        path.endsWith("/mappings")?"[]":"{}";
+                    byte[] bytes=body.getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().add("Content-Type","application/json");
+                    exchange.sendResponseHeaders(200,bytes.length);
+                    exchange.getResponseBody().write(bytes);
+                    exchange.close();
+                });
+                server.start();
+            }catch(IOException failure){throw new UncheckedIOException(failure);}
+        }
+        String url(){return "http://127.0.0.1:"+server.getAddress().getPort();}
+        @Override public void close(){server.stop(0);}
     }
 
     private static TariffRateAttachmentService service(DocumentTaskTest.Scope scope,Stub stub) throws Exception {

@@ -1,0 +1,12 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="V3 Legacy Host" type="Application" factoryName="Application">
+    <option name="ALTERNATIVE_JRE_PATH" value="21" />
+    <option name="ALTERNATIVE_JRE_PATH_ENABLED" value="true" />
+    <option name="MAIN_CLASS_NAME" value="com.example.freightaudit.FreightAuditApplication" />
+    <module name="legacy-host" />
+    <option name="PROGRAM_PARAMETERS" value="--spring.config.import=optional:file:work/v3/idea.env[.properties] --server.port=18086" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>
