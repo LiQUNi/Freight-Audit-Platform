@@ -50,6 +50,7 @@ public class AuditApplicationService {
     private final boolean remoteEnabled;
     private final com.example.freightaudit.auditremote.AuditServiceClient audit;
     private final com.example.freightaudit.auditremote.AuditReplies auditReplies;
+    private final com.example.freightaudit.dispute.DisputeRemote disputeRemote;
     public AuditApplicationService(AuditStore store,AuditBatch batch,JobOperator launcher,Job job,InvoiceExtractionService extraction,
             DisputeService disputes,ModelGateway model,PrivacyMasker masker,Clock clock,DemoQuota quota,@Value("${audit.demo.enabled}") boolean demoEnabled,
             SourceDocuments documents,com.example.freightaudit.security.TenantAccess tenantAccess,
@@ -58,14 +59,16 @@ public class AuditApplicationService {
             com.example.freightaudit.document.RemoteReplies replies,
             com.example.freightaudit.auditremote.AuditServiceClient audit,
             com.example.freightaudit.auditremote.AuditReplies auditReplies,
+            com.example.freightaudit.dispute.DisputeRemote disputeRemote,
             @Value("${audit.document.remote-enabled:false}") boolean remoteEnabled,
             @Value("${audit.remote.enabled:false}") boolean auditRemoteEnabled) {
         this.store=store;this.batch=batch;this.launcher=launcher;this.job=job;this.extraction=extraction;this.disputes=disputes;
         this.model=model;this.masker=masker;this.clock=clock;this.quota=quota;this.demoEnabled=demoEnabled;
         this.documents=documents;this.tenantAccess=tenantAccess;this.schedulingState=schedulingState;
         this.remote=remote;this.replies=replies;this.remoteEnabled=remoteEnabled;
-        this.audit=auditRemoteEnabled?audit:null;this.auditReplies=auditReplies;
+        this.audit=auditRemoteEnabled?audit:null;this.auditReplies=auditReplies;this.disputeRemote=disputeRemote;
     }
+    private boolean disputeRemote(){return disputeRemote!=null&&disputeRemote.enabled();}
     private boolean auditRemote(){return audit!=null&&audit.enabled();}
     /** 数据集导入：远程模式只把载荷交给 audit，宿主不再写 dataset/audit_run。 */
     private UUID importDataset(String payload,String actor){
@@ -121,23 +124,28 @@ public class AuditApplicationService {
     }
     
     public String detail( UUID run, String tracking,Model view,HttpServletRequest request) {
+        Map<String,Object> caseRecord=disputeRemote()?disputeRemote.caseRecord(run,tracking):localCase(run,tracking);
+        boolean prior;
         if(auditRemote()){
             var result=MAPPER.valueToTree(auditReplies.object(audit.result(tenantAccess.current(),run,tracking)));
-            var cases=store.jdbc().queryForList("select * from dispute_case where space=? and run_id=? and tracking_id=?",
-                store.space(),run,tracking);
-            boolean prior=Boolean.TRUE.equals(store.jdbc().queryForObject("""
+            prior=disputeRemote()?disputeRemote.prior(run,tracking):Boolean.TRUE.equals(store.jdbc().queryForObject("""
                 select exists(select 1 from claim_registration k where k.space=? and k.fingerprint=claim_key(?::jsonb))
                 """,Boolean.class,store.space(),write(result)));
-            return render(run,tracking,result,view,request,cases.isEmpty()?null:cases.getFirst(),prior);
+            return render(run,tracking,result,view,request,caseRecord,prior);
         }
         requirePublished(run);
         var result=store.result(run,tracking);
-        var cases=store.jdbc().queryForList("select * from dispute_case where run_id=? and tracking_id=?",run,tracking);
-        boolean prior=Boolean.TRUE.equals(store.jdbc().queryForObject("""
+        prior=disputeRemote()?disputeRemote.prior(run,tracking):Boolean.TRUE.equals(store.jdbc().queryForObject("""
             select exists(select 1 from shipment_result s join claim_registration k on k.fingerprint=claim_key(s.body)
             where k.space=? and s.run_id=? and s.tracking_id=?)
             """,Boolean.class,store.space(),run,tracking));
-        return render(run,tracking,result,view,request,cases.isEmpty()?null:cases.getFirst(),prior);
+        return render(run,tracking,result,view,request,caseRecord,prior);
+    }
+    /** 案件事实只在 dispute：远程可用时不再读宿主案件表；远程不可达时由调用方得到 503，不返回陈旧/空案件。 */
+    private Map<String,Object> localCase(UUID run,String tracking){
+        var cases=store.jdbc().queryForList("select * from dispute_case where space=? and run_id=? and tracking_id=?",
+            store.space(),run,tracking);
+        return cases.isEmpty()?null:cases.getFirst();
     }
     private String render(UUID run,String tracking,JsonNode result,Model view,HttpServletRequest request,
             Map<String,Object> caseRecord,boolean prior){
@@ -322,12 +330,18 @@ public class AuditApplicationService {
     }
      @PreAuthorize("hasAnyRole('ADMIN','OWNER','LOGISTICS','REVIEWER')")
     public ResponseEntity<String> download( UUID id) {
-        store.requireCase(id);
-        String draft=store.jdbc().queryForObject("select draft from dispute_case where id=?",String.class,id);
-        return ResponseEntity.ok().header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=dispute.txt").contentType(new MediaType("text","plain",StandardCharsets.UTF_8)).body(Objects.toString(draft,""));
+        String draft;
+        if(disputeRemote()){
+            draft=Objects.toString(disputeRemote.letterData(id).get("draft"),"");
+        }else{
+            store.requireCase(id);
+            draft=Objects.toString(store.jdbc().queryForObject("select draft from dispute_case where id=?",String.class,id),"");
+        }
+        return ResponseEntity.ok().header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=dispute.txt").contentType(new MediaType("text","plain",StandardCharsets.UTF_8)).body(draft);
     }
     private String caseRedirect(UUID id) {
-        var row=store.jdbc().queryForMap("select run_id,tracking_id from dispute_case where id=?",id);
+        Map<String,Object> row=disputeRemote()?disputeRemote.letterData(id)
+            :store.jdbc().queryForMap("select run_id,tracking_id from dispute_case where id=?",id);
         return "redirect:/shipments/"+row.get("run_id")+"/"+row.get("tracking_id");
     }
     private boolean isPublished(UUID run) {

@@ -34,6 +34,7 @@ public class InternalDisputeCaseController {
     public record ReverseRequest(String entry,String reference,BigDecimal amount,String note) {}
     public record EligibleRequest(String inputRevisionId,Integer offset,Integer limit) {}
     public record RegisterRequest(long version,String reference) {}
+    public record ShipmentRequest(String runId,String tracking) {}
     public record SearchRequest(String status,String source,String tracking,String q,String updatedFrom,
             String updatedTo,Integer offset,Integer limit) {}
 
@@ -72,6 +73,39 @@ public class InternalDisputeCaseController {
         String path="/internal/dispute/cases/"+id;
         var tenant=guard.verifyGet(envelope,signature,"DISPUTE_CASE_VIEW",path,"CASE_READ");
         return guard.scoped(tenant,()->cases.detail(tenant,uuid(id,"id")));
+    }
+
+    /* ---------- 宿主详情/队列/工作台只读组合（05-C） ---------- */
+
+    @PostMapping("/internal/dispute/cases/by-shipment")
+    public Object byShipment(@RequestHeader(name=EnvelopeVerifier.HEADER_ENVELOPE,required=false) String envelope,
+            @RequestHeader(name=EnvelopeVerifier.HEADER_SIGNATURE,required=false) String signature,
+            @RequestBody(required=false) String body){
+        var tenant=guard.verify(envelope,signature,"DISPUTE_CASE_BY_SHIPMENT",body,"CASE_READ");
+        var request=parse(body,ShipmentRequest.class);
+        var out=new java.util.LinkedHashMap<String,Object>();
+        out.put("case",guard.scoped(tenant,()->cases.caseRecord(tenant,
+            uuid(request.runId(),"runId"),request.tracking())));
+        return out;
+    }
+
+    @PostMapping("/internal/dispute/cases/prior")
+    public Object prior(@RequestHeader(name=EnvelopeVerifier.HEADER_ENVELOPE,required=false) String envelope,
+            @RequestHeader(name=EnvelopeVerifier.HEADER_SIGNATURE,required=false) String signature,
+            @RequestBody(required=false) String body){
+        var tenant=guard.verify(envelope,signature,"DISPUTE_CASE_PRIOR",body,"CASE_READ");
+        var request=parse(body,ShipmentRequest.class);
+        return Map.of("prior",guard.scoped(tenant,()->cases.prior(tenant,
+            uuid(request.runId(),"runId"),request.tracking())));
+    }
+
+    @PostMapping("/internal/dispute/cases/run-summary")
+    public Object runSummary(@RequestHeader(name=EnvelopeVerifier.HEADER_ENVELOPE,required=false) String envelope,
+            @RequestHeader(name=EnvelopeVerifier.HEADER_SIGNATURE,required=false) String signature,
+            @RequestBody(required=false) String body){
+        var tenant=guard.verify(envelope,signature,"DISPUTE_CASE_RUN_SUMMARY",body,"CASE_READ");
+        var request=parse(body,ShipmentRequest.class);
+        return Map.of("cases",guard.scoped(tenant,()->cases.runCases(tenant,uuid(request.runId(),"runId"))));
     }
 
     @PostMapping("/internal/dispute/cases")

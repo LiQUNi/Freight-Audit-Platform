@@ -16,13 +16,14 @@ public class WorkspaceRepository {
     private final com.example.freightaudit.document.RemoteReplies replies;
     private final IdentityDirectory identity;
     private final boolean remoteEnabled;
+    private final com.example.freightaudit.dispute.DisputeRemote disputeRemote;
     public WorkspaceRepository(JdbcTemplate jdbc,TenantTransactions transactions,
             com.example.freightaudit.document.RemoteDocumentClient remote,
             com.example.freightaudit.document.RemoteReplies replies,
             @org.springframework.beans.factory.annotation.Value("${audit.document.remote-enabled:false}") boolean remoteEnabled,
-            IdentityDirectory identity){
+            IdentityDirectory identity,com.example.freightaudit.dispute.DisputeRemote disputeRemote){
         this.jdbc=jdbc;this.transactions=transactions;this.remote=remote;this.replies=replies;this.remoteEnabled=remoteEnabled;
-        this.identity=identity;
+        this.identity=identity;this.disputeRemote=disputeRemote;
     }
 
     /** 角色只取自已复核的租户上下文（企业成员角色或平台角色），不再查询身份表。 */
@@ -63,7 +64,7 @@ public class WorkspaceRepository {
             out.put("approve",!Set.of("LOGISTICS","VIEWER").contains(role));out.put("write",!role.equals("VIEWER"));
             out.put("datasets",datasets(tenant));
             out.put("runs",jdbc.queryForList("select r.id,r.dataset_id,r.status,r.completed_count,r.created_at,r.error,d.name,d.kind from audit_run r join dataset d on d.space=r.space and d.id=r.dataset_id where r.space=? and d.kind in ('UPS','PARCEL') order by r.created_at desc",space));
-            out.put("cases",jdbc.queryForList("select id,run_id,tracking_id,status,updated_at,version,draft is not null as drafted from dispute_case where space=? order by updated_at desc",space));
+            out.put("cases",List.of());
             out.put("carriers",jdbc.queryForList("select code,name from carrier where space=? order by code",space));
             if(dataset!=null)out.put("data",MAPPER.convertValue(parse(jdbc.queryForObject("select body::text from dataset where space=? and id=?",String.class,space,dataset)),Map.class));
             if(!role.equals("VIEWER"))out.put("extractions",jdbc.queryForList("select id,filename,status,created_at from extraction where space=? order by created_at desc",space));
@@ -72,6 +73,16 @@ public class WorkspaceRepository {
             }
             return out;
         });
+        // 案件列表来自 dispute（每请求只读一次）；dispute 故障只影响该字段并标记，不返回陈旧金额。
+        if(disputeRemote!=null&&disputeRemote.enabled()){
+            try{result.put("cases",disputeRemote.cases());}
+            catch(RuntimeException unavailable){result.put("cases",List.of());result.put("casesUnavailable",true);}
+        }else{
+            result.put("cases",transactions.read(tenant,()->jdbc.queryForList("""
+                select id,run_id,tracking_id,status,updated_at,version,draft is not null as drafted
+                from dispute_case where space=? order by updated_at desc
+                """,tenant.tenant())));
+        }
         // 平台用户列表由 identity 目录提供；身份服务故障只影响该列表，不拖垮工作台其他查询。
         if(role(tenant).equals("ADMIN")){
             try{result.put("users",identity.users(tenant.actor()));}

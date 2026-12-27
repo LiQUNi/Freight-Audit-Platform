@@ -28,9 +28,12 @@ public class QueueComposer {
     private final ChineseLabels zh;
     private final Clock clock;
     private final boolean enabled;
+    private final com.example.freightaudit.dispute.DisputeRemote disputeRemote;
     public QueueComposer(AuditServiceClient client,AuditReplies replies,JdbcTemplate jdbc,ChineseLabels zh,Clock clock,
+            com.example.freightaudit.dispute.DisputeRemote disputeRemote,
             @Value("${audit.remote.enabled:false}") boolean enabled){
-        this.client=client;this.replies=replies;this.jdbc=jdbc;this.zh=zh;this.clock=clock;this.enabled=enabled;
+        this.client=client;this.replies=replies;this.jdbc=jdbc;this.zh=zh;this.clock=clock;
+        this.disputeRemote=disputeRemote;this.enabled=enabled;
     }
     public boolean remote(){return enabled&&client.enabled();}
 
@@ -101,9 +104,17 @@ public class QueueComposer {
         return out;
     }
 
-    /** 读取本地案件与登记：sent 只来自案件状态或登记引用，不用事件缓存推断。 */
+    /** 读取案件与登记：sent 只来自案件状态或登记引用，不用事件缓存推断；V3-05-C 起来自 dispute。 */
     private Map<String,CaseState> cases(TenantContext tenant,UUID run){
         var out=new HashMap<String,CaseState>();
+        if(disputeRemote!=null&&disputeRemote.enabled()){
+            for(var row:disputeRemote.runCases(run)){
+                out.put(String.valueOf(row.get("tracking_id")),new CaseState(
+                    ((Number)row.get("version")).longValue(),String.valueOf(row.get("status")),
+                    Boolean.TRUE.equals(row.get("sent"))));
+            }
+            return out;
+        }
         for(var row:jdbc.queryForList("""
             select c.tracking_id,c.version,c.status,
               (k.case_id is not null or c.status='DISPUTE_SENT') as sent

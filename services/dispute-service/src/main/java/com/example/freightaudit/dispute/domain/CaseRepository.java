@@ -34,7 +34,7 @@ public class CaseRepository {
         select c.id,c.status,c.case_source,c.version,c.updated_at,c.title,c.created_by,c.submitted_by,
          c.returned_reason,c.approved_by,c.approved_at,c.registered_at,c.registered_reference,
          c.closed_at,c.close_reason,c.reopened_at,c.reopen_reason,c.tracking_snapshot,c.tracking_id,c.run_id,
-         c.origin,c.space,
+         c.origin,c.space,c.draft is not null as drafted,
          coalesce(c.claim_amount,c.requested_amount,0) as claim,
          coalesce(c.currency,c.requested_currency) as currency,
          d.accepted,d.rejected,d.reference as decision_reference,
@@ -643,6 +643,34 @@ public class CaseRepository {
                 "paid",paid.toPlainString(),"reason",cleanReason,"version",version+1));
             return null;
         });
+    }
+
+    /** 详情页只读投影：按 批次+运单 取唯一案件（LEGACY 与 RELATION 共用），无记录返回 null。 */
+    public Map<String,Object> caseRecord(TenantContext tenant,UUID run,String tracking){
+        return transactions.read(tenant,()->{
+            var rows=db.queryForList("select * from dispute_case where space=? and run_id=? and tracking_id=?",
+                tenant.tenant(),run,tracking);
+            return rows.isEmpty()?null:rows.getFirst();
+        });
+    }
+
+    /** 详情页“是否已登记”：只看本库登记事实，不用事件或状态推断。 */
+    public boolean prior(TenantContext tenant,UUID run,String tracking){
+        return Boolean.TRUE.equals(transactions.read(tenant,()->db.queryForObject("""
+            select exists(select 1 from claim_registration k
+              join dispute_case c on c.space=k.space and c.id=k.case_id
+              where k.space=? and c.run_id=? and c.tracking_id=?)
+            """,Boolean.class,tenant.tenant(),run,tracking)));
+    }
+
+    /** 队列/工作台叠加所需的案件状态（按运单）：sent 只来自登记或已登记提交。 */
+    public List<Map<String,Object>> runCases(TenantContext tenant,UUID run){
+        return transactions.read(tenant,()->db.queryForList("""
+            select c.tracking_id,c.version,c.status,
+              (exists(select 1 from claim_registration k where k.space=c.space and k.case_id=c.id)
+                or c.status='DISPUTE_SENT') as sent
+            from dispute_case c where c.space=? and c.run_id=?
+            """,tenant.tenant(),run));
     }
 
     /* ---------- helpers ---------- */

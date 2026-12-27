@@ -93,7 +93,7 @@ class QueueComposerTest {
         JdbcTemplate jdbc=mock(JdbcTemplate.class);
         when(jdbc.queryForList(anyString(),any(Object[].class))).thenReturn(cases);
         var clock=Clock.fixed(Instant.parse("2026-12-27T00:00:00Z"),ZoneOffset.UTC);
-        return new QueueComposer(client,new AuditReplies(),jdbc,new ChineseLabels(),clock,true);
+        return new QueueComposer(client,new AuditReplies(),jdbc,new ChineseLabels(),clock,null,true);
     }
     private static Map<String,Object> row(String tracking){
         var row=new LinkedHashMap<String,Object>();

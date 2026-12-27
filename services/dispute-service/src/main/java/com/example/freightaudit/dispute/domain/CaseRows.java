@@ -32,6 +32,7 @@ public final class CaseRows {
         out.put("decision_reference",row.get("decision_reference"));
         out.put("paid",row.get("paid"));
         out.put("allocations",row.get("allocations"));
+        out.put("drafted",row.get("drafted"));
         decorate(out);
         return out;
     }

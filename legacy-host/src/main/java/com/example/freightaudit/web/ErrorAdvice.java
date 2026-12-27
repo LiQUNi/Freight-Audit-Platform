@@ -35,6 +35,14 @@ public class ErrorAdvice {
     ResponseEntity<?> auditDenied(com.example.freightaudit.auditremote.AuditDeniedException error,jakarta.servlet.http.HttpServletRequest request) {
         return response(error.status(),Objects.toString(error.getMessage(),"audit 拒绝了本次操作"),request);
     }
+    @ExceptionHandler(com.example.freightaudit.disputeremote.DisputeUnavailableException.class)
+    ResponseEntity<?> disputeUnavailable(com.example.freightaudit.disputeremote.DisputeUnavailableException error,jakarta.servlet.http.HttpServletRequest request) {
+        return response(503,Objects.toString(error.getMessage(),"dispute 服务不可用，请稍后重试"),request);
+    }
+    @ExceptionHandler(com.example.freightaudit.disputeremote.DisputeDeniedException.class)
+    ResponseEntity<?> disputeDenied(com.example.freightaudit.disputeremote.DisputeDeniedException error,jakarta.servlet.http.HttpServletRequest request) {
+        return response(error.status(),Objects.toString(error.getMessage(),"dispute 拒绝了本次操作"),request);
+    }
     @ExceptionHandler(ConcurrentModificationException.class)
     ResponseEntity<?> conflict(ConcurrentModificationException error) { return ResponseEntity.status(409).body(Map.of("detail",error.getMessage())); }
     @ExceptionHandler(org.springframework.dao.DataAccessException.class)
