@@ -67,6 +67,43 @@ public class InternalClaimController {
         return claims.query(context(verified),claimKey);
     }
 
+    /* ---------- dispute 只读来源快照（05-B）：只验信封与摘要，不做角色裁决 ---------- */
+
+    @PostMapping("/internal/audit/claims/snapshot")
+    public Map<String,Object> snapshot(
+            @RequestHeader(name=EnvelopeVerifier.HEADER_ENVELOPE,required=false) String envelope,
+            @RequestHeader(name=EnvelopeVerifier.HEADER_SIGNATURE,required=false) String signature,
+            @RequestBody(required=false) String body){
+        var verified=verify(envelope,signature,"AUDIT_CLAIM_SNAPSHOT",body);
+        var json=Json.parse(body);
+        return claims.assessmentSnapshot(context(verified),uuid(json.path("assessmentId").asText(""),"assessmentId"));
+    }
+
+    @PostMapping("/internal/audit/claims/result-snapshot")
+    public Map<String,Object> resultSnapshot(
+            @RequestHeader(name=EnvelopeVerifier.HEADER_ENVELOPE,required=false) String envelope,
+            @RequestHeader(name=EnvelopeVerifier.HEADER_SIGNATURE,required=false) String signature,
+            @RequestBody(required=false) String body){
+        var verified=verify(envelope,signature,"AUDIT_RESULT_SNAPSHOT",body);
+        var json=Json.parse(body);
+        String tracking=json.path("tracking").asText("");
+        if(tracking.isBlank()||tracking.length()>120)throw AuditApiException.validation("运单号无效");
+        return claims.resultSnapshot(context(verified),uuid(json.path("runId").asText(""),"runId"),tracking);
+    }
+
+    @PostMapping("/internal/audit/claims/eligibility")
+    public Map<String,Object> eligibility(
+            @RequestHeader(name=EnvelopeVerifier.HEADER_ENVELOPE,required=false) String envelope,
+            @RequestHeader(name=EnvelopeVerifier.HEADER_SIGNATURE,required=false) String signature,
+            @RequestBody(required=false) String body){
+        var verified=verify(envelope,signature,"AUDIT_ELIGIBILITY_PAGE",body);
+        var json=Json.parse(body);
+        UUID input=uuid(json.path("inputRevisionId").asText(""),"inputRevisionId");
+        int offset=json.path("offset").asInt(0),limit=json.path("limit").asInt(200);
+        if(offset<0||limit<1||limit>200)throw AuditApiException.validation("分页范围无效");
+        return claims.eligibilityPage(context(verified),input,offset,limit);
+    }
+
     private VerifiedEnvelope verify(String envelope,String signature,String action,String body){
         var verified=verifier.verify(envelope,signature,action);
         requireDigest(verified,EnvelopeVerifier.sha256((body==null?"":body).getBytes(StandardCharsets.UTF_8)));

@@ -80,8 +80,19 @@ A 的代价：每次动作多一次内部验证与签名校验；收益是可关
 | CASE_APPROVE/RETURN/REGISTER/DECISION/CLOSE | REVIEWER/OWNER/ADMIN | 复核与登记 |
 | CASE_PAYMENT/REVERSE | CASHIER/OWNER/ADMIN | 到账/冲正 |
 | RECOVERY_READ | 空间成员（企业按角色） | 核销查询 |
+| CASE_READ | 空间成员 | 案件列表/筛选/详情/可建案分页（05 新增） |
+| CASE_UPDATE / CASE_REOPEN | LOGISTICS/OWNER/ADMIN | 改案/撤回批准（05 新增） |
+| CASE_CANCEL | LOGISTICS/REVIEWER/OWNER/ADMIN | 取消未登记案件（05 新增） |
+| RECOVERY_RETURN | REVIEWER/ADMIN | 兼容核销退回标记（05 新增） |
+| REFUND_IMPORT | CASHIER/OWNER/ADMIN | 到账批量导入（05 新增） |
+| LEGACY_CASE_OPEN / LEGACY_CASE_EDIT | ADMIN/OWNER/LOGISTICS/REVIEWER | LEGACY 建案与函件保存（05 新增） |
+| LEGACY_CASE_SUBMIT | ADMIN/OWNER/REVIEWER | LEGACY 登记提交（05 新增） |
+| LEGACY_CASE_READ | ADMIN/OWNER/LOGISTICS/REVIEWER | 函件下载（05 新增） |
 
 动作只是入口条件；收费行身份、`difference`、金额上限、自审禁止、LEGACY 限制仍由业务服务本地守卫。
+V3-05 的 CASE_READ/UPDATE/CANCEL/REOPEN 与 LEGACY 四类动作由 dispute 服务调用 identity 复核，角色语义与宿主原
+`@PreAuthorize`/`requireRole` 一致（见 [V3-05-A 报告](../evidence/V3-05-A-report.md) §3.3）；`CASE_SUBMIT` 仍只
+覆盖关系案件送审，LEGACY 登记使用 `LEGACY_CASE_SUBMIT`，因为宿主原来的提交角色范围更窄。
 
 ## 5. 校验时点（每点都必须可拒绝）
 

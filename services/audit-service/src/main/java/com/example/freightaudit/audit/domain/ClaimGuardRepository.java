@@ -2,6 +2,7 @@ package com.example.freightaudit.audit.domain;
 
 import static com.example.freightaudit.audit.Json.write;
 
+import com.example.freightaudit.audit.Json;
 import com.example.freightaudit.audit.security.AuditApiException;
 import com.example.freightaudit.audit.security.TenantContext;
 import com.example.freightaudit.audit.security.TenantScope;
@@ -184,6 +185,152 @@ public class ClaimGuardRepository {
                 String.valueOf(guard.get("guard_token")),((Number)guard.get("source_version")).longValue(),
                 instant(guard.get("expires_at")),uuidOf(guard.get("bound_case_id")));
         });
+    }
+
+    /* ---------- dispute 只读来源快照（05-B） ---------- */
+
+    /**
+     * 稳定收费身份 + 已发布评估快照：只返回事实，不做资格裁决（裁决在 acquire）。
+     * dispute 在本地事务内把该快照写成差额/案件列，之后不再 JOIN 本库。
+     */
+    public Map<String,Object> assessmentSnapshot(TenantContext tenant,UUID assessmentId){
+        return scope.read(tenant,()->{
+            var rows=db.queryForList("""
+                select a.id as assessment_id,a.run_id,a.difference,a.currency,a.calculation_state,a.quality,
+                 a.eligibility,a.expected_charge_id,cr.id as charge_revision_id,cr.revision,cr.fee_code,
+                 cr.original_amount,cr.original_tracking,cr.shipment_id,cl.id as charge_line_id,
+                 cl.identity_status,cl.source_version,cl.external_line_id,
+                 coalesce(st.statement_number,cl.statement_number) as statement_number,
+                 ps.tracking_normalized,r.status as run_status
+                from charge_assessment a
+                join audit_run r on r.space=a.space and r.id=a.run_id
+                join charge_revision cr on cr.space=a.space and cr.id=a.charge_revision_id
+                join charge_line cl on cl.space=cr.space and cl.id=cr.charge_line_id
+                left join carrier_statement st on st.space=cl.space and st.id=cl.statement_id
+                left join parcel_shipment ps on ps.space=cr.space and ps.id=cr.shipment_id
+                where a.space=? and a.id=?
+                """,tenant.space(),assessmentId);
+            if(rows.isEmpty())throw AuditApiException.notFound("评估或来源收费不可见");
+            var row=rows.getFirst();
+            var out=new LinkedHashMap<String,Object>();
+            out.put("schemaVersion","1.0");
+            out.put("assessmentId",String.valueOf(row.get("assessment_id")));
+            out.put("runId",String.valueOf(row.get("run_id")));
+            out.put("runStatus",String.valueOf(row.get("run_status")));
+            out.put("chargeLineId",String.valueOf(row.get("charge_line_id")));
+            out.put("identityStatus",String.valueOf(row.get("identity_status")));
+            out.put("sourceVersion",((Number)row.get("source_version")).longValue());
+            out.put("chargeRevisionId",row.get("charge_revision_id")==null?null:String.valueOf(row.get("charge_revision_id")));
+            out.put("revision",row.get("revision"));
+            out.put("feeCode",row.get("fee_code")==null?"":String.valueOf(row.get("fee_code")));
+            out.put("originalAmount",amount(row.get("original_amount")));
+            out.put("originalTracking",row.get("original_tracking")==null?"":String.valueOf(row.get("original_tracking")));
+            out.put("shipmentId",row.get("shipment_id")==null?null:String.valueOf(row.get("shipment_id")));
+            out.put("trackingNormalized",row.get("tracking_normalized")==null?"":String.valueOf(row.get("tracking_normalized")));
+            out.put("externalLineId",row.get("external_line_id")==null?"":String.valueOf(row.get("external_line_id")));
+            out.put("statementNumber",row.get("statement_number")==null?"":String.valueOf(row.get("statement_number")));
+            out.put("difference",amount(row.get("difference")));
+            out.put("currency",String.valueOf(row.get("currency")));
+            out.put("calculationState",String.valueOf(row.get("calculation_state")));
+            out.put("quality",String.valueOf(row.get("quality")));
+            out.put("eligibility",String.valueOf(row.get("eligibility")));
+            Object expected=row.get("expected_charge_id");
+            out.put("expectedChargeId",expected==null?null:String.valueOf(expected));
+            out.put("obligationKey",expected==null?"DUPLICATE":String.valueOf(expected));
+            return out;
+        });
+    }
+
+    /** LEGACY 结果快照：run 状态、可申诉金额/币种、质量问题、登记指纹（同 body 的 sha256）。 */
+    public Map<String,Object> resultSnapshot(TenantContext tenant,UUID run,String tracking){
+        return scope.read(tenant,()->{
+            var rows=db.queryForList("""
+                select r.status as run_status,s.recoverable,s.currency,s.status as result_status,
+                 s.claim_fingerprint,coalesce(s.body->'qualityIssues','[]'::jsonb)::text as quality_issues
+                from audit_run r join shipment_result s on s.run_id=r.id
+                where r.space=? and r.id=? and s.tracking_id=?
+                """,tenant.space(),run,tracking);
+            if(rows.isEmpty())throw AuditApiException.notFound("运单结果不可见");
+            var row=rows.getFirst();
+            String fingerprint=String.valueOf(row.get("claim_fingerprint"));
+            var out=new LinkedHashMap<String,Object>();
+            out.put("schemaVersion","1.0");
+            out.put("runId",run.toString());
+            out.put("tracking",tracking);
+            out.put("runStatus",String.valueOf(row.get("run_status")));
+            out.put("resultStatus",String.valueOf(row.get("result_status")));
+            out.put("recoverable",amount(row.get("recoverable")));
+            out.put("currency",String.valueOf(row.get("currency")));
+            out.put("claimFingerprint",fingerprint);
+            out.put("evidenceDigest",fingerprint);
+            out.put("qualityIssues",Json.parse(String.valueOf(row.get("quality_issues"))));
+            return out;
+        });
+    }
+
+    /**
+     * 可建案收费行分页：只给评估/收费/交运事实，额度（已确认、已占用）由 dispute 本地计算。
+     * 与宿主旧口径一致：取该输入修订最新一个 COMPLETED 批次，按运单号分页后取 ELIGIBLE 行。
+     */
+    public Map<String,Object> eligibilityPage(TenantContext tenant,UUID input,int offset,int limit){
+        return scope.read(tenant,()->{
+            var runs=db.queryForList("""
+                select id from audit_run where space=? and input_revision_id=? and status='COMPLETED'
+                order by created_at desc limit 1
+                """,UUID.class,tenant.space(),input);
+            var out=new LinkedHashMap<String,Object>();
+            out.put("schemaVersion","1.0");
+            out.put("inputRevisionId",input.toString());
+            if(runs.isEmpty()){
+                out.put("rows",List.of());
+                return out;
+            }
+            var rows=db.queryForList("""
+                select a.id as assessment_id,a.run_id,cr.charge_line_id,a.difference,a.currency,a.expected_charge_id,
+                 cr.id as charge_revision_id,cr.fee_code,cr.original_amount,cr.original_tracking,cr.shipment_id,
+                 ps.tracking_normalized,cl.external_line_id,
+                 coalesce(st.statement_number,cl.statement_number) as statement_number
+                from charge_assessment a
+                join charge_revision cr on cr.space=a.space and cr.id=a.charge_revision_id
+                join charge_line cl on cl.space=cr.space and cl.id=cr.charge_line_id
+                left join carrier_statement st on st.space=cl.space and st.id=cl.statement_id
+                left join parcel_shipment ps on ps.space=cr.space and ps.id=cr.shipment_id
+                where a.space=? and a.run_id=? and a.eligibility='ELIGIBLE' and a.charge_revision_id is not null
+                 and cr.shipment_id in (
+                   select v.shipment_id from parcel_shipment_revision v
+                   where v.space=a.space and v.input_revision_id=?
+                   order by v.tracking_normalized limit ? offset ?)
+                order by cr.original_tracking,cr.fee_code
+                """,tenant.space(),runs.getFirst(),input,limit,offset);
+            var items=new java.util.ArrayList<Map<String,Object>>();
+            for(var row:rows){
+                var item=new LinkedHashMap<String,Object>();
+                item.put("assessmentId",String.valueOf(row.get("assessment_id")));
+                item.put("runId",String.valueOf(row.get("run_id")));
+                item.put("chargeLineId",String.valueOf(row.get("charge_line_id")));
+                item.put("chargeRevisionId",row.get("charge_revision_id")==null?null:String.valueOf(row.get("charge_revision_id")));
+                item.put("difference",amount(row.get("difference")));
+                item.put("currency",String.valueOf(row.get("currency")));
+                Object expected=row.get("expected_charge_id");
+                item.put("expectedChargeId",expected==null?null:String.valueOf(expected));
+                item.put("obligationKey",expected==null?"DUPLICATE":String.valueOf(expected));
+                item.put("feeCode",row.get("fee_code")==null?"":String.valueOf(row.get("fee_code")));
+                item.put("originalAmount",amount(row.get("original_amount")));
+                item.put("originalTracking",row.get("original_tracking")==null?"":String.valueOf(row.get("original_tracking")));
+                item.put("shipmentId",row.get("shipment_id")==null?null:String.valueOf(row.get("shipment_id")));
+                item.put("trackingNormalized",row.get("tracking_normalized")==null?"":String.valueOf(row.get("tracking_normalized")));
+                item.put("externalLineId",row.get("external_line_id")==null?"":String.valueOf(row.get("external_line_id")));
+                item.put("statementNumber",row.get("statement_number")==null?"":String.valueOf(row.get("statement_number")));
+                items.add(item);
+            }
+            out.put("rows",items);
+            return out;
+        });
+    }
+
+    private static String amount(Object value){
+        if(value==null)return null;
+        return value instanceof BigDecimal decimal?decimal.toPlainString():new BigDecimal(value.toString()).toPlainString();
     }
 
     /* ---------- helpers ---------- */

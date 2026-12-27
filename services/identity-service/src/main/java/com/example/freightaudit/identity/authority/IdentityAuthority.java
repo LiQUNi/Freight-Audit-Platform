@@ -23,7 +23,7 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class IdentityAuthority {
-    /** 01 冻结的 24 个动作；新增动作必须先改契约再由本表放行。 */
+    /** 01 冻结的 24 个动作 + V3-05 dispute 新增 10 个；新增动作必须先改契约再由本表放行。 */
     public static final Map<String,Set<String>> ACTIONS=Map.ofEntries(
         Map.entry("DOCUMENT_UPLOAD",Set.of("OWNER","ADMIN","MANAGER","LOGISTICS")),
         Map.entry("DOCUMENT_STATUS",Set.of("OWNER","ADMIN","MANAGER","LOGISTICS","REVIEWER")),
@@ -48,7 +48,17 @@ public class IdentityAuthority {
         Map.entry("CASE_CLOSE",Set.of("REVIEWER","OWNER","ADMIN")),
         Map.entry("CASE_PAYMENT",Set.of("CASHIER","OWNER","ADMIN")),
         Map.entry("CASE_REVERSE",Set.of("CASHIER","OWNER","ADMIN")),
-        Map.entry("RECOVERY_READ",Set.of("OWNER","ADMIN","MANAGER","LOGISTICS","REVIEWER","CASHIER","VIEWER")));
+        Map.entry("RECOVERY_READ",Set.of("OWNER","ADMIN","MANAGER","LOGISTICS","REVIEWER","CASHIER","VIEWER")),
+        Map.entry("CASE_READ",Set.of("OWNER","ADMIN","MANAGER","LOGISTICS","REVIEWER","CASHIER","VIEWER")),
+        Map.entry("CASE_UPDATE",Set.of("LOGISTICS","OWNER","ADMIN")),
+        Map.entry("CASE_CANCEL",Set.of("LOGISTICS","REVIEWER","OWNER","ADMIN")),
+        Map.entry("CASE_REOPEN",Set.of("LOGISTICS","OWNER","ADMIN")),
+        Map.entry("RECOVERY_RETURN",Set.of("REVIEWER","ADMIN")),
+        Map.entry("REFUND_IMPORT",Set.of("CASHIER","OWNER","ADMIN")),
+        Map.entry("LEGACY_CASE_OPEN",Set.of("ADMIN","OWNER","LOGISTICS","REVIEWER")),
+        Map.entry("LEGACY_CASE_EDIT",Set.of("ADMIN","OWNER","LOGISTICS","REVIEWER")),
+        Map.entry("LEGACY_CASE_SUBMIT",Set.of("ADMIN","OWNER","REVIEWER")),
+        Map.entry("LEGACY_CASE_READ",Set.of("ADMIN","OWNER","LOGISTICS","REVIEWER")));
 
     private final JdbcTemplate jdbc;
     private final EnvelopeVerifier verifier;
