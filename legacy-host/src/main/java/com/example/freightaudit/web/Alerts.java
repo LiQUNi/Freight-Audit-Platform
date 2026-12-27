@@ -28,7 +28,7 @@ public class Alerts {
     }
 
     @PostMapping("/api/alerts/{id}/resolve")
-    @PreAuthorize("hasAnyRole('OWNER','ADMIN')")
+    @PreAuthorize("hasAnyRole('OWNER','ADMIN','MANAGER')")
     Map<String,Object> resolve(@PathVariable UUID id,@RequestParam(required=false) String note){
         var tenant=access.current();
         if(note!=null&&note.length()>300)throw new IllegalArgumentException("处理说明不能超过300字");

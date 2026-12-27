@@ -17,6 +17,13 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.testcontainers.containers.PostgreSQLContainer;
 
 class CaseWorkflowTest {
+    @Test void alertsResolveAllowsOrganizationManagerRole(){
+        var resolve=Arrays.stream(com.example.freightaudit.web.Alerts.class.getDeclaredMethods())
+            .filter(m->m.getName().equals("resolve")).findFirst().orElseThrow();
+        var pre=resolve.getAnnotation(org.springframework.security.access.prepost.PreAuthorize.class);
+        assertNotNull(pre);
+        assertTrue(pre.value().contains("'MANAGER'"),"organization creator role MANAGER must be able to resolve alerts: "+pre.value());
+    }
     @Test void casesAllocateOnceApproveSeparatelyAndReopenOnReversal() throws Exception {
         try(var pg=new PostgreSQLContainer<>("postgres:16-alpine").withDatabaseName("r4_case_workflow")){
             pg.start();
@@ -223,6 +230,65 @@ class CaseWorkflowTest {
                     long oldVersion=((Number)cases.detail(legacy).get("version")).longValue();
                     cases.close(legacy,oldVersion,"旧案结清");
                     assertEquals("CLOSED",cases.detail(legacy).get("status"));
+                    SecurityContextHolder.clearContext();
+                }finally{SecurityContextHolder.clearContext();com.example.freightaudit.security.IdentityContext.clear();}
+            }
+        }
+    }
+
+    @Test void remoteSettlementRejectionRaisesDurableAlert() throws Exception {
+        try(var pg=new PostgreSQLContainer<>("postgres:16-alpine").withDatabaseName("r4_remote_alert")){
+            pg.start();
+            Flyway.configure().dataSource(pg.getJdbcUrl(),pg.getUsername(),pg.getPassword()).load().migrate();
+            try(var owner=pool(pg,pg.getUsername(),pg.getPassword())){
+                var admin=new JdbcTemplate(owner);
+                String password=UUID.randomUUID().toString();
+                admin.execute("create role remote_alert_runtime login password '"+password+"' nosuperuser nobypassrls");
+                admin.execute("grant usage on schema public to remote_alert_runtime");
+                admin.execute("grant select,insert,update,delete on all tables in schema public to remote_alert_runtime");
+                admin.execute("grant usage,select on all sequences in schema public to remote_alert_runtime");
+                admin.execute("grant execute on all functions in schema public to remote_alert_runtime");
+                accounts(admin);
+                var fixture=fixture(admin,"user:alice");
+                try(var runtime=pool(pg,"remote_alert_runtime",password);var scoped=new TenantDataSource(runtime)){
+                    var jdbc=new JdbcTemplate(scoped);
+                    var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
+                    var alerts=new AlertRepository(jdbc,new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+                    var repository=new CaseRepository(jdbc,
+                        new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access),
+                        new org.mybatis.spring.SqlSessionTemplate(
+                            com.example.freightaudit.security.MyBatisPersistenceConfiguration.sessionFactory(scoped))
+                            .getMapper(com.example.freightaudit.dispute.mapper.CaseQueryMapper.class));
+                    var local=new CaseApplicationService(repository,access,alerts);
+                    var remote=new DisputeRemote(null,null,null){
+                        @Override public boolean enabled(){return true;}
+                        @Override public Map<String,Object> close(UUID id,long version,String reason){
+                            throw new com.example.freightaudit.disputeremote.DisputeDeniedException(400,"净到账与认可金额不一致");
+                        }
+                        @Override public Map<String,Object> payment(UUID id,String reference,BigDecimal amount,String note){
+                            throw new com.example.freightaudit.disputeremote.DisputeDeniedException(400,"超额到账");
+                        }
+                    };
+                    var service=new CaseApplicationService(repository,access,alerts,remote);
+                    login("alice",null,null);
+                    UUID caseId=(UUID)local.create((UUID)fixture.get("assessment"),null,"远程告警案件","远程拒绝告警").get("id");
+                    local.submit(caseId,0);
+                    local.approve(caseId,1);
+                    local.register(caseId,2,"REMOTE-REG");
+                    local.decision(caseId,"REMOTE-ACK",money("8.00"),"认可");
+                    assertThrows(com.example.freightaudit.disputeremote.DisputeDeniedException.class,
+                        ()->service.payment(caseId,"R-PAY",money("9.00"),"超额"));
+                    assertThrows(com.example.freightaudit.disputeremote.DisputeDeniedException.class,
+                        ()->service.close(caseId,4,"未收齐"));
+                    assertEquals(1,jdbc.queryForObject("""
+                        select count(*) from audit_alert where space='user:alice' and business_id=? and code='SETTLEMENT_REJECTED'
+                        """,Integer.class,caseId.toString()));
+                    assertEquals(2,jdbc.queryForObject("""
+                        select occurrences from audit_alert where space='user:alice' and business_id=? and code='SETTLEMENT_REJECTED'
+                        """,Integer.class,caseId.toString()));
+                    assertEquals("close",jdbc.queryForObject("""
+                        select detail->>'operation' from audit_alert where space='user:alice' and business_id=? and code='SETTLEMENT_REJECTED'
+                        """,String.class,caseId.toString()));
                     SecurityContextHolder.clearContext();
                 }finally{SecurityContextHolder.clearContext();com.example.freightaudit.security.IdentityContext.clear();}
             }

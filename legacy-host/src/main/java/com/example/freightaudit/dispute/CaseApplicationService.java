@@ -113,7 +113,10 @@ public class CaseApplicationService {
             return remote()?remote.payment(id,reference,amount,note)
                 :repository.payment(access.current(),id,reference,amount,note);
         }catch(IllegalArgumentException rejected){
-            reject(id,"payment",rejected);
+            reject(id,"payment",rejected.getMessage());
+            throw rejected;
+        }catch(RuntimeException rejected){
+            if(DisputeRemote.deniedByRemote(rejected))reject(id,"payment",rejected.getMessage());
             throw rejected;
         }
     }
@@ -130,16 +133,19 @@ public class CaseApplicationService {
             if(remote())return remote.close(id,version,reason);
             repository.close(access.current(),id,version,reason);return Map.of("ok",true);
         }catch(IllegalArgumentException rejected){
-            reject(id,"close",rejected);
+            reject(id,"close",rejected.getMessage());
+            throw rejected;
+        }catch(RuntimeException rejected){
+            if(DisputeRemote.deniedByRemote(rejected))reject(id,"close",rejected.getMessage());
             throw rejected;
         }
     }
     /** D10: a settlement rejection is durable and traceable, not only a toast message. */
-    private void reject(UUID id,String operation,IllegalArgumentException rejected){
+    private void reject(UUID id,String operation,String message){
         if(alerts==null)return;
         try{
             alerts.raise(access.current(),"CASE",id.toString(),"SETTLEMENT_REJECTED","WARNING",
-                "核销被拒绝："+rejected.getMessage(),Map.of("operation",operation));
+                "核销被拒绝："+message,Map.of("operation",operation));
         }catch(Exception ignored){
             // The original business rejection stays authoritative.
         }
