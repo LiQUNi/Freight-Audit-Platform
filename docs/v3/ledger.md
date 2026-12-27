@@ -16,6 +16,8 @@
 
 **2026-12-26 新增授权（V3-03/04/05，连续三阶段）**：用户原文“现在授权完整执行 V3-03，V3-04,V3-05阶段开发，全部完成后停止”。V3-02 已 PASSED（本地提交 `abbdd50`）。据此 V3-03→V3-04→V3-05 顺序实施，每阶段含其 plan 全部批次与门禁后的**本地提交**；不含 push/merge/tag/release/部署用户实例/真实外发/付费模型调用/真实退款。执行 base：`abbdd50`（分支 `v3/microservices`，工作区干净）。阶段顺序不可跳过：前一阶段未 PASSED 不进入下一阶段；全部三阶段完成后停止，不自动进入 V3-06。本授权允许创建 `services/identity-service`、`services/audit-service`、`services/dispute-service`、访问入口模块及其本域迁移/测试；仍不改 V1～V51 历史迁移 checksum、不改 AUTH/FIN 的产品语义（撤权即时性、重登、币种/金额政策）。
 
+**2026-12-27 新增授权（V3-06）**：用户原文“完整授权06阶段，完整完成06所有后才能停止”。V3-05 已 PASSED（本地提交 `8058e97`）。据此 V3-06 进入实施，授权含 A→B→C→D 全部批次与门禁后的**本地提交**，不含 push/merge/tag/release/部署用户实例/真实外发/付费模型调用/真实退款。执行 base：`8058e97`（分支 `v3/microservices`，工作区干净）。本阶段允许新增交付脚本/Compose/IDEA 配置/文档与隔离演练所需的最小技术改动（如服务 bootstrap-only 一次性迁移模式），不改 V1～V51 历史迁移 checksum、不改产品金额/权限/状态机语义。
+
 ## 2. 阶段与固定小批次
 
 | 阶段 | 小批次顺序 | 授权 | 实施状态 | 验收/证据/实际commit |
@@ -26,9 +28,9 @@
 | V3-03 | A→B→C→D | 2026-12-26 完整阶段（含本地提交） | PASSED | 见 §10 | 完成 |
 | V3-04 | A→B→C→D→E | 2026-12-26 连续授权（含本地提交） | PASSED（含未覆盖项） | A/B/C/D/E 全部执行；E 在隔离多进程环境验证默认切换、503 不变量、回退、浏览器、1/2/4 执行者与 Rabbit；全量回归 295/0F/0E/8S；本地提交 `e49ba84`；**7 项出口未覆盖，留待 V3-05/后续决策（见 §11 E 行）** | A `docs/v3/evidence/V3-04-A-{work-card,report}.md`；B 见 §11；C/D/E 见 [C](evidence/V3-04-C-report.md) / [D](evidence/V3-04-D-report.md) / [E](evidence/V3-04-E-report.md) |
 | V3-05 | A→B→C→D→E | 2026-12-26 连续授权（含本地提交）；2026-12-27 追加“全部补齐” | PASSED | A 设计/盘点、B 落地 `services/dispute-service`、C 宿主默认远程组合、D 迁移/对账/单写切换、E 验收补齐：见 §12 与 [A 报告](evidence/V3-05-A-report.md)/[B 报告](evidence/V3-05-B-report.md)/[C 报告](evidence/V3-05-C-report.md)/[D 报告](evidence/V3-05-D-report.md)/[E 报告](evidence/V3-05-E-report.md)；05-01～05-10 逐条 PASS（映射见 E 报告 §4） |
-| V3-06 | A→B→C→D | 未授权 | NOT_STARTED | 未执行 / 无 / 无 |
+| V3-06 | A→B→C→D | 2026-12-27 完整阶段（含本地提交） | IN_PROGRESS | A 完成（[工作卡](evidence/V3-06-A-work-card.md)/[报告](evidence/V3-06-A-report.md)，实现提交 `1ca523e`）；B 进行中；见 §13 |
 
-当前实施批次：**V3-05-E 完成，05 阶段全部验收收口**（A/B/C/D/E 全部完成并本地提交；V3-06 未授权）。阶段 base 为 V3-04 文档收口 HEAD `85be2a6`（分支 `v3/microservices`）。05 交付：dispute 服务成为资金事实唯一写者（9 表 + `recovery_balance` 视图 + FORCE RLS + FIN 准入 + `claim_binding`/`binding_work` 重试），宿主默认远程并从 dispute 只读组合，迁移脚本幂等、15 项对账全零、宿主写权限撤销后新写只落 dispute；E 批补齐并发到账/冲正至多一次/结案守恒/结案后冲正重开、跨 run 占用与过期许可、乱序重复请求收敛、关系型差额/分配行级迁移、回款后回退恢复、契约版本门禁、文档停机并行、多进程金额竞争与单写边界反证、浏览器全链。后续（不在 05 验收内）：生产切换演练、宿主旧表退役、`source_unresolved` 产品口径。下一步：等用户决定 V3-06 是否授权。
+当前实施批次：**V3-06-B（IN_PROGRESS）**；A 批已完成并提交 `1ca523e`（报告/台账/工作卡文档提交 SHA 由下一批文档提交补录）。用户 2026-12-27 原文“完整授权06阶段，完整完成06所有后才能停止”；A→B→C→D 顺序实施，阶段出口核对 06-01～06-09。阶段 base 为 V3-04 文档收口 HEAD `85be2a6`（分支 `v3/microservices`）。05 交付：dispute 服务成为资金事实唯一写者（9 表 + `recovery_balance` 视图 + FORCE RLS + FIN 准入 + `claim_binding`/`binding_work` 重试），宿主默认远程并从 dispute 只读组合，迁移脚本幂等、15 项对账全零、宿主写权限撤销后新写只落 dispute；E 批补齐并发到账/冲正至多一次/结案守恒/结案后冲正重开、跨 run 占用与过期许可、乱序重复请求收敛、关系型差额/分配行级迁移、回款后回退恢复、契约版本门禁、文档停机并行、多进程金额竞争与单写边界反证、浏览器全链。后续（不在 05 验收内）：生产切换演练、宿主旧表退役、`source_unresolved` 产品口径。下一步：等用户决定 V3-06 是否授权。
 
 ## 3. 当前决策与风险
 
@@ -138,3 +140,11 @@ base `85be2a6`（分支 `v3/microservices`），阶段内不 push/部署/外发�
 | V3-05-C | PASSED（实现） | [工作卡](evidence/V3-05-C-work-card.md) / [报告](evidence/V3-05-C-report.md) | 宿主默认走 dispute：`disputeremote` 客户端/回复映射、`DisputeRemote` 组合、`Case/Recovery/DisputeService` 远程分支、`AuditApplicationService.detail/download/caseRedirect`、`QueueComposer`、`WorkspaceRepository`；dispute 新增 by-shipment/prior/run-summary 与 drafted；开关默认 true 但需 URL+共享密钥 | 隔离多进程：普通账号建企业、合同发布、关系 2 票复算 COMPLETED、关系案件 CLOSED（claim 9.12 remaining 0）、LEGACY 登记+核销到账（14.5/14.5）、宿主 dispute 表 0 行、停机 503 且零回退写入、重启恢复 200；真实 Chromium 验证 `/cases` 2 行、详情含已结案与金额；宿主定向 41/41；`ReconciliationRabbitHttpTest` 在 D 批 `clean verify` 中复跑通过 |
 | V3-05-D | PASSED（含未覆盖项） | [工作卡](evidence/V3-05-D-work-card.md) / [报告](evidence/V3-05-D-report.md) | 迁移脚本 `migrate.sql`（`postgres_fdw` 同实例跨库 `insert…select`，`origin='MIGRATED'`、LEGACY `requested_*` 物化、历史差额 `source_unresolved=true`）与 `reconcile.sql`（15 项相对差额 + 映射行数），宿主写权限撤销、默认远程重启 | 隔离多进程：服务生成历史 LEGACY 案件（requested=14.5 全额到账）→ 回填宿主旧表 → 清空 dispute → 迁移；对账 15 项全 0、映射 1=1；二次执行幂等；`v5c_runtime` 直写 `permission denied`；迁移后详情/核销一致（14.5/14.5、remaining 0）；切换后新案件只落 dispute、宿主旧表行数不变；关系型差额/分配行级证据由 V3-05-E 补足 |
 | V3-05-E | PASSED（验收补齐） | [报告](evidence/V3-05-E-report.md) | 最小修复：冲正不存在流水由 500 改 404（`RecoveryRepository`、`CaseRepository`）；测试基座改读出站信封头并支持来源版本变体；新增 `DisputeSettlementCompetitionTest`（并发到账/冲正至多一次/结案守恒/结案后冲正重开+审计/回执幂等）与 `DisputeAdmissionCompetitionTest`（跨 run 占用/过期许可零写入/乱序重复请求收敛） | dispute 25/25；隔离 E 批：多进程并发到账 `400,200` 净到账 10.00、关系差额/分配迁移 0 差、回款后回退核销 200 不含迁移案件且详情 404 宿主零写入、恢复远程流水无重复、0.9 信封 400、三运行账号 `f/f/f/f` 且宿主→dispute INSERT=f、文档停机案件与核销仍 200；真实 Chromium：3 行「共 3 件」、`status=CLOSED` 筛选 1 行、详情金额区、CASHIER 回款导入 UI + 模板 200、`/history` 函件列、运单页状态区 |
+
+## 13. V3-06 实际执行记录（2026-12-27 起）
+
+base `8058e97`（分支 `v3/microservices`），阶段内不 push/merge/tag/release/部署用户实例/真实外发/付费模型调用/真实退款。
+
+| 批次 | 状态 | 工作卡/报告 | 交付 | 说明 |
+|---|---|---|---|---|
+| V3-06-A | PASSED（06-01/02/03） | [工作卡](evidence/V3-06-A-work-card.md) / [报告](evidence/V3-06-A-report.md) | `Dockerfile.v3`（OCR 5.5.0 + 锁定 tessdata + 每服务独立 UID）、`compose.v3.yml`、`deploy/v3/{init-db,roles}.sql`、`scripts/v3/{New-V3Env,Prepare-V3OcrAssets,Verify-V3Compose,Verify-V3Idea,Get-V3VersionLock}.ps1`、`scripts/v3/{generate-synthetic.mjs,e2e-delivery.mjs}`、`.run/V3 *.run.xml`、`docs/v3/delivery/README.md`；四域 `bootstrap-only` 一次性迁移；修复宿主远程费率附件清单 UUID 解析并补回归测试 | 实现提交 `1ca523e`（暂存树 `dd05c556…`，差异 hash `8e3276a9…`）；完整离线回归 321 测试 0 失败 0 错误 8 跳过（均 legacy-host 外部依赖类）、`verify.exit=0`；版本锁 `head=1ca523e`、源码树 `740` 文件 `5e7cc7de…`；Compose 9/9、IDEA 6/6、合成数据可复现 5/5；真实 Chromium 11/11、13 张 1366/390 截图、溢出 0、页面错误 0；证据 `reports/v3-microservices/V3-06/A/20261227T155345Z/` |
