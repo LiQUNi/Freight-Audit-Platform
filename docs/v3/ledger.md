@@ -25,10 +25,10 @@
 | V3-02 | A→B→C→D | 2026-12-26 完整阶段（含本地提交） | PASSED | A/B/C/D 完成；交接 [V3-02](handoff/V3-02.md)；本地提交 `abbdd50` | A `reports/v3-microservices/V3-02/A/20261226T090225Z/`；B `.../B/20261226T102546Z/`；C `.../C/20261226T131459Z/`；D `.../D/20261226T142653Z/` |
 | V3-03 | A→B→C→D | 2026-12-26 完整阶段（含本地提交） | PASSED | 见 §10 | 完成 |
 | V3-04 | A→B→C→D→E | 2026-12-26 连续授权（含本地提交） | PASSED（含未覆盖项） | A/B/C/D/E 全部执行；E 在隔离多进程环境验证默认切换、503 不变量、回退、浏览器、1/2/4 执行者与 Rabbit；全量回归 295/0F/0E/8S；本地提交 `e49ba84`；**7 项出口未覆盖，留待 V3-05/后续决策（见 §11 E 行）** | A `docs/v3/evidence/V3-04-A-{work-card,report}.md`；B 见 §11；C/D/E 见 [C](evidence/V3-04-C-report.md) / [D](evidence/V3-04-D-report.md) / [E](evidence/V3-04-E-report.md) |
-| V3-05 | A→B→C→D | 2026-12-26 连续授权（含本地提交） | NOT_STARTED | 未执行 / 无 / 无 |
+| V3-05 | A→B→C→D | 2026-12-26 连续授权（含本地提交） | IN_PROGRESS（A 完成并提交，B 未开始） | A 设计/盘点完成（无代码改动）：见 §12 与 [工作卡](evidence/V3-05-A-work-card.md)/[报告](evidence/V3-05-A-report.md) |
 | V3-06 | A→B→C→D | 未授权 | NOT_STARTED | 未执行 / 无 / 无 |
 
-当前实施批次：V3-04 已全部完成并本地提交（HEAD `e49ba84`，分支 `v3/microservices`，阶段 base `1b9d597`；115 文件，+12374/−82，暂存树 `6348e05f…`）。C/D/E 由默认远程多进程链路覆盖：停 audit 503 且宿主零写、回退（`audit.remote.enabled=false`）旧读 200 与无双写、普通账号浏览器八步、1/2/4 执行者 × 3 轮、Rabbit 2 执行者均通过（`reports/v3-microservices/V3-04/E/20261227T101703Z/matrix.json`）。宿主 `audit.remote.enabled` 默认 `true`（测试基座固定 false）。E 暴露并修复 6 个实现缺口（见 E 报告第 4 节）。下一步停点：进入 V3-05-A 前（V3-05 尚未开始）。
+当前实施批次：**V3-05-A**（设计/盘点批，已完成并按纯文档门禁本地提交；V3-05-B 未开始）。阶段 base 为 V3-04 文档收口 HEAD `85be2a6`（分支 `v3/microservices`）。A 冻结 dispute 域 7 表/1 视图/状态机/角色/金额与幂等语义、源证据快照字段、双向对账断言与保守处理清单，给出 05-01/03/07 设计出口（[报告](evidence/V3-05-A-report.md)）。V3-04 已全部完成并本地提交（实现 `e49ba84`）：`reports/v3-microservices/V3-04/E/20261227T101703Z/matrix.json` 覆盖默认远程链路、停 audit 503 且宿主零写、回退旧读、浏览器八步、1/2/4 执行者与 Rabbit；宿主 `audit.remote.enabled` 默认 `true`（测试基座固定 false）。下一步：V3-05-B（创建 `services/dispute-service` 与独立迁移，同域事务与双 JVM 并发）。
 
 ## 3. 当前决策与风险
 
@@ -126,3 +126,11 @@ base `1b9d597`，分支 `v3/microservices`，阶段内不 push/部署/外发。
 | V3-04-C | PASSED | [工作卡](evidence/V3-04-C-work-card.md) / [报告](evidence/V3-04-C-report.md) | C1：audit 独立 V2 模式（G1/G2/G4/G5/G6 + V35 守卫整组）；C2：宿主远程 facade；C3：document 事件幂等消费/候选投影/失效不转发；C4：隔离复制与对账（15 表行数/金额/摘要一致）；C5：队列/工作台/详情页组合 | 全量 `clean verify` 274（host 195/跳过 8、document 33、identity 14、audit 27、gateway 5），失败 0；tree `e94ec4c0…`；证据 `reports/v3-microservices/V3-04/C/20261227T034022Z/` 与 `…/C4/20261227T045104Z/`；C4 单写默认切换与浏览器验证由 E 补足（E 报告第 2 节） |
 | V3-04-D | PASSED | [D 报告](evidence/V3-04-D-report.md) | audit 迁入 run/引擎/调度/outbox/恢复/关系确认/账单确认（V4 = 宿主 V38～V48），宿主 15 个远程入口；D2 发布前重复计价拒绝、D4 目标修订完整性；schema 对齐补 `tracking_normalized`/`initiated_by` | 全量 `clean verify` 287 测试、失败 0、跳过 8（host 201、document 33、identity 14、audit 34、gateway 5），tree `3614e62e…`；证据 `reports/v3-microservices/V3-04/D/20261227T051754Z/`；Rabbit 多执行者、远程账单端到端、默认切换与浏览器验证由 E 补足（E 报告第 2、3 节） |
 | V3-04-E | PASSED | [E 报告](evidence/V3-04-E-report.md) | 默认远程多进程链路、停 audit 503 且宿主零写、回退（`audit.remote.enabled=false`）旧读 200 与无双写、普通账号浏览器八步、1/2/4 执行者 × 3 轮、Rabbit 2 执行者；修复 6 个实现缺口（合同草稿序列化、multipart 头、网关 multipart 解析、合同查询投影、`@EnableScheduling`、账单确认 `created_by`） | 隔离容器 55448/56799（标签 `audit.scope=r4-isolated`，结束即删）；`matrix.json` 全通过（1 执行者 0.44～0.83 票/s、2 执行者 0.78～0.85、4 执行者 1.06～1.20；连接 9/17/33；409 与顺序重试如实记录）；全量 `clean verify` **BUILD SUCCESS 295/0F/0E/8S**（host 203、document 33、identity 14、audit 39、gateway 6）；证据 `reports/v3-microservices/V3-04/E/20261227T101703Z/`；本地提交 `e49ba84`（115 文件，+12374/−82，暂存树 `6348e05f…`）。**未覆盖（留待 V3-05/后续决策，不按已完成计）**：①取消与发布竞争用例；②旧 `fencing_token` 旧执行者提交被拒用例；③运行中撤权用例；④真实 PG+MQ 多 JVM 取消/重投/版本错与 S02 故障矩阵复跑；⑤隔离数据全迁（含合同/账单原件等）；⑥「关闭原计算者与扫描」到停用级（现仅配置级，旧本地路径保留可回退）；⑦固定总资源对照。明细见 [E 报告](evidence/V3-04-E-report.md) §7.1 |
+
+## 12. V3-05 实际执行记录（2026-12-27 起）
+
+base `85be2a6`（分支 `v3/microservices`），阶段内不 push/部署/外发。
+
+| 批次 | 状态 | 工作卡/报告 | 交付 | 说明 |
+|---|---|---|---|---|
+| V3-05-A | PASSED（纯文档） | [工作卡](evidence/V3-05-A-work-card.md) / [报告](evidence/V3-05-A-report.md) | 旧资金域盘点（2 条写路径、7 处读、3 控制器、1 页面区块、9 测试类）、7 表/1 视图/函数/触发器/RLS/授权清单、状态机与角色/禁止自审冻结、金额与幂等语义、历史映射与源证据快照、双向对账断言（行数/金额/主键/摘要/业务守恒/反向/跨域）、14 项保守处理清单、05-01/03/07 设计出口 | 只读源码与 V1～V51 迁移，未启动服务/DB、未导出真实数据、未建模块；无代码/迁移/配置改动；ADR-003 与 claim-admission 仅补充实现事实澄清，FIN 产品语义仍 OPEN |

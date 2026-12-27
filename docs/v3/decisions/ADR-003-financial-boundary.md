@@ -59,3 +59,13 @@ V3-01-C 产出共享事务/反向触发器依赖图和待决策清单；V3-04-B 
 **硬门**：04-B 未在隔离双进程证明“有效操作至多一次、金额不超限、拒绝可诊断、0 跨租户/0 超额/0 半批”，04 不得把 audit 迁出跨库；05 迁移前完成在途案件/占用与写后回退演练。
 
 **仍 OPEN**：重算减少后的更正/重审策略、结案后新证据动作、LEGACY 多币种扩展、维护窗口。本阶段未改金额政策，也未获得批准。
+
+## V3-05-A 补充（2026-12-27）：历史映射冻结，产品语义仍 OPEN
+
+在只读盘点（[V3-05-A 报告](../evidence/V3-05-A-report.md)）基础上冻结迁移设计，不改任何金额/权限语义：
+
+- **金额权威整体迁 dispute**：`dispute_case`（24 列）、`confirmed_difference`（11 列）、`case_allocation`（7 列）、`carrier_decision`（8 列）、`refund_entry`（9 列）、`claim_registration`（3 列）、`legacy_case_mapping`（8 列）与 `recovery_balance` 视图整体迁入 dispute 库；**主键 UUID 不变**，以保证 audit 侧 `source_claim_guard.bound_case_id/bound_allocation_id` 仍有效。
+- **跨库 FK 处理**：删除 `confirmed_difference → charge_assessment`/`charge_line`、`dispute_case → shipment_result` 的 FK，改为 `source_snapshot`（稳定收费身份/已发布计算/义务/交运/结果/许可/迁移标记）+ `source_snapshot_hash`；额度仍只由本地 `confirmed_difference`/`case_allocation` 计算。
+- **快照化导致的唯一行为差异**：旧 `claim=coalesce(claim_amount, shipment_result.recoverable, 0)` 的**动态**回退在拆库后改为迁移时物化、之后冻结；这是 spec“旧案余额/回执/币种精度不变”的直接结果，不视为金额政策变更，但必须在 B 批报告中显式声明。
+- **对账硬门**：迁移与切换以 §7 的双向断言闭合（主键集合相等、逐 space 金额/摘要相等、7 条业务守恒、反向无新增业务行、不可映射收费身份不得以新 id 重开额度）；任一失败即停止，不进入 C/D。
+- **仍在 05 保持现状、不得实现中改变**：重算减少后的更正/重审、结案后新证据、LEGACY 多币种扩展、维护窗口与在线迁移（四项 OPEN）；`recovery_balance` 仅覆盖 `DISPUTE_SENT`；`recovery/return` 只写退回原因不改状态；旧 LEGACY 建案不校验稳定收费身份。

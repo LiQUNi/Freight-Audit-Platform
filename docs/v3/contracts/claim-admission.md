@@ -25,6 +25,9 @@
 - `PublishedAssessmentSnapshot`：audit 只读快照（publishedRun、assessment、稳定 chargeLine、币种、差额、资格、源修订版本、证据摘要）。
 - `source_claim_guard`（audit 本地表，非金额账本）：`space, chargeLineId, obligationKey, claimKey, sourceVersion, state(ACTIVE|BOUND|RELEASED|EXPIRED), expiresAt, boundCaseId`，唯一约束保证同义务单许可。
 
+> V3-05-A 澄清（实现事实，见 `ClaimGuardRepository.acquire`）：“同一义务至多一个有效索赔键”指状态为 `ACTIVE`/`BOUND` 的键；`RELEASED`/`EXPIRED` 后新的建案尝试使用新 `claimKey`，guard 行仍按 `(space, charge_line_id, obligation_key)` 唯一并被复用，`claim_key` 随之更新。
+
+
 ### 2.2 时序
 
 ```text
