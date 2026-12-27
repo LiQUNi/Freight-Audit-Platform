@@ -35,6 +35,10 @@ abstract class AuditTestSupport {
         registry.add("spring.datasource.password",pg::getPassword);
         registry.add("spring.datasource.hikari.maximum-pool-size",()->10);
         registry.add("spring.flyway.enabled",()->true);
+        registry.add("spring.batch.jdbc.initialize-schema",()->"always");
+        registry.add("spring.batch.job.enabled",()->false);
+        registry.add("audit.schedule.enabled",()->false);
+        registry.add("audit.recover-on-startup",()->false);
         registry.add("audit.internal.secret",()->SECRET);
         registry.add("audit.internal.callers",()->"dispute-host,legacy-host");
         registry.add("audit.database-allow-owner",()->true);
@@ -77,7 +81,8 @@ abstract class AuditTestSupport {
         return new Response(response.statusCode(),response.body());
     }
     Response get(String path,String actor,String space,String role,String action) throws Exception {
-        Signed signed=signedDigest(actor,space,role,action,EnvelopeVerifier.requestDigest("GET",path),20);
+        String digestPath=path.contains("?")?path.substring(0,path.indexOf('?')):path;
+        Signed signed=signedDigest(actor,space,role,action,EnvelopeVerifier.requestDigest("GET",digestPath),20);
         var request=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+path)).timeout(Duration.ofSeconds(60))
             .header(EnvelopeVerifier.HEADER_ENVELOPE,signed.json())
             .header(EnvelopeVerifier.HEADER_SIGNATURE,signed.signature())

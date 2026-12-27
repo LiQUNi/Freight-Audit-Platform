@@ -36,21 +36,36 @@ public class TariffRateAttachmentService {
     private final RemoteDocumentClient remote;
     private final RemoteReplies replies;
     private final boolean remoteEnabled;
+    private final com.example.freightaudit.auditremote.AuditServiceClient audit;
+    private final com.example.freightaudit.auditremote.AuditReplies auditReplies;
     public TariffRateAttachmentService(TariffRateAttachmentRepository attachments,DocumentParser parser,TenantAccess access){
-        this(attachments,parser,access,null,null,null,false);
+        this(attachments,parser,access,null,null,null,false,null,null,false);
+    }
+    /** 旧测试基座用：document 远程 + 宿主归属（回退演练形态）。 */
+    public TariffRateAttachmentService(TariffRateAttachmentRepository attachments,DocumentParser parser,TenantAccess access,
+            SourceDocuments documents,RemoteDocumentClient remote,RemoteReplies replies,
+            boolean remoteEnabled){
+        this(attachments,parser,access,documents,remote,replies,remoteEnabled,null,null,false);
     }
     @Autowired
     public TariffRateAttachmentService(TariffRateAttachmentRepository attachments,DocumentParser parser,TenantAccess access,
             SourceDocuments documents,RemoteDocumentClient remote,RemoteReplies replies,
-            @Value("${audit.document.remote-enabled:false}") boolean remoteEnabled){
+            @Value("${audit.document.remote-enabled:false}") boolean remoteEnabled,
+            com.example.freightaudit.auditremote.AuditServiceClient audit,
+            com.example.freightaudit.auditremote.AuditReplies auditReplies,
+            @Value("${audit.remote.enabled:false}") boolean auditRemoteEnabled){
         this.attachments=attachments;this.parser=parser;this.access=access;this.documents=documents;
         this.remote=remote;this.replies=replies;this.remoteEnabled=remoteEnabled;
+        this.audit=auditRemoteEnabled?audit:null;this.auditReplies=auditReplies;
     }
+    /** 归属与映射写 audit（C2 起）；关闭时保留宿主导入路径供回退。 */
+    private boolean auditRemote(){return audit!=null&&audit.enabled();}
 
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','LOGISTICS')")
     public Map<String,Object> upload(UUID version,MultipartFile file) throws Exception {
         var tenant=access.current();
-        attachments.requireEditable(tenant,version);
+        if(auditRemote())requireEditableRemote(tenant,version);
+        else attachments.requireEditable(tenant,version);
         if(file==null||file.isEmpty())throw new IllegalArgumentException("请选择 XLSX 费率附件");
         if(file.getSize()>MAX_BYTES)throw new IllegalArgumentException("费率附件限 20 MiB，请另存精简后上传");
         String filename=DocumentTaskService.safeName(file.getOriginalFilename());
@@ -79,17 +94,39 @@ public class TariffRateAttachmentService {
         }finally{Files.deleteIfExists(temp);}
     }
     private Map<String,Object> uploadRemote(TenantContext tenant,UUID version,String filename,Path temp,String sha) throws Exception {
-        UUID existing=attachments.attachmentIdForContent(tenant,version,sha);
+        UUID existing=auditRemote()?auditAttachmentForContent(tenant,version,sha):attachments.attachmentIdForContent(tenant,version,sha);
         if(existing!=null)return summaryRemote(tenant,version,existing);
         var summary=replies.object(remote.uploadRateAttachment(tenant,filename,Files.readAllBytes(temp)));
         UUID attachment=UUID.fromString(String.valueOf(summary.get("id")));
-        attachments.attach(tenant,version,attachment,Objects.toString(summary.get("sha256"),sha));
+        if(auditRemote())auditReplies.object(audit.attach(tenant,version,
+            Json.write(Map.of("attachmentId",attachment.toString(),"sha256",Objects.toString(summary.get("sha256"),sha)))));
+        else attachments.attach(tenant,version,attachment,Objects.toString(summary.get("sha256"),sha));
         return composeRemote(tenant,version,summary);
+    }
+    private void requireEditableRemote(TenantContext tenant,UUID version){
+        var body=auditReplies.object(audit.contractStatus(tenant,version));
+        if(!EDITABLE.contains(Objects.toString(body.get("status"),"")))
+            throw new IllegalArgumentException("合同已发布或撤回，费率映射不可改写");
+    }
+    private UUID auditAttachmentForContent(TenantContext tenant,UUID version,String sha){        var found=auditReplies.object(audit.attachmentForContent(tenant,version,sha));
+        Object id=found.get("attachment_id");
+        return id==null?null:UUID.fromString(String.valueOf(id));
     }
     private Map<String,Object> summaryRemote(TenantContext tenant,UUID version,UUID attachment){
         return composeRemote(tenant,version,replies.object(remote.rateAttachment(tenant,attachment)));
     }
     private Map<String,Object> composeRemote(TenantContext tenant,UUID version,Map<String,Object> summary){
+        if(auditRemote()){
+            var out=new LinkedHashMap<String,Object>(summary);
+            UUID id=UUID.fromString(String.valueOf(summary.get("id")));
+            out.put("sourceUrl","/api/tariffs/attachments/"+id+"/source");
+            out.put("mappings",auditReplies.list(audit.mappings(tenant,id)));
+            String diagnostic=Objects.toString(summary.get("diagnostic"),"");
+            out.put("warning",TariffRateAttachmentRepository.reason(diagnostic));
+            out.put("usable",diagnostic.isEmpty());
+            out.put("version_id",version);
+            return out;
+        }
         var out=attachments.compose(tenant,summary);
         out.put("version_id",version);
         return out;
@@ -99,7 +136,7 @@ public class TariffRateAttachmentService {
     public List<Map<String,Object>> list(UUID version){
         var tenant=access.current();
         if(!remoteEnabled)return attachments.list(tenant,version);
-        var links=attachments.attachments(tenant,version);
+        var links=auditRemote()?auditReplies.list(audit.attachments(tenant,version)):attachments.attachments(tenant,version);
         if(links.isEmpty())return List.of();
         var ids=links.stream().map(link->(UUID)link.get("attachment_id")).toList();
         var byId=new LinkedHashMap<UUID,Map<String,Object>>();
@@ -126,7 +163,7 @@ public class TariffRateAttachmentService {
         if(!remoteEnabled)return attachments.map(tenant,attachment,field,sheet,row,column);
         if(!TariffRateAttachmentRepository.FIELDS.contains(field))throw new IllegalArgumentException("不支持的费率字段");
         if(sheet<1||sheet>10||row<1||row>1_000_000||column<1||column>32)throw new IllegalArgumentException("所选单元格位置无效");
-        var version=attachments.versionOf(tenant,attachment);
+        var version=auditRemote()?auditReplies.object(audit.attachmentVersion(tenant,attachment)):attachments.versionOf(tenant,attachment);
         if(!EDITABLE.contains(Objects.toString(version.get("status"),"")))throw new IllegalArgumentException("合同已发布或撤回，费率映射不可改写");
         var page=replies.object(remote.rateAttachmentRows(tenant,attachment,sheet,row-1,1));
         if(!Objects.toString(page.get("diagnostic"),"").isEmpty())
@@ -145,7 +182,9 @@ public class TariffRateAttachmentService {
         catch(IllegalArgumentException failure){
             throw new IllegalArgumentException(failure.getMessage()+"（第 "+sheet+" 表 第 "+row+" 行第 "+column+" 列）");
         }
-        var saved=attachments.recordMapping(tenant,attachment,(UUID)version.get("version_id"),field,sheet,row,column,text,value);
+        var saved=auditRemote()
+            ?auditReplies.object(audit.map(tenant,attachment,Json.write(Map.of("field",field,"sheet",sheet,"row",row,"col",column,"raw",text,"value",value))))
+            :attachments.recordMapping(tenant,attachment,(UUID)version.get("version_id"),field,sheet,row,column,text,value);
         var terms=ContractTerms.parse(Json.parse(String.valueOf(version.get("terms"))));
         Integer expected=TariffRateAttachmentRepository.expected(terms,field);
         var out=new LinkedHashMap<String,Object>(saved);
@@ -155,7 +194,9 @@ public class TariffRateAttachmentService {
 
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','LOGISTICS')")
     public void clear(UUID attachment,String field){
-        attachments.clear(access.current(),attachment,field);
+        var tenant=access.current();
+        if(auditRemote()){auditReplies.object(audit.clearMapping(tenant,attachment,field));return;}
+        attachments.clear(tenant,attachment,field);
     }
 
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','MANAGER','LOGISTICS','REVIEWER')")

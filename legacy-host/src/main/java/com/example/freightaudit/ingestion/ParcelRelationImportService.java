@@ -43,21 +43,38 @@ public class ParcelRelationImportService {
     private final AuditFailpoint failpoint;
     private final ReconciliationMetrics metrics;
     private final int leaseSeconds;
+    /** C2：关系列表只读走 audit；预览/确认/复算随 D 批迁移。 */
+    private final com.example.freightaudit.auditremote.AuditServiceClient audit;
+    private final com.example.freightaudit.auditremote.AuditReplies auditReplies;
     /** P1: contract terms are parsed once per run, not once per 500-row chunk. */
     private final ThreadLocal<Map<UUID,ContractTerms>> runTerms=new ThreadLocal<>();
     public ParcelRelationImportService(ParcelRelationRepository relations,TenantAccess access,AlertRepository alerts){
-        this(relations,access,alerts,null,AuditFailpoint.NONE,null,LEASE_SECONDS);
+        this(relations,access,alerts,null,AuditFailpoint.NONE,null,LEASE_SECONDS,null,null,false);
     }
     public ParcelRelationImportService(ParcelRelationRepository relations,TenantAccess access,AlertRepository alerts,ReconciliationDispatchRepository dispatch){
-        this(relations,access,alerts,dispatch,AuditFailpoint.NONE,null,LEASE_SECONDS);
+        this(relations,access,alerts,dispatch,AuditFailpoint.NONE,null,LEASE_SECONDS,null,null,false);
     }
     @org.springframework.beans.factory.annotation.Autowired
     public ParcelRelationImportService(ParcelRelationRepository relations,TenantAccess access,AlertRepository alerts,
             ReconciliationDispatchRepository dispatch,AuditFailpoint failpoint,ReconciliationMetrics metrics,
-            @org.springframework.beans.factory.annotation.Value("${audit.reconciliation.lease-seconds:600}") int leaseSeconds){
+            @org.springframework.beans.factory.annotation.Value("${audit.reconciliation.lease-seconds:600}") int leaseSeconds,
+            com.example.freightaudit.auditremote.AuditServiceClient audit,
+            com.example.freightaudit.auditremote.AuditReplies auditReplies,
+            @org.springframework.beans.factory.annotation.Value("${audit.remote.enabled:false}") boolean auditRemoteEnabled){
         if(leaseSeconds<1||leaseSeconds>3600)throw new IllegalArgumentException("复算租约时长无效");
         this.relations=relations;this.access=access;this.alerts=alerts;this.dispatch=dispatch;
         this.failpoint=failpoint==null?AuditFailpoint.NONE:failpoint;this.metrics=metrics;this.leaseSeconds=leaseSeconds;
+        this.audit=auditRemoteEnabled?audit:null;this.auditReplies=auditReplies;
+    }
+    private boolean auditRemote(){return audit!=null&&audit.enabled();}
+    /** D：预览/确认的原始文件按字节转发；摘要由 audit 校验（同规范串）。 */
+    private static com.example.freightaudit.auditremote.AuditServiceClient.Part part(String name,MultipartFile file){
+        try{
+            String filename=Objects.toString(file.getOriginalFilename(),name+".csv");
+            String media=filename.toLowerCase(Locale.ROOT).endsWith(".xlsx")
+                ?"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":"text/csv";
+            return new com.example.freightaudit.auditremote.AuditServiceClient.Part(name,filename,media,file.getBytes());
+        }catch(IOException failure){throw new IllegalArgumentException("无法读取上传文件");}
     }
 
     private record Version(UUID id,LocalDate from,LocalDate through,ContractTerms terms) {}
@@ -68,6 +85,7 @@ public class ParcelRelationImportService {
             String kind,String reference,int grams,BigDecimal amount,boolean adjustment) {}
 
     public List<Map<String,Object>> contracts(){
+        if(auditRemote())return auditReplies.list(audit.relationContracts(access.current()));
         var tenant=access.current();
         return relations.inRead(tenant,()->{
             var out=new ArrayList<Map<String,Object>>();
@@ -81,6 +99,7 @@ public class ParcelRelationImportService {
         });
     }
     public List<Map<String,Object>> inputs(){
+        if(auditRemote())return auditReplies.list(audit.relations(access.current()));
         var tenant=access.current();
         return relations.inRead(tenant,()->relations.inputs(tenant));
     }
@@ -107,6 +126,8 @@ public class ParcelRelationImportService {
     /* ---------- preview ---------- */
 
     public Map<String,Object> preview(String carrier,String contract,MultipartFile warehouse,MultipartFile bills){
+        if(auditRemote())return auditReplies.object(audit.relationsPreview(access.current(),carrier,contract,
+            part("warehouse",warehouse),part("bills",bills)));
         checkSelection(carrier,contract);
         var tenant=access.current();
         var contracts=relations.inRead(tenant,()->versions(tenant,carrier,contract));
@@ -144,6 +165,13 @@ public class ParcelRelationImportService {
 
     public Map<String,Object> confirm(String name,String carrier,String contract,MultipartFile warehouse,
             MultipartFile bills,String confirmation){
+        if(auditRemote()){
+            checkSelection(carrier,contract);
+            if(name==null||name.isBlank()||name.length()>160)throw new IllegalArgumentException("请填写160字以内的版本名称");
+            if(confirmation==null||confirmation.isBlank())throw new IllegalArgumentException("请先预览并核对来源行");
+            return auditReplies.object(audit.relationsConfirm(access.current(),name,carrier,contract,
+                part("warehouse",warehouse),part("bills",bills),confirmation));
+        }
         checkSelection(carrier,contract);
         if(name==null||name.isBlank()||name.length()>160)throw new IllegalArgumentException("请填写160字以内的版本名称");
         if(confirmation==null||confirmation.isBlank())throw new IllegalArgumentException("请先预览并核对来源行");
@@ -371,6 +399,7 @@ public class ParcelRelationImportService {
     }
     /** Continues a queued, interrupted or failed run from its durable checkpoint. */
     public Map<String,Object> resume(UUID run){
+        if(auditRemote())return auditReplies.object(audit.resumeRun(access.current(),run));
         var tenant=access.current();
         var resume=relations.inWrite(tenant,()->{
             var head=relations.run(tenant,run);
@@ -392,6 +421,7 @@ public class ParcelRelationImportService {
     private record Resume(UUID run,UUID input,String status) {}
     /** Requests cancellation; a running batch flips to CANCELLED only after its chunk closes. */
     public Map<String,Object> cancel(UUID run){
+        if(auditRemote())return auditReplies.object(audit.cancelRun(access.current(),run));
         var tenant=access.current();
         var result=relations.inWrite(tenant,()->{
             var state=relations.cancelRun(tenant,run);
@@ -402,6 +432,7 @@ public class ParcelRelationImportService {
     }
     /** Latest run state for the input page; results stay unpublished until COMPLETED. */
     public Map<String,Object> runStatus(UUID run){
+        if(auditRemote())return auditReplies.object(audit.runStatus(access.current(),run));
         var tenant=access.current();
         return relations.inRead(tenant,()->{
             var head=relations.run(tenant,run);
@@ -968,6 +999,10 @@ public class ParcelRelationImportService {
     /* ---------- detail ---------- */
 
     public Map<String,Object> detail(UUID input,int offset,int limit){
+        if(auditRemote()){
+            if(offset<0||limit<1||limit>200)throw new IllegalArgumentException("分页范围无效");
+            return auditReplies.object(audit.relationDetail(access.current(),input,offset,limit));
+        }
         if(offset<0||limit<1||limit>200)throw new IllegalArgumentException("分页范围无效");
         var tenant=access.current();
         return relations.inRead(tenant,()->{
@@ -1124,6 +1159,7 @@ public class ParcelRelationImportService {
     /* ---------- D03 confirmations and recalculation ---------- */
 
     public Map<String,Object> confirmAdjustment(UUID id,UUID targetRevision,String reason){
+        if(auditRemote())return auditReplies.object(audit.confirmAdjustment(access.current(),id,targetRevision,reason));
         if(reason!=null&&reason.length()>500)throw new IllegalArgumentException("处理说明不能超过500字");
         var tenant=access.current();
         var confirmed=relations.inWrite(tenant,()->{
@@ -1166,6 +1202,7 @@ public class ParcelRelationImportService {
     }
 
     public Map<String,Object> rejectAdjustment(UUID id,String reason){
+        if(auditRemote())return auditReplies.object(audit.rejectAdjustment(access.current(),id,reason));
         if(reason==null||reason.isBlank())throw new IllegalArgumentException("请填写排除理由");
         if(reason.length()>500)throw new IllegalArgumentException("处理说明不能超过500字");
         var tenant=access.current();
@@ -1187,6 +1224,8 @@ public class ParcelRelationImportService {
     }
 
     public Map<String,Object> reviewDuplicate(UUID chargeRevisionId,String decision,UUID canonicalLineId,String reason){
+        if(auditRemote())return auditReplies.object(audit.reviewDuplicate(access.current(),chargeRevisionId,decision,
+            canonicalLineId,reason));
         if(!"CONFIRMED".equals(decision)&&!"REJECTED".equals(decision))
             throw new IllegalArgumentException("请选择确认重复或排除重复");
         if(reason==null||reason.isBlank())throw new IllegalArgumentException("请填写复核理由");
@@ -1225,6 +1264,7 @@ public class ParcelRelationImportService {
     }
 
     public Map<String,Object> recalculate(UUID input){
+        if(auditRemote())return auditReplies.object(audit.relationRecalculate(access.current(),input));
         var tenant=access.current();
         var head=relations.inRead(tenant,()->relations.input(tenant,input));
         if(!"PUBLISHED".equals(head.get("status")))throw new IllegalArgumentException("只有已发布的输入才能重新复算");

@@ -2,7 +2,9 @@ package com.example.freightaudit.audit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.example.freightaudit.audit.reconciliation.ParcelRelationRepository;
 import com.example.freightaudit.audit.security.EnvelopeVerifier;
+import com.example.freightaudit.audit.security.TenantContext;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -32,6 +34,31 @@ class ClaimAdmissionTest extends AuditTestSupport {
     static{PG.start();}
     @DynamicPropertySource static void datasource(DynamicPropertyRegistry registry){
         AuditTestSupport.datasource(registry,PG);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired ParcelRelationRepository relations;
+
+    @Test void pendingAdjustmentPersistsTheConfirmedActor(){
+        String space=space("adj");Source source=seed(space);
+        var tenant=new TenantContext("alice",space,"LOGISTICS");
+        relations.pendingAdjustment(tenant,source.revision(),null,"ORIGINAL","CNY","STMT-E04","L2","待关联原始收费行");
+        Map<String,Object> row=jdbc.queryForMap(
+            "select created_by,state,kind from charge_adjustment where space=? and source_revision_id=?",space,source.revision());
+        assertEquals("alice",row.get("created_by"),"确认账单产生的调整必须记录操作者");
+        assertEquals("PENDING",row.get("state"));
+        assertEquals("ORIGINAL",row.get("kind"));
+    }
+
+    @Test void batchPendingAdjustmentsPersistsTheConfirmedActor(){
+        String space=space("adjb");Source source=seed(space);
+        var tenant=new TenantContext("alice",space,"LOGISTICS");
+        relations.batchPendingAdjustments(tenant,List.<Object[]>of(new Object[]{UUID.randomUUID(),space,source.revision(),
+            "ORIGINAL",null,"CNY","待关联原始收费行","STMT-E04","L3"}));
+        Map<String,Object> row=jdbc.queryForMap(
+            "select created_by,kind,reference_line from charge_adjustment where space=? and source_revision_id=?",space,source.revision());
+        assertEquals("alice",row.get("created_by"));
+        assertEquals("ORIGINAL",row.get("kind"));
+        assertEquals("L3",row.get("reference_line"));
     }
 
     @Test void acquireIsPersistedAndIdempotentPerClaimKey() throws Exception {
@@ -89,7 +116,7 @@ class ClaimAdmissionTest extends AuditTestSupport {
             source.assessment(),source.run(),"USD","25.00",null));
         assertEquals(409,usd.status(),usd.text());
 
-        UUID zero=assessment(space,source,"0.00","CNY","ELIGIBLE");
+        UUID zero=assessment(space,source,"0.00","CNY","NEEDS_REVIEW");
         var noAmount=acquire(space,"alice",acquireBody(claimKey(space,source.line(),"Z"),source.line(),"Z",
             zero,source.run(),"CNY","0.00",null));
         assertEquals(409,noAmount.status(),noAmount.text());

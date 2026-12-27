@@ -105,6 +105,35 @@ class AuditSchemaTest {
             "select count(*) from source_claim_guard where state='ACTIVE'",Integer.class)));
     }
 
+    @Test void auditDomainSchemaIsLocalAndCrossDomainTablesAreAbsent(){
+        for(String table:List.of("dataset","carrier","tariff_version","tariff_candidate_ref","tariff_field_review",
+                "tariff_version_attachment","tariff_rate_mapping","parcel_input_revision","parcel_shipment",
+                "parcel_shipment_revision","carrier_statement","input_charge","charge_duplicate_review",
+                "expected_charge","charge_finding","bill_review","bill_review_line","audit_alert","shipment_result",
+                "reconciliation_resource_lock")){
+            var row=owner.queryForMap("select relrowsecurity,relforcerowsecurity from pg_class where oid=?::regclass",table);
+            assertEquals(Boolean.TRUE,row.get("relrowsecurity"),table+" 未启用 RLS");
+            assertEquals(Boolean.TRUE,row.get("relforcerowsecurity"),table+" 未强制 RLS");
+        }
+        assertEquals(0,owner.queryForObject("""
+            select count(*) from pg_tables where schemaname='public' and tablename in
+             ('source_document','extraction','document_task','tariff_candidate','tariff_candidate_page',
+              'tariff_candidate_block','tariff_rate_attachment','tariff_rate_row','app_user','organization',
+              'membership','invitation','dispute_case','claim_registration','legacy_case_mapping',
+              'confirmed_difference','case_allocation','carrier_decision','refund_entry')
+            """,Integer.class),"audit 库不得出现 document/identity/dispute 表");
+        assertEquals(0,owner.queryForObject("""
+            select count(*) from pg_constraint c join pg_class t on t.oid=c.conrelid
+             where c.contype='f' and t.relname in ('charge_revision','parcel_shipment_revision','tariff_version',
+              'tariff_field_review','bill_review','tariff_rate_mapping','tariff_version_attachment')
+              and confrelid::regclass::text in ('source_document','tariff_candidate','document_task',
+              'tariff_rate_attachment','tariff_rate_row')
+            """,Integer.class),"跨域外键必须改为受控引用");
+        assertEquals(1,owner.queryForObject("select count(*) from information_schema.columns "
+            +"where table_name='parcel_shipment_revision' and column_name='source_digest'",Integer.class),
+            "跨域原件引用必须保留本地摘要列");
+    }
+
     static <T> T inConfig(String tenant,Supplier<T> action){
         var template=new JdbcTemplate(runtimeSource);
         var tx=new TransactionTemplate(new DataSourceTransactionManager(runtimeSource));

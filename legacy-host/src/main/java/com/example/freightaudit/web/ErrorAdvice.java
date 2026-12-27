@@ -27,6 +27,14 @@ public class ErrorAdvice {
     ResponseEntity<?> remoteUnavailable(com.example.freightaudit.document.RemoteCallException error,jakarta.servlet.http.HttpServletRequest request) { return response(503,Objects.toString(error.getMessage(),"document 服务不可达"),request); }
     @ExceptionHandler(com.example.freightaudit.document.RemoteDeniedException.class)
     ResponseEntity<?> remoteDenied(com.example.freightaudit.document.RemoteDeniedException error,jakarta.servlet.http.HttpServletRequest request) { return response(error.status(),Objects.toString(error.getMessage(),"document 拒绝了本次操作"),request); }
+    @ExceptionHandler(com.example.freightaudit.auditremote.AuditUnavailableException.class)
+    ResponseEntity<?> auditUnavailable(com.example.freightaudit.auditremote.AuditUnavailableException error,jakarta.servlet.http.HttpServletRequest request) {
+        return response(503,Objects.toString(error.getMessage(),"audit 服务不可用，请稍后重试"),request);
+    }
+    @ExceptionHandler(com.example.freightaudit.auditremote.AuditDeniedException.class)
+    ResponseEntity<?> auditDenied(com.example.freightaudit.auditremote.AuditDeniedException error,jakarta.servlet.http.HttpServletRequest request) {
+        return response(error.status(),Objects.toString(error.getMessage(),"audit 拒绝了本次操作"),request);
+    }
     @ExceptionHandler(ConcurrentModificationException.class)
     ResponseEntity<?> conflict(ConcurrentModificationException error) { return ResponseEntity.status(409).body(Map.of("detail",error.getMessage())); }
     @ExceptionHandler(org.springframework.dao.DataAccessException.class)

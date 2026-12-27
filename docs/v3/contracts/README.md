@@ -24,6 +24,7 @@
 | [document-intake-and-evidence](document-intake-and-evidence.md) | DocumentReceipt/TaskStatus/Cancel、EvidenceRead | document → 页面 facade / 业务服务 | 02 |
 | [extraction-review-import](extraction-review-import.md) | ExtractionResult、ReviewImport、候选/旧 ID 映射 | document → audit 宿主 | 02 |
 | [claim-admission](claim-admission.md) | ClaimAdmission、SourceMutationGuard、PublishedAssessmentSnapshot | audit ↔ dispute | 04 设计冻结，05 迁移 |
+| [audit-core](audit-core.md) | 合同/费率与附件归属、数据集/运行/结果、关系与账单读取的内部接口 | audit → 宿主 facade / dispute | 04-C2 实现（C3/D 扩展） |
 
 事件与任务通知的通用要求见 [服务契约通则](../service-contracts.md) §4：事件描述已提交事实、任务通知只唤醒领取；本地业务写入 + outbox 同事务，消费 inbox + 业务结果同事务。
 

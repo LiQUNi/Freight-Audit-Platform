@@ -23,13 +23,36 @@ public class BillStatementImportService {
     private final BillCandidateRepository bills;
     private final TenantAccess access;
     private final DocumentParser parser;
+    private final com.example.freightaudit.auditremote.AuditServiceClient audit;
+    private final com.example.freightaudit.auditremote.AuditReplies auditReplies;
     public BillStatementImportService(ParcelRelationRepository relations,BillCandidateRepository bills,
             TenantAccess access,DocumentParser parser){
-        this.relations=relations;this.bills=bills;this.access=access;this.parser=parser;
+        this(relations,bills,access,parser,null,null,false);
     }
+    @org.springframework.beans.factory.annotation.Autowired
+    public BillStatementImportService(ParcelRelationRepository relations,BillCandidateRepository bills,
+            TenantAccess access,DocumentParser parser,
+            com.example.freightaudit.auditremote.AuditServiceClient audit,
+            com.example.freightaudit.auditremote.AuditReplies auditReplies,
+            @org.springframework.beans.factory.annotation.Value("${audit.remote.enabled:false}") boolean auditRemoteEnabled){
+        this.relations=relations;this.bills=bills;this.access=access;this.parser=parser;
+        this.audit=auditRemoteEnabled?audit:null;this.auditReplies=auditReplies;
+    }
+    private boolean auditRemote(){return audit!=null&&audit.enabled();}
 
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','MANAGER','LOGISTICS')")
     public Map<String,Object> upload(String carrier,String contract,MultipartFile file){
+        if(auditRemote()){
+            if(file==null||file.isEmpty())throw new IllegalArgumentException("请选择账单表（CSV 或 XLSX）");
+            String filename=com.example.freightaudit.contract.DocumentTaskService.safeName(file.getOriginalFilename());
+            String lower=filename.toLowerCase(Locale.ROOT);
+            String media=lower.endsWith(".xlsx")
+                ?"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":"text/csv";
+            try{
+                return auditReplies.object(audit.billStatement(access.current(),carrier,contract,
+                    new com.example.freightaudit.auditremote.AuditServiceClient.Part("file",filename,media,file.getBytes())));
+            }catch(IOException failure){throw new IllegalArgumentException("无法读取账单表，请检查文件格式");}
+        }
         if(carrier==null||!carrier.matches("[a-zA-Z0-9_-]{1,80}"))throw new IllegalArgumentException("请选择或填写有效的承运商编号");
         if(contract==null||contract.isBlank()||contract.length()>80)throw new IllegalArgumentException("请填写合同业务号");
         if(file==null||file.isEmpty())throw new IllegalArgumentException("请选择账单表（CSV 或 XLSX）");

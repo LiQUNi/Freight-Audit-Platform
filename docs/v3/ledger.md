@@ -24,11 +24,11 @@
 | V3-01 | A→B→C→D | 2026-12-26 完整阶段（含本地提交） | PASSED | A/B/C/D 完成；167 测试 0 失败 8 跳过、12/12 浏览器、真实 PG 边界；交接 [V3-01](handoff/V3-01.md)；本地提交 `d86e7e57` | `reports/v3-microservices/V3-01/D/20261226T074252Z/`（verify.log、browser/suites.json、tenant-boundary.txt、tested-source-sha256.txt）；`d86e7e57e2ec8ff44fb22eb772649981d37c333f` |
 | V3-02 | A→B→C→D | 2026-12-26 完整阶段（含本地提交） | PASSED | A/B/C/D 完成；交接 [V3-02](handoff/V3-02.md)；本地提交 `abbdd50` | A `reports/v3-microservices/V3-02/A/20261226T090225Z/`；B `.../B/20261226T102546Z/`；C `.../C/20261226T131459Z/`；D `.../D/20261226T142653Z/` |
 | V3-03 | A→B→C→D | 2026-12-26 完整阶段（含本地提交） | PASSED | 见 §10 | 完成 |
-| V3-04 | A→B→C→D→E | 2026-12-26 连续授权（含本地提交） | IN_PROGRESS | A/B PASSED（见 §11）；C 起未完成 | A `docs/v3/evidence/V3-04-A-{work-card,report}.md`；B 见 §11 |
+| V3-04 | A→B→C→D→E | 2026-12-26 连续授权（含本地提交） | IN_PROGRESS | A/B PASSED（见 §11）；C/D 实现完成并经 E 全量回归；E 主链路与 1/2/4 执行者/Rabbit 实验通过，待全量回归与提交门禁 | A `docs/v3/evidence/V3-04-A-{work-card,report}.md`；B 见 §11；C 见 [C 报告](evidence/V3-04-C-report.md)；D 见 [D 报告](evidence/V3-04-D-report.md)；E 见 [E 报告](evidence/V3-04-E-report.md) |
 | V3-05 | A→B→C→D | 2026-12-26 连续授权（含本地提交） | NOT_STARTED | 未执行 / 无 / 无 |
 | V3-06 | A→B→C→D | 未授权 | NOT_STARTED | 未执行 / 无 / 无 |
 
-当前实施批次：V3-04-C（audit 实际服务/DB/迁移与调用方切换；分支 `v3/microservices`，base `1b9d597`）。每次授权追加原文范围/来源、前置、有效阶段与允许提交范围，再按模板开工作卡。一个批次跨会话保留同ID；不得引用历史授权代替。
+当前实施批次：V3-04-E（全量切换/回退、完整回归、浏览器与多执行者实验、交接；分支 `v3/microservices`，base `1b9d597`）。C1～C5 与 D 的实现已由 E 的默认远程多进程链路覆盖：停 audit 503 且宿主零写、回退（`audit.remote.enabled=false`）旧读 200 与无双写、普通账号浏览器八步、1/2/4 执行者 × 3 轮、Rabbit 2 执行者均通过（`reports/v3-microservices/V3-04/E/20261227T101703Z/matrix.json`）。宿主 `audit.remote.enabled` 默认 `true`（测试基座固定 false）。E 暴露并修复 6 个实现缺口（见 E 报告第 4 节）。待：全量 `clean verify` 门禁与逐文件本地提交。
 
 ## 3. 当前决策与风险
 
@@ -122,5 +122,7 @@ base `1b9d597`，分支 `v3/microservices`，阶段内不 push/部署/外发。
 | 批次 | 状态 | 工作卡/报告 | 交付 | 说明 |
 |---|---|---|---|---|
 | V3-04-A | PASSED | [工作卡](evidence/V3-04-A-work-card.md) / [报告](evidence/V3-04-A-report.md) | audit 域依赖/迁移清单、缺口 G1～G8、04-B 反例矩阵 | 只读盘点：8 个入口族约 6 000 行 Java、28 张业务表、25 个函数、V35 守卫 11 张源表；新登记 audit→dispute 四处反向读；未运行服务/DB，不产生运行证据 |
-| V3-04-B | PASSED | [工作卡](evidence/V3-04-B-work-card.md) / [报告](evidence/V3-04-B-report.md) | `services/audit-service`（独立 V1、guard 协议 6 个内部接口、签名信封、RLS/运行账号检查、18 测试）、ADR-003 §V3-04-B 冻结、claim-admission 状态更新 | `mvn -B -pl services/audit-service test` 18/18（4 schema + 14 claim：6 并发争同一义务、变更与准入 10 轮竞争、过期/旧令牌/跨租户）；双进程脚本 17/17 步（`reports/v3-microservices/V3-04/B/20261226T202005Z/`）；全量 `clean verify` BUILD SUCCESS 262（192/33/14/18/5，0F/0E/8S），同目录 `verify.log`；未提交 |
-| V3-04-C | IN_PROGRESS | 待建 | — | audit 实际服务/DB/迁移与调用方切换 |
+| V3-04-B | PASSED | [工作卡](evidence/V3-04-B-work-card.md) / [报告](evidence/V3-04-B-report.md) | `services/audit-service`（独立 V1、guard 协议 6 个内部接口、签名信封、RLS/运行账号检查、18 测试）、ADR-003 §V3-04-B 冻结、claim-admission 状态更新 | `mvn -B -pl services/audit-service test` 18/18（4 schema + 14 claim：6 并发争同一义务、变更与准入 10 轮竞争、过期/旧令牌/跨租户）；双进程脚本 17/17 步（`reports/v3-microservices/V3-04/B/20261226T202005Z/`）；全量 `clean verify` BUILD SUCCESS 262（192/33/14/18/5，0F/0E/8S），同目录 `verify.log`；本地提交 `471d181`（28 文件 +1775/−3），未 push |
+| V3-04-C | PASSED | [工作卡](evidence/V3-04-C-work-card.md) / [报告](evidence/V3-04-C-report.md) | C1：audit 独立 V2 模式（G1/G2/G4/G5/G6 + V35 守卫整组）；C2：宿主远程 facade；C3：document 事件幂等消费/候选投影/失效不转发；C4：隔离复制与对账（15 表行数/金额/摘要一致）；C5：队列/工作台/详情页组合 | 全量 `clean verify` 274（host 195/跳过 8、document 33、identity 14、audit 27、gateway 5），失败 0；tree `e94ec4c0…`；证据 `reports/v3-microservices/V3-04/C/20261227T034022Z/` 与 `…/C4/20261227T045104Z/`；C4 单写默认切换与浏览器验证由 E 补足（E 报告第 2 节） |
+| V3-04-D | PASSED | [D 报告](evidence/V3-04-D-report.md) | audit 迁入 run/引擎/调度/outbox/恢复/关系确认/账单确认（V4 = 宿主 V38～V48），宿主 15 个远程入口；D2 发布前重复计价拒绝、D4 目标修订完整性；schema 对齐补 `tracking_normalized`/`initiated_by` | 全量 `clean verify` 287 测试、失败 0、跳过 8（host 201、document 33、identity 14、audit 34、gateway 5），tree `3614e62e…`；证据 `reports/v3-microservices/V3-04/D/20261227T051754Z/`；Rabbit 多执行者、远程账单端到端、默认切换与浏览器验证由 E 补足（E 报告第 2、3 节） |
+| V3-04-E | PASSED | [E 报告](evidence/V3-04-E-report.md) | 默认远程多进程链路、停 audit 503 且宿主零写、回退（`audit.remote.enabled=false`）旧读 200 与无双写、普通账号浏览器八步、1/2/4 执行者 × 3 轮、Rabbit 2 执行者；修复 6 个实现缺口（合同草稿序列化、multipart 头、网关 multipart 解析、合同查询投影、`@EnableScheduling`、账单确认 `created_by`） | 隔离容器 55448/56799（标签 `audit.scope=r4-isolated`，结束即删）；`matrix.json` 全通过（1 执行者 0.44～0.83 票/s、2 执行者 0.78～0.85、4 执行者 1.06～1.20；连接 9/17/33；409 与顺序重试如实记录）；全量 `clean verify` **BUILD SUCCESS 295/0F/0E/8S**（host 203、document 33、identity 14、audit 39、gateway 6）；证据 `reports/v3-microservices/V3-04/E/20261227T101703Z/`；本地提交 SHA 见下一次文档提交补录 |

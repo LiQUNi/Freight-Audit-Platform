@@ -48,17 +48,40 @@ public class AuditApplicationService {
     private final com.example.freightaudit.document.RemoteDocumentClient remote;
     private final com.example.freightaudit.document.RemoteReplies replies;
     private final boolean remoteEnabled;
+    private final com.example.freightaudit.auditremote.AuditServiceClient audit;
+    private final com.example.freightaudit.auditremote.AuditReplies auditReplies;
     public AuditApplicationService(AuditStore store,AuditBatch batch,JobOperator launcher,Job job,InvoiceExtractionService extraction,
             DisputeService disputes,ModelGateway model,PrivacyMasker masker,Clock clock,DemoQuota quota,@Value("${audit.demo.enabled}") boolean demoEnabled,
             SourceDocuments documents,com.example.freightaudit.security.TenantAccess tenantAccess,
             com.example.freightaudit.reconciliation.ReconciliationSchedulingState schedulingState,
             com.example.freightaudit.document.RemoteDocumentClient remote,
             com.example.freightaudit.document.RemoteReplies replies,
-            @Value("${audit.document.remote-enabled:false}") boolean remoteEnabled) {
+            com.example.freightaudit.auditremote.AuditServiceClient audit,
+            com.example.freightaudit.auditremote.AuditReplies auditReplies,
+            @Value("${audit.document.remote-enabled:false}") boolean remoteEnabled,
+            @Value("${audit.remote.enabled:false}") boolean auditRemoteEnabled) {
         this.store=store;this.batch=batch;this.launcher=launcher;this.job=job;this.extraction=extraction;this.disputes=disputes;
         this.model=model;this.masker=masker;this.clock=clock;this.quota=quota;this.demoEnabled=demoEnabled;
         this.documents=documents;this.tenantAccess=tenantAccess;this.schedulingState=schedulingState;
         this.remote=remote;this.replies=replies;this.remoteEnabled=remoteEnabled;
+        this.audit=auditRemoteEnabled?audit:null;this.auditReplies=auditReplies;
+    }
+    private boolean auditRemote(){return audit!=null&&audit.enabled();}
+    /** 数据集导入：远程模式只把载荷交给 audit，宿主不再写 dataset/audit_run。 */
+    private UUID importDataset(String payload,String actor){
+        if(auditRemote()){
+            var body=auditReplies.object(audit.importDataset(tenantAccess.current(),payload));
+            return UUID.fromString(String.valueOf(body.get("dataset")));
+        }
+        return store.importDataset(payload,actor);
+    }
+    private com.fasterxml.jackson.databind.node.ObjectNode dataset(UUID id){
+        if(auditRemote())return MAPPER.valueToTree(auditReplies.object(audit.dataset(tenantAccess.current(),id)));
+        return object(store.dataset(id));
+    }
+    private List<?> datasetList(){
+        if(auditRemote())return auditReplies.list(audit.datasets(tenantAccess.current()));
+        return store.datasets();
     }
     
     public String login() {return "login";}
@@ -98,15 +121,28 @@ public class AuditApplicationService {
     }
     
     public String detail( UUID run, String tracking,Model view,HttpServletRequest request) {
+        if(auditRemote()){
+            var result=MAPPER.valueToTree(auditReplies.object(audit.result(tenantAccess.current(),run,tracking)));
+            var cases=store.jdbc().queryForList("select * from dispute_case where space=? and run_id=? and tracking_id=?",
+                store.space(),run,tracking);
+            boolean prior=Boolean.TRUE.equals(store.jdbc().queryForObject("""
+                select exists(select 1 from claim_registration k where k.space=? and k.fingerprint=claim_key(?::jsonb))
+                """,Boolean.class,store.space(),write(result)));
+            return render(run,tracking,result,view,request,cases.isEmpty()?null:cases.getFirst(),prior);
+        }
         requirePublished(run);
         var result=store.result(run,tracking);
-        view.addAttribute("result",result);view.addAttribute("runId",run);view.addAttribute("evidence",write(result.path("evidence")));
         var cases=store.jdbc().queryForList("select * from dispute_case where run_id=? and tracking_id=?",run,tracking);
-        view.addAttribute("caseRecord",cases.isEmpty()?null:cases.getFirst());view.addAttribute("modelAvailable",model.available());
         boolean prior=Boolean.TRUE.equals(store.jdbc().queryForObject("""
             select exists(select 1 from shipment_result s join claim_registration k on k.fingerprint=claim_key(s.body)
             where k.space=? and s.run_id=? and s.tracking_id=?)
             """,Boolean.class,store.space(),run,tracking));
+        return render(run,tracking,result,view,request,cases.isEmpty()?null:cases.getFirst(),prior);
+    }
+    private String render(UUID run,String tracking,JsonNode result,Model view,HttpServletRequest request,
+            Map<String,Object> caseRecord,boolean prior){
+        view.addAttribute("result",result);view.addAttribute("runId",run);view.addAttribute("evidence",write(result.path("evidence")));
+        view.addAttribute("caseRecord",caseRecord);view.addAttribute("modelAvailable",model.available());
         view.addAttribute("prior",prior);
         view.addAttribute("canReturn",request.isUserInRole("REVIEWER")||request.isUserInRole("ADMIN"));
         view.addAttribute("canSubmit",!request.isUserInRole("LOGISTICS"));
@@ -123,28 +159,40 @@ public class AuditApplicationService {
      @PreAuthorize("hasAnyRole('ADMIN','OWNER','LOGISTICS')")
     public String importFile( MultipartFile file,Principal user) throws Exception {
         if(file.isEmpty()||file.getSize()>2*1024*1024) throw new IllegalArgumentException("数据文件需在2MB以内");
-        return "redirect:/tasks?dataset="+store.importDataset(new String(file.getBytes(),StandardCharsets.UTF_8),user.getName());
+        return "redirect:/tasks?dataset="+importDataset(new String(file.getBytes(),StandardCharsets.UTF_8),user.getName());
     }
      @PreAuthorize("hasAnyRole('ADMIN','OWNER','LOGISTICS')")
     public String sample( String kind,Principal user) throws Exception {
         String path=switch(kind) {case "UPS"->"fixtures/upstream/dataset.json";case "PARCEL"->"fixtures/parcel/dataset.json";default->throw new IllegalArgumentException("未知样例");};
-        UUID data=store.importDataset(Files.readString(Path.of(path)),user.getName());return "redirect:/tasks?dataset="+data;
+        UUID data=importDataset(Files.readString(Path.of(path)),user.getName());return "redirect:/tasks?dataset="+data;
     }
      @PreAuthorize("hasAnyRole('ADMIN','REVIEWER','OWNER','LOGISTICS')")
     public String run( UUID datasetId,Principal user) throws Exception {
+        if(auditRemote()){
+            var reply=auditReplies.object(audit.startDatasetRun(tenantAccess.current(),datasetId));
+            return "redirect:/tasks?run="+reply.get("id");
+        }
         UUID id=batch.enqueue(datasetId,launcher,job,user.getName());return "redirect:/tasks?run="+id;
     }
      @PreAuthorize("hasAnyRole('ADMIN','OWNER','LOGISTICS')")
     public String restart( UUID id,Principal user) throws Exception {
+        if(auditRemote()){
+            auditReplies.object(audit.restartDatasetRun(tenantAccess.current(),id));
+            return "redirect:/tasks?run="+id;
+        }
         store.requireRun(id);
         var row=store.jdbc().queryForMap("update audit_run set status='STARTING' where id=? and status='FAILED' returning dataset_id",id);
         batch.dispatch(id,(UUID)row.get("dataset_id"),launcher,job,user.getName());return "redirect:/tasks?run="+id;
     }
      
-    public List<?> results( UUID run) {requirePublished(run);return store.results(run).stream().map(r->MAPPER.convertValue(r,Map.class)).toList();}
+    public List<?> results( UUID run) {if(auditRemote())return auditReplies.list(audit.results(tenantAccess.current(),run));requirePublished(run);return store.results(run).stream().map(r->MAPPER.convertValue(r,Map.class)).toList();}
      
     public Map<String,Object> resultsPage( UUID run, int offset,
              int limit, String q) {
+        if(auditRemote()){
+            if(offset<0||limit<1||limit>200||q.length()>120)throw new IllegalArgumentException("分页范围无效");
+            return auditReplies.object(audit.resultsPage(tenantAccess.current(),run,offset,limit,q));
+        }
         requirePublished(run);
         if(offset<0||limit<1||limit>200||q.length()>120)throw new IllegalArgumentException("分页范围无效");
         String match=q.isEmpty()?"":" and position(? in tracking_id)>0";
@@ -156,8 +204,8 @@ public class AuditApplicationService {
             store.jdbc().queryForObject("select count(*) from shipment_result where run_id=? and position(? in tracking_id)>0",Long.class,run,q);
         return Map.of("rows",rows,"total",count,"offset",offset,"limit",limit);
     }
-      public List<?> runs() {return store.runs();}
-      public List<?> datasets() {return store.datasets();}
+      public List<?> runs() {return auditRemote()?auditReplies.list(audit.runs(tenantAccess.current())):store.runs();}
+      public List<?> datasets() {return datasetList();}
      
     public Map<String,String> session(org.springframework.security.web.csrf.CsrfToken token,Principal user) {
         return Map.of("username",user.getName(),"csrfToken",token.getToken(),"csrfHeader",token.getHeaderName());
@@ -173,7 +221,7 @@ public class AuditApplicationService {
         Set<String> contracts=Set.of("carrier_contract_terms","carrier_zone_matrix","carrier_service_levels","carrier_rate_card","carrier_fuel_surcharge_index","carrier_accessorial_tariff");
         if(!sources.contains(table)&&!contracts.contains(table)) throw new IllegalArgumentException("未知来源表");
         if(file.getSize()>2*1024*1024||file.isEmpty()) throw new IllegalArgumentException("CSV文件需在2MB以内");
-        var dataset=object(store.dataset(datasetId));
+        var dataset=dataset(datasetId);
         if(!s(dataset,"kind").equals("UPS")) throw new IllegalArgumentException("CSV按原版UPS表结构导入");
         var records=MAPPER.createArrayNode();
         try(var reader=new java.io.InputStreamReader(file.getInputStream(),StandardCharsets.UTF_8);
@@ -183,7 +231,7 @@ public class AuditApplicationService {
         if(records.isEmpty()) throw new IllegalArgumentException("CSV没有数据行");
         ((com.fasterxml.jackson.databind.node.ObjectNode)dataset.path(sources.contains(table)?"tables":"seeds")).set(table,records);
         dataset.put("name",s(dataset,"name")+" / "+table);
-        return "redirect:/tasks?dataset="+store.importDataset(write(dataset),actor.getName());
+        return "redirect:/tasks?dataset="+importDataset(write(dataset),actor.getName());
     }
     public static String safe(String text) {return !text.isEmpty()&&"=+@-\t\r\n".indexOf(text.charAt(0))>=0?"'"+text:text;}
       @PreAuthorize("hasAnyRole('ADMIN','REVIEWER','OWNER','LOGISTICS')")
@@ -207,7 +255,7 @@ public class AuditApplicationService {
                     if(demoEnabled||store.space().startsWith("org:")||http.isUserInRole("OWNER")) quota.acquire(http.getSession().getId(),http.getRemoteAddr());
                     var remoteResult=replies.object(remote.extractBillFile(tenantAccess.current(),filename,bytes));
                     view.addAttribute("output",write(remoteResult));view.addAttribute("extractionId",remoteResult.get("extraction_id"));
-                    view.addAttribute("datasets",store.datasets());return "extraction";
+                    view.addAttribute("datasets",datasetList());return "extraction";
                 }
                 try(var document=Loader.loadPDF(bytes)) {text=new PDFTextStripper().getText(document);}
                 catch(java.io.IOException invalid){throw new IllegalArgumentException("无法读取 PDF，请检查文件是否损坏或加密");}
@@ -219,10 +267,10 @@ public class AuditApplicationService {
         if(remoteEnabled){
             var remoteResult=replies.object(remote.extractBillText(tenantAccess.current(),text));
             view.addAttribute("output",write(remoteResult));view.addAttribute("extractionId",remoteResult.get("extraction_id"));
-            view.addAttribute("datasets",store.datasets());return "extraction";
+            view.addAttribute("datasets",datasetList());return "extraction";
         }
         var result=extraction.extract(text,bytes,filename,actor.getName());
-        view.addAttribute("output",write(result));view.addAttribute("extractionId",result.get("extraction_id"));view.addAttribute("datasets",store.datasets());return "extraction";
+        view.addAttribute("output",write(result));view.addAttribute("extractionId",result.get("extraction_id"));view.addAttribute("datasets",datasetList());return "extraction";
     }
      @PreAuthorize("hasAnyRole('ADMIN','REVIEWER','OWNER','LOGISTICS')")
     public String ingest( UUID id, UUID datasetId, String corrected,Principal user) {
@@ -249,7 +297,7 @@ public class AuditApplicationService {
             var saved=replies.object(remote.extraction(tenantAccess.current(),id));
             view.addAttribute("output",Objects.toString(saved.get("body"),
                 Objects.toString(saved.get("status"),"")+" / "+Objects.toString(saved.get("error"),"")));
-            view.addAttribute("extractionId",id);view.addAttribute("datasets",store.datasets());return "extraction";
+            view.addAttribute("extractionId",id);view.addAttribute("datasets",datasetList());return "extraction";
         }
         var saved=store.jdbc().queryForMap("select body::text,status,error from extraction where id=? and space=?",id,store.space());
         view.addAttribute("output",Objects.toString(saved.get("body"),saved.get("status")+" / "+saved.get("error")));

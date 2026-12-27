@@ -20,23 +20,45 @@ public class WorkspaceApplicationService {
     private final PrivacyMasker masker;
     private final DisputeService disputes;
     private final com.example.freightaudit.document.DocumentCapabilities capabilities;
+    private final QueueComposer composer;
+    private final com.example.freightaudit.auditremote.AuditServiceClient audit;
+    private final com.example.freightaudit.auditremote.AuditReplies auditReplies;
     public WorkspaceApplicationService(WorkspaceRepository workspace,QueueRepository queue,TenantAccess access,
             ModelGateway gateway,PrivacyMasker masker,DisputeService disputes,
-            com.example.freightaudit.document.DocumentCapabilities capabilities){
+            com.example.freightaudit.document.DocumentCapabilities capabilities,
+            QueueComposer composer,com.example.freightaudit.auditremote.AuditServiceClient audit,
+            com.example.freightaudit.auditremote.AuditReplies auditReplies){
         this.workspace=workspace;this.queue=queue;this.access=access;this.gateway=gateway;this.masker=masker;this.disputes=disputes;
-        this.capabilities=capabilities;
+        this.capabilities=capabilities;this.composer=composer;this.audit=audit;this.auditReplies=auditReplies;
     }
     public record Home(boolean modelAvailable,boolean nerAvailable,List<Map<String,Object>> datasets){}
     public record Export(String filename,String content){}
 
     public Home home(String path,UUID run){
-        var datasets=workspace.home(access.current(),run,"/tasks".equals(path));
+        var datasets=composer.remote()?remoteDatasets(run,"/tasks".equals(path)):workspace.home(access.current(),run,"/tasks".equals(path));
         return capabilities.enabled()
             ?new Home(capabilities.model(),capabilities.privacy(),datasets)
             :new Home(gateway.available(),masker.ready(),datasets);
     }
+    /** 远程模式：数据集/运行由 audit 提供；未发布 run 仅 /tasks 页面可见（与原口径一致）。 */
+    private List<Map<String,Object>> remoteDatasets(UUID run,boolean allowUnpublished){
+        var tenant=access.current();
+        if(run!=null&&!allowUnpublished){
+            var found=auditReplies.list(audit.runs(tenant)).stream()
+                .filter(row->run.toString().equals(String.valueOf(row.get("id")))).findFirst();
+            if(found.isEmpty()||!"COMPLETED".equals(String.valueOf(found.get().get("status"))))
+                throw new IllegalStateException("批次尚未发布");
+        }
+        return auditReplies.list(audit.datasets(tenant));
+    }
     public Map<String,Object> info(UUID dataset){
         var out=workspace.snapshot(access.current(),dataset);
+        if(composer.remote()){
+            var tenant=access.current();
+            out.put("datasets",auditReplies.list(audit.datasets(tenant)));
+            out.put("runs",auditReplies.list(audit.runs(tenant)));
+            if(dataset!=null)out.put("data",auditReplies.object(audit.dataset(tenant,dataset)));
+        }
         out.put("model",capabilities.enabled()
             ?capabilities.model()&&capabilities.privacy()
             :gateway.available()&&masker.ready());
@@ -51,10 +73,22 @@ public class WorkspaceApplicationService {
         if(code==null||!code.matches("[A-Za-z0-9_-]{1,80}")||name==null||name.isBlank()||name.length()>120)throw new IllegalArgumentException("请检查承运商编号和名称");
         workspace.carrier(access.current(),code,name);
     }
-    private List<JsonNode> select(UUID run,Map<String,String> filters){return queue.rows(access.current(),run,filters,null,null);}
-    public Map<String,Object> queuePage(UUID run,Map<String,String> filters,int offset,int limit){return queue.page(access.current(),run,filters,offset,limit);}
-    public Map<String,Object> queueSummary(UUID run,Map<String,String> filters,boolean charts){return queue.summary(access.current(),run,filters,charts);}
-    public Map<String,Object> queue(UUID run,Map<String,String> filters){return queue.legacy(access.current(),run,filters);}
+    private List<JsonNode> select(UUID run,Map<String,String> filters){
+        if(composer.remote())return composer.rows(access.current(),run,filters).stream().<JsonNode>map(row->MAPPER.valueToTree(row)).toList();
+        return queue.rows(access.current(),run,filters,null,null);
+    }
+    public Map<String,Object> queuePage(UUID run,Map<String,String> filters,int offset,int limit){
+        if(composer.remote())return composer.page(access.current(),run,filters,offset,limit);
+        return queue.page(access.current(),run,filters,offset,limit);
+    }
+    public Map<String,Object> queueSummary(UUID run,Map<String,String> filters,boolean charts){
+        if(composer.remote())return composer.summary(access.current(),run,filters,charts);
+        return queue.summary(access.current(),run,filters,charts);
+    }
+    public Map<String,Object> queue(UUID run,Map<String,String> filters){
+        if(composer.remote())return composer.legacy(access.current(),run,filters);
+        return queue.legacy(access.current(),run,filters);
+    }
 
     public Export export( UUID run, Map<String,String> filters)throws Exception{
         boolean portal="true".equals(filters.get("eligible"));

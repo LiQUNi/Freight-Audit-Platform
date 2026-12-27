@@ -57,9 +57,35 @@ public class DocumentRepository {
             return new Receipt(id,kind,"QUEUED",sha256,filename,null,source,"",0,0,0,"PENDING");
         });
     }
+    /**
+     * V3-04-D：审计关系/账单表原件（CSV/XLSX）只登记不可变原件，不创建解析任务。
+     * 同一空间同类型同内容复用原件 id；原件字节由 document 独占保存。
+     */
+    public UUID storeOriginal(TenantContext tenant,String kind,String sha256,String filename,String mediaType,
+            long size,Path content) throws IOException {
+        if(!Set.of("WAREHOUSE","INVOICE").contains(kind))throw DocumentApiException.validation("原件类型不受支持");
+        return scope.write(tenant,()->{
+            var existing=jdbc.query("select id from source_document where space=? and kind=? and sha256=? and content is not null",
+                (rows,index)->rows.getObject(1,UUID.class),tenant.tenant(),kind,sha256);
+            if(!existing.isEmpty())return existing.getFirst();
+            quota(tenant,size);
+            UUID source=UUID.randomUUID();
+            jdbc.update(connection->{
+                var statement=connection.prepareStatement("insert into source_document(id,space,kind,sha256,media_type,filename,byte_size,uploaded_by,content) values(?,?,?,?,?,?,?,?,?)");
+                statement.setObject(1,source);statement.setString(2,tenant.tenant());statement.setString(3,kind);statement.setString(4,sha256);
+                statement.setString(5,mediaType);statement.setString(6,filename);statement.setLong(7,size);
+                statement.setString(8,tenant.actor());
+                try{statement.setBinaryStream(9,Files.newInputStream(content),size);}
+                catch(IOException failure){throw new UncheckedIOException(failure);}
+                return statement;
+            });
+            event(tenant,"DATASET_ORIGINAL_STORED",source,Map.of("kind",kind,"bytes",size));
+            return source;
+        });
+    }
+
     /** 有序图片组：每张为独立不可变原件，组身份由 kind 与各件 sha/文件名派生。 */
-    public record Part(String filename,String mediaType,long size,String sha256,Path content) {}
-    public Receipt receiveImages(TenantContext tenant,String kind,String groupSha256,List<Part> parts,Map<String,Object> context) throws IOException {
+    public record Part(String filename,String mediaType,long size,String sha256,Path content) {}    public Receipt receiveImages(TenantContext tenant,String kind,String groupSha256,List<Part> parts,Map<String,Object> context) throws IOException {
         if(parts.isEmpty()||parts.size()>MAX_IMAGES)throw DocumentApiException.validation("一次上传1至10张图片");
         return scope.write(tenant,()->{
             var existing=jdbc.query("select * from document_task where space=? and kind=? and sha256=? and status in ('QUEUED','RUNNING','READY')",

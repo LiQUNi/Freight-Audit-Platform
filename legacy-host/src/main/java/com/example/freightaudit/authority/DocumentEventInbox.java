@@ -15,16 +15,31 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 /**
- * document ExtractionReady → 宿主审核候选 inbox（过渡宿主）。
+ * document ExtractionReady → 审核候选 inbox（过渡宿主）。
  * 只接收已签名事件；eventId 幂等，同事件不同载荷按 409 拒绝；不保存原件字节或模型原文。
+ * V3-04-C3：`audit.remote.enabled` 时原样转发给 audit（audit 用同一密钥验签并幂等投影），
+ * 宿主不再写本地投影；audit 不可达按 503 拒绝，不回退本地写入。
  */
 @Service
 public class DocumentEventInbox {
     private final JdbcTemplate jdbc;
     private final byte[] secret;
+    private final com.example.freightaudit.auditremote.AuditServiceClient audit;
+    private final com.example.freightaudit.auditremote.AuditReplies replies;
+    private final com.example.freightaudit.security.TenantAccess tenants;
     public DocumentEventInbox(JdbcTemplate jdbc,@Value("${audit.internal.secret:}") String secret){
-        this.jdbc=jdbc;this.secret=secret.getBytes(StandardCharsets.UTF_8);
+        this(jdbc,secret,null,null,null,false);
     }
+    @org.springframework.beans.factory.annotation.Autowired
+    public DocumentEventInbox(JdbcTemplate jdbc,@Value("${audit.internal.secret:}") String secret,
+            com.example.freightaudit.auditremote.AuditServiceClient audit,
+            com.example.freightaudit.auditremote.AuditReplies replies,
+            com.example.freightaudit.security.TenantAccess tenants,
+            @Value("${audit.remote.enabled:false}") boolean auditRemoteEnabled){
+        this.jdbc=jdbc;this.secret=secret.getBytes(StandardCharsets.UTF_8);
+        this.audit=auditRemoteEnabled?audit:null;this.replies=replies;this.tenants=tenants;
+    }
+    private boolean auditRemote(){return audit!=null&&audit.enabled();}
 
     @org.springframework.transaction.annotation.Transactional
     public Map<String,Object> receive(byte[] body,String signature){
@@ -32,6 +47,7 @@ public class DocumentEventInbox {
         if(body==null||body.length==0)throw new InternalCallException(400,"VALIDATION","事件载荷为空");
         if(!MessageDigest.isEqual(hmac(body).getBytes(StandardCharsets.UTF_8),toHex(signature).getBytes(StandardCharsets.UTF_8)))
             throw new InternalCallException(401,"UNAUTHENTICATED","事件签名无效");
+        if(auditRemote())return forward(body,signature);
         JsonNode event;
         try{event=Json.parse(new String(body,StandardCharsets.UTF_8));}
         catch(IllegalArgumentException failure){throw new InternalCallException(400,"VALIDATION","事件不是有效 JSON");}
@@ -93,12 +109,43 @@ public class DocumentEventInbox {
             """,java.util.UUID.fromString(candidate),space,actor,sourceHash,parseStatus,sourceKind,purpose);
     }
 
+    /** 远程消费：audit 是唯一 inbox/候选投影写者；失败关闭，不落宿主本地事实。 */
+    private Map<String,Object> forward(byte[] body,String signature){
+        com.example.freightaudit.auditremote.AuditServiceClient.Reply reply;
+        try{reply=audit.documentEvent(body,signature);}
+        catch(com.example.freightaudit.auditremote.AuditUnavailableException unavailable){
+            throw new InternalCallException(503,"AUDIT_UNAVAILABLE",unavailable.getMessage());
+        }
+        String text=new String(reply.body(),StandardCharsets.UTF_8);
+        if(reply.status()>=200&&reply.status()<300){
+            try{return Json.MAPPER.convertValue(Json.parse(text),Map.class);}
+            catch(RuntimeException invalid){throw new InternalCallException(503,"AUDIT_UNAVAILABLE","audit 确认格式无法解析");}
+        }
+        String code="AUDIT_REJECTED",message="audit 拒绝本次事件交付";
+        try{
+            var parsed=Json.parse(text);
+            if(!parsed.path("reasonCode").asText("").isBlank())code=parsed.path("reasonCode").asText();
+            if(!parsed.path("message").asText("").isBlank())message=parsed.path("message").asText();
+        }catch(RuntimeException ignored){}
+        if(reply.status()>=500)throw new InternalCallException(503,"AUDIT_UNAVAILABLE",message);
+        throw new InternalCallException(reply.status(),code,message);
+    }
+
     /** 宿主可见性只来自已消费事件：没有交接记录就不得把候选当作可确认。 */
     public boolean delivered(String space,String candidateId){
+        if(auditRemote()){
+            var body=replies.object(audit.candidateDelivered(tenants.current(),java.util.UUID.fromString(candidateId)));
+            return Boolean.TRUE.equals(body.get("delivered"));
+        }
         return !jdbc.queryForList("select 1 from document_event_inbox where space=? and payload->'payload'->>'candidateId'=?",
             Integer.class,space,candidateId).isEmpty();
     }
     public String sourceCandidate(String space,String sourceDocumentId){
+        if(auditRemote()){
+            var body=replies.object(audit.sourceCandidate(tenants.current(),sourceDocumentId));
+            Object candidate=body.get("candidateId");
+            return candidate==null?null:String.valueOf(candidate);
+        }
         var rows=jdbc.queryForList("""
             select payload->'payload'->>'candidateId' from document_event_inbox
              where space=? and payload->'payload'->>'sourceDocumentId'=? order by received_at desc limit 1

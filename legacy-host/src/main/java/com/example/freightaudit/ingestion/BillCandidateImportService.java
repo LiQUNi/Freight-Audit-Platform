@@ -31,10 +31,24 @@ public class BillCandidateImportService {
     private final DocumentIntake uploads;
     private final ParcelRelationImportService importer;
     private final TenantAccess access;
+    private final com.example.freightaudit.auditremote.AuditServiceClient audit;
+    private final com.example.freightaudit.auditremote.AuditReplies auditReplies;
+    private final com.example.freightaudit.document.RemoteDocumentClient documents;
     public BillCandidateImportService(ParcelRelationRepository relations,BillCandidateRepository bills,
             DocumentTaskRepository tasks,DocumentIntake uploads,ParcelRelationImportService importer,TenantAccess access){
-        this.relations=relations;this.bills=bills;this.tasks=tasks;this.uploads=uploads;this.importer=importer;this.access=access;
+        this(relations,bills,tasks,uploads,importer,access,null,null,false,null);
     }
+    @org.springframework.beans.factory.annotation.Autowired
+    public BillCandidateImportService(ParcelRelationRepository relations,BillCandidateRepository bills,
+            DocumentTaskRepository tasks,DocumentIntake uploads,ParcelRelationImportService importer,TenantAccess access,
+            com.example.freightaudit.auditremote.AuditServiceClient audit,
+            com.example.freightaudit.auditremote.AuditReplies auditReplies,
+            @org.springframework.beans.factory.annotation.Value("${audit.remote.enabled:false}") boolean auditRemoteEnabled,
+            com.example.freightaudit.document.RemoteDocumentClient documents){
+        this.relations=relations;this.bills=bills;this.tasks=tasks;this.uploads=uploads;this.importer=importer;this.access=access;
+        this.audit=auditRemoteEnabled?audit:null;this.auditReplies=auditReplies;this.documents=documents;
+    }
+    private boolean auditRemote(){return audit!=null&&audit.enabled();}
 
     public record LineInput(Integer lineNumber,String externalLineId,String tracking,String feeCode,String lineKind,
             String referenceLine,Integer billedGrams,Integer amountCents,Integer sourcePage,List<String> anchorIds,String note) {}
@@ -68,6 +82,23 @@ public class BillCandidateImportService {
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','MANAGER','LOGISTICS','REVIEWER')")
     public Map<String,Object> status(UUID task){return status(access.current(),task);}
     private Map<String,Object> status(TenantContext tenant,UUID task){
+        if(auditRemote()&&documents!=null&&documents.configured()){
+            var reply=documents.get(tenant,"/internal/documents/tasks/"+task,"DOCUMENT_STATUS");
+            if(reply.status()==404)throw new IllegalArgumentException("任务不存在");
+            if(reply.status()<200||reply.status()>=300)throw new IllegalArgumentException("无法读取账单任务状态");
+            var receipt=parse(new String(reply.body(),StandardCharsets.UTF_8));
+            var out=new LinkedHashMap<String,Object>();
+            out.put("taskId",s(receipt,"taskId"));out.put("status",s(receipt,"status"));
+            out.put("progressDone",n(receipt,"progressDone").intValue());
+            out.put("progressTotal",n(receipt,"progressTotal").intValue());
+            String candidate=s(receipt,"id");
+            out.put("diagnostic",s(receipt,"warning"));
+            out.put("candidateId",candidate.isBlank()?null:candidate);
+            out.put("pagesUrl",candidate.isBlank()?"":s(receipt,"pagesUrl"));
+            var bill=auditReplies.object(audit.billByTask(tenant,task));
+            if(!bill.isEmpty()&&bill.get("id")!=null){out.put("billId",bill.get("id"));out.put("billStatus",bill.get("status"));}
+            return out;
+        }
         var receipt=tasks.task(tenant,task);
         var out=new LinkedHashMap<String,Object>();
         out.put("taskId",receipt.id());out.put("status",receipt.status());
@@ -81,14 +112,30 @@ public class BillCandidateImportService {
     }
 
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','MANAGER','LOGISTICS','REVIEWER')")
-    public List<Map<String,Object>> list(){return bills.list(access.current());}
+    public List<Map<String,Object>> list(){
+        if(auditRemote())return auditReplies.list(audit.bills(access.current()));
+        return bills.list(access.current());}
 
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','MANAGER','LOGISTICS','REVIEWER')")
-    public Map<String,Object> detail(UUID bill){return bills.detail(access.current(),bill);}
+    public Map<String,Object> detail(UUID bill){
+        if(auditRemote())return auditReplies.object(audit.bill(access.current(),bill));
+        return bills.detail(access.current(),bill);}
 
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','MANAGER','LOGISTICS','REVIEWER')")
     public void source(UUID bill,OutputStream output){
         var tenant=access.current();
+        if(auditRemote()){
+            var detail=auditReplies.object(audit.bill(tenant,bill));
+            Object candidate=detail.get("candidate_id");
+            if(candidate==null||candidate.toString().isBlank())
+                throw new IllegalArgumentException("该账单来源为电子表格，没有可下载的原件页");
+            if(documents==null||!documents.configured())
+                throw new IllegalStateException("document 远程访问未配置，无法下载原件");
+            var reply=documents.get(tenant,"/internal/documents/candidates/"+candidate+"/original","DOCUMENT_DOWNLOAD");
+            if(reply.status()<200||reply.status()>=300)throw new IllegalArgumentException("无法读取账单原件");
+            try{output.write(reply.body());}catch(IOException e){throw new UncheckedIOException(e);}
+            return;
+        }
         tasks.copySource(tenant,bills.sourceDocument(tenant,bill),output);
     }
 
@@ -97,6 +144,27 @@ public class BillCandidateImportService {
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','MANAGER','LOGISTICS','REVIEWER')")
     public Map<String,Object> saveLines(UUID bill,LinesRequest request){
         var tenant=access.current();
+        if(auditRemote()){
+            var header=auditReplies.object(audit.bill(tenant,bill));
+            if(!"READY".equals(header.get("status")))throw new IllegalArgumentException("账单候选已确认，明细不可改写");
+            Object candidateValue=header.get("candidate_id");
+            var checked=new LinkedHashMap<>(header);
+            checked.put("candidate_id",candidateValue==null?null:UUID.fromString(candidateValue.toString()));
+            var lines=validate(tenant,checked,request==null?null:request.lines());
+            var body=new LinkedHashMap<String,Object>();
+            var rows=new ArrayList<Object>();
+            for(var line:lines){
+                var item=new LinkedHashMap<String,Object>();
+                item.put("number",line.number());item.put("externalLineId",line.externalLineId());
+                item.put("trackingRaw",line.trackingRaw());item.put("trackingNormalized",line.trackingNormalized());
+                item.put("fee",line.fee());item.put("kind",line.kind());item.put("reference",line.reference());
+                item.put("grams",line.grams());item.put("amountCents",line.amountCents());
+                item.put("page",line.page());item.put("anchors",line.anchors());item.put("note",line.note());
+                rows.add(item);
+            }
+            body.put("lines",rows);
+            return auditReplies.object(audit.saveBillLines(tenant,bill,write(body)));
+        }
         var header=bills.header(tenant,bill,false);
         if(!"READY".equals(header.get("status")))throw new IllegalArgumentException("账单候选已确认，明细不可改写");
         var lines=validate(tenant,header,request==null?null:request.lines());
@@ -173,6 +241,7 @@ public class BillCandidateImportService {
 
     @PreAuthorize("hasAnyRole('OWNER','ADMIN','MANAGER','LOGISTICS')")
     public Map<String,Object> confirm(UUID bill){
+        if(auditRemote())return auditReplies.object(audit.confirmBill(access.current(),bill));
         var tenant=access.current();
         var prepared=relations.inWrite(tenant,()->{
             var header=bills.header(tenant,bill);

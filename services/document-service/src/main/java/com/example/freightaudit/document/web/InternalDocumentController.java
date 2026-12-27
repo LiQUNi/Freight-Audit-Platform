@@ -112,6 +112,35 @@ public class InternalDocumentController {
         }finally{if(!handed)DocumentIntakeService.deleteParts(batch);}
     }
 
+    /** V3-04-D：审计数据集原件（交运/账单表 CSV/XLSX）登记；不建解析任务，返回原件 id 供 audit 受控引用。 */
+    @PostMapping(value="/originals",consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
+    public Map<String,Object> original(@RequestParam("metadata") String metadata,@RequestParam("file") MultipartFile file,
+            @RequestHeader(EnvelopeVerifier.HEADER_ENVELOPE) String envelope,
+            @RequestHeader(EnvelopeVerifier.HEADER_SIGNATURE) String signature) throws Exception {
+        var request=metadata(metadata);
+        String kind=text(request,"kind"),filename=DocumentIntakeService.safeName(text(request,"filename"));
+        if(!Set.of("WAREHOUSE","INVOICE").contains(kind))throw DocumentApiException.validation("原件类型不受支持");
+        if(file==null||file.isEmpty())throw DocumentApiException.validation("上传文件为空");
+        if(file.getSize()>50L*1024*1024)throw DocumentApiException.fileLimit("原件超过 50 MiB 处理上限");
+        String media=text(request,"mediaType");
+        if(!Set.of("text/csv","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet").contains(media))
+            throw DocumentApiException.validation("原件仅支持 CSV 或 XLSX");
+        Files.createDirectories(WORK);
+        Path temp=Files.createTempFile(WORK,"original-",".bin");
+        boolean handed=false;
+        try{
+            try(var input=file.getInputStream();var output=Files.newOutputStream(temp)){input.transferTo(output);}
+            long size=Files.size(temp);
+            String sha=DocumentIntakeService.sha256(temp);
+            String claimed=text(request,"sha256");
+            if(!claimed.isBlank()&&!claimed.equalsIgnoreCase(sha))throw DocumentApiException.validation("文件摘要与请求元数据不一致");
+            TenantContext tenant=verifier.verify(envelope,signature,"DOCUMENT_UPLOAD",sha);
+            handed=true;
+            UUID id=documents.storeOriginal(tenant,kind,sha,filename,media,size,temp);
+            return Map.of("id",id,"sha256",sha,"byteSize",size);
+        }finally{if(!handed)Files.deleteIfExists(temp);}
+    }
+
     @GetMapping("/tasks")
     public List<Map<String,Object>> tasks(@RequestParam(value="limit",defaultValue="10") int limit,
             @RequestHeader(EnvelopeVerifier.HEADER_ENVELOPE) String envelope,

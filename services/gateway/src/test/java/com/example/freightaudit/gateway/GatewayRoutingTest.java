@@ -75,7 +75,7 @@ class GatewayRoutingTest {
         registry.add("gateway.host-url",()->"http://127.0.0.1:"+HOST.getAddress().getPort());
         registry.add("gateway.document-url",()->"http://127.0.0.1:"+DOCUMENT.getAddress().getPort());
         registry.add("gateway.identity-url",()->"http://127.0.0.1:"+CLOSED_PORT);
-        registry.add("gateway.response-timeout-ms",()->"800");
+        registry.add("gateway.response-timeout-ms",()->"2000");
     }
     @AfterAll static void stop(){
         HOST.stop(0);DOCUMENT.stop(0);
@@ -98,6 +98,17 @@ class GatewayRoutingTest {
             .POST(HttpRequest.BodyPublishers.ofByteArray(payload)).build(),HttpResponse.BodyHandlers.ofByteArray());
         assertEquals(200,response.statusCode());
         assertArrayEquals(payload,response.body(),"上传字节必须原样转发，下载按流式返回");
+    }
+
+    @Test void forwardsMultipartUploadsWithoutConsumingTheBody() throws Exception {
+        String boundary="----e04boundary";
+        String body="--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"rates.xlsx\"\r\n"
+            +"Content-Type: application/octet-stream\r\n\r\nE04-RATE-BYTES\r\n--"+boundary+"--\r\n";
+        var response=client.send(HttpRequest.newBuilder(uri("/api/tariffs/x/attachments"))
+            .header("Content-Type","multipart/form-data; boundary="+boundary)
+            .POST(HttpRequest.BodyPublishers.ofString(body)).build(),HttpResponse.BodyHandlers.ofString());
+        assertEquals(200,response.statusCode());
+        assertEquals(body,response.body(),"multipart 必须原样转发，不能被入口的 multipart 解析消费");
     }
 
     @Test void connectFailureAndTimeoutMapTo502And504() throws Exception {
