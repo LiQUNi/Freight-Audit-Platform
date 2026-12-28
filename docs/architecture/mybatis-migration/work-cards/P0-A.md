@@ -1,0 +1,25 @@
+# 工作卡 P0-A 静态复核与归属
+
+- 阶段/批次ID、状态：P0 / P0-A；**PASSED**（2026-12-29，仅静态复核与文档/证据，未编译、未连库）。
+- 用户授权原文/范围：2026-12-29「完整授权mybatis-migration00阶段与01,02阶段开发」→ 连续授权 P0、P1、P2 全阶段，按 [执行门禁](../../execution-rules.md) 顺序推进，无须逐批重复确认。本地提交按 AGENTS §6：实现完整且强制验收通过后才允许；push/merge/tag/release/部署真实实例、真实外发、付费模型调用、用户 8086/8087 及在用库操作均**未**授权。
+- 阶段前置：无（P0 为首阶段）。P1 仅在 P0 PASSED 后开始。
+- 分支/base HEAD：分支 `v3/mybatis-migration`（本次自 main 新建，main 仍为 96f9e712549281a960b35e5a1d3af5ff040568db）；base HEAD 96f9e71。
+- 已有未提交保护：`docs/v3/ledger.md`（M）、`docs/architecture/`（未跟踪的 33 份方案 Markdown）、`docs/v3/handoff/mybatis-migration-audit.md`（未跟踪）。本批不覆盖、不清理、不 stash。
+- 业务问题：923 个 J 编号是静态位置，需确认仍与当前源码一一对应，且不存在清单外 JDBC 访问；这是后续 P1/P2 迁移的归属基线。
+- 本批输入/输出：输入 [01 清单](../../01-jdbc-inventory.md)、[06 归属](../../06-jdbc-allocation.md)、当前源码 288 个生产 Java 文件；输出复核 JSON、批量归属、缺口修正表、基础设施例外候选清单。
+- 数据 owner/契约：本批不访问数据；四个业务服务 owner 边界、V3 契约版本不变。
+- 允许文件：本目录 Markdown、`reports/v3-microservices/mybatis-migration/P0-A/**`、`work/v3-microservices/mybatis-migration/P0-A/**`；源码/POM/配置/迁移只读。
+- 白名单外必要修复：无（复核未发现需要改源码的缺陷；两个未使用 `JdbcTemplate` import 记录为观察项，不属本阶段授权）。
+- 验收映射：P0-01（本批主体）；P0-02/03/04 分别由 P0-B、P0-C 承担。
+- AUTH/FIN 决策：本批不改变身份/资金语义；基础设施例外与性能门槛在 P0-B 冻结（D-MB-01/03）。
+- 隔离环境归属：未启动任何服务/容器/数据库；Docker 29.8.2 可用。已存在容器 `audit-v3-03-c-pg`（label `audit.scope=r4-isolated`，55443，2026-12-26 创建）**非本批资源，明确不操作**；后续测试使用 Testcontainers 临时 PG。
+- 实际执行记录（证据 `reports/v3-microservices/mybatis-migration/P0-A/20261228T162743Z/`）：
+  - 923/923 条目文件存在、行号在范围内、所属方法名匹配、SQL 参数文本（空白归一化）在源码中逐字命中；J0001–J0923 连续、无重复、无缺口。
+  - 模块分布 427/269/97/95/35（29/21/9/9/4 文件），与 00/01 表一致；06 归属 923/923 覆盖、0 缺失、0 重复。
+  - 批次数：P1=29、P2-A=38、P2-B=34、P2-C=82、P2-D=10（P2 合计 164），与 06 汇总一致。
+  - 清单外扫描：288 个 `src/main` Java 文件中 72 个被清单覆盖，剩余仅 2 个文件命中 JDBC 关键词且为未使用的 `JdbcTemplate` import，无 SQL 位置。
+  - 依赖解析（离线 `-o`）：audit-service → mybatis-spring-boot-starter 4.1.0 / mybatis 3.5.19 / mybatis-spring 4.1.0（BUILD SUCCESS）。affectData（3.5.12+）在 P1 工作卡按此版本确认。
+  - 配置事实：legacy `audit.remote.enabled=true`、`dispute.remote.enabled=true`（09 交接一致）；四服务 `database-allow-owner` 默认 false；运行角色检查类存在（J0469/J0697/J0794/J0893 与 legacy J0411）。
+- 未验/限制：本批是静态对应性复核，不等于运行可达性（K18）；动态 helper、启动 wiring、真实事务绑定留待 P1/P2 各批实测。
+- Git：本批结束不单独提交（P0 不产生业务实施 commit；文档与证据随 P0 阶段提交或 P0 阶段门禁一并处理）。
+- 下一动作：P0-B 决策冻结（D-MB-01～05、基础设施例外逐文件清单、性能门槛）。

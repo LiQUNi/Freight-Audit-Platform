@@ -1,0 +1,30 @@
+# 工作卡 P1-B scope 绑定迁移与 RLS 专项
+
+- 阶段/批次ID、状态：P1 / P1-B；**PASSED**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「完整授权mybatis-migration00阶段与01,02阶段开发」；本批把已冻结的 10 条 set_config 迁到 `TenantContextMapper`，不改业务 SQL、事务边界与 RLS 策略。
+- 分支/base HEAD：`v3/mybatis-migration` / 96f9e71；用户未提交内容保持原样。
+- 验收映射：P1-01、P1-02、P1-04。
+- 迁移的 J 条目（与 P0-B 冻结清单一致，逐条替换，不重复迁移）：
+  - legacy `TenantTransactions.execute`：J0426–J0427（租户/动作 + statement/idle timeout）。
+  - audit `TenantScope.execute`：J0688；`TenantTransactions.recovery/execute`：J0689–J0691。
+  - dispute `TenantScope.execute`：J0792；`TenantTransactions.setContext`：J0793。
+  - document `TenantScope.system/execute`：J0887–J0888。
+  - 保留 JDBC（白名单不变）：J0411、J0412–J0422、J0425、J0469、J0687、J0691 之外的 role check J0697/J0794/J0893、J0791、J0794。
+- 实际改动文件：
+  - `legacy-host/.../security/TenantTransactions.java`、新增 `security/mapper/TenantContextMapper.java`、`src/main/resources/mappers/TenantContextMapper.xml`、`MyBatisPersistenceConfiguration` MapperScan 增加 `security.mapper`。
+  - `services/audit-service/.../security/TenantTransactions.java`、`TenantScope.java`（改为注入 `TenantContextMapper`）。
+  - `services/dispute-service/.../security/TenantTransactions.java`、`TenantScope.java`。
+  - `services/document-service/.../security/TenantScope.java`。
+  - `TenantDataSource` 连接代理初始化（J0425/J0687/J0791）按白名单保留，作为未走 scope 的连接兜底。
+  - 测试：legacy `TestMappers` 增 `tenants(DataSource)` 并改为 public；19 处直接构造 `TenantTransactions` 的测试改用真实 mapper；audit `AuditRunAuthorityTest` 同步；新增 `legacy-host .../TenantContextMapperTest`、`audit .../AuditTenantScopeIsolationTest`。
+- 等价性证据（新增用例，真实 PG + 非 owner 运行账号）：
+  - `TenantContextMapperTest`（legacy 命名空间）：事务内 mapper 绑定后 `current_setting('audit.tenant'/'audit.actor')` 立即生效，`pg_settings` 的 statement/idle timeout=1500；max=1 连接复用后下一事务回到空租户与默认 0，不残留。1 通过。
+  - `AuditTenantScopeIsolationTest`（audit 运行账号 `audit_scope_runtime`，nosuperuser nobypassrls）：4 通过。
+    - mapper 绑定先于首条业务 SQL；事务结束回到空租户。
+    - 跨租户读 0 行、未绑定租户 0 行、跨租户写入被 WITH CHECK 拒绝。
+    - 1000 轮 A/B 交替 + max=1 连接池：每轮绑定值正确、只见本租户 1 行、后端 PID 只有 1 个（复用不串户）。
+    - `execution(seconds=1)`：statement/idle timeout=1000 生效，`pg_sleep(3)` 被数据库以 SQLSTATE 57014 取消，下一事务超时恢复 0。
+- 未验/说明：T05“嵌套 scope 换租户必须拒绝”未实现新拦截——现有调用链不存在嵌套换租户路径，且新增拦截属于行为变更，记录为 P6 安全复核候选（不宣称已验证）。T06 线程池/worker 场景由 legacy `TenantDatabaseTest`、`ReconciliationDispatchProcessProbe` 与各服务既有并发用例覆盖，未新增大样本；T07 角色隔离沿用 `AuditSchemaTest`、`SchemaTest` 系列断言，本批未扩张系统函数权限。
+- 隔离环境：Testcontainers 临时 `postgres:16-alpine`（沙箱外运行），未触碰既有容器/用户实例；无真实外发、无模型调用。
+- Git：未 stage/commit。
+- 下一动作：P1-C（T08 映射/缓存/超时契约 + 完整回归）。

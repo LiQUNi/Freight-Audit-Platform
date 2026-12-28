@@ -46,7 +46,7 @@ class MixedPersistencePerformanceTest {
                 try (var runtime = pool(pg, "s01_perf_runtime", password, 2); var scoped = new TenantDataSource(runtime)) {
                     var jdbc = new JdbcTemplate(scoped);
                     var access = new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
-                    var transactions = new TenantTransactions(new DataSourceTransactionManager(scoped), jdbc, access);
+                    var transactions = new TenantTransactions(new DataSourceTransactionManager(scoped), TestMappers.tenants(scoped), access);
                     var caseRepository = new CaseRepository(jdbc, transactions, TestMappers.cases(scoped));
                     var contractRepository = new ContractRepository(jdbc, transactions, TestMappers.contracts(scoped),new com.example.freightaudit.contract.CandidateEvidence(jdbc,transactions,null,null,false));
                     login();

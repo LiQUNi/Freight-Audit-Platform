@@ -1,7 +1,7 @@
 package com.example.freightaudit.document.security;
 
+import com.example.freightaudit.document.security.mapper.TenantContextMapper;
 import java.util.function.Supplier;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -10,16 +10,15 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Component
 public class TenantScope {
     private final PlatformTransactionManager manager;
-    private final JdbcTemplate jdbc;
-    public TenantScope(PlatformTransactionManager manager,JdbcTemplate jdbc){this.manager=manager;this.jdbc=jdbc;}
+    private final TenantContextMapper scope;
+    public TenantScope(PlatformTransactionManager manager,TenantContextMapper scope){this.manager=manager;this.scope=scope;}
     public <T> T read(TenantContext context,Supplier<T> action){return execute(context,true,action);}
     public <T> T write(TenantContext context,Supplier<T> action){return execute(context,false,action);}
     /** 系统租约恢复：只由本服务枚举任务 ID，不模拟用户身份。 */
     public <T> T system(String space,Supplier<T> action){
         var transaction=new TransactionTemplate(manager);
         return transaction.execute(status->{
-            jdbc.queryForObject("select set_config('audit.tenant',?,true),set_config('audit.actor',?,true)",
-                (rs,index)->rs.getString(1),space,"system");
+            scope.bindScope(space,"system");
             return action.get();
         });
     }
@@ -28,8 +27,7 @@ public class TenantScope {
         var transaction=new TransactionTemplate(manager);
         transaction.setReadOnly(readOnly);
         return transaction.execute(status->{
-            jdbc.queryForObject("select set_config('audit.tenant',?,true),set_config('audit.actor',?,true)",
-                (rs,index)->rs.getString(1),context.tenant(),context.actor());
+            scope.bindScope(context.tenant(),context.actor());
             return action.get();
         });
     }

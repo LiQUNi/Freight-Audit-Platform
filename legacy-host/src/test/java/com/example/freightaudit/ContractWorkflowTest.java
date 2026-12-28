@@ -38,7 +38,7 @@ class ContractWorkflowTest {
                 admin.update("insert into membership(space,username,role) values('org:d01','boss','MANAGER'),('org:d01','buyer','LOGISTICS'),('org:d01','checker','REVIEWER'),('org:d01','keeper','MANAGER')");
                 try(var runtime=pool(pg,"workflow_runtime",password);var scoped=new TenantDataSource(runtime)){
                     var jdbc=new JdbcTemplate(scoped);var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
-                    var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access);
+                    var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),TestMappers.tenants(scoped),access);
                     var repo=new ContractRepository(jdbc,tx,TestMappers.contracts(scoped),new com.example.freightaudit.contract.CandidateEvidence(jdbc,tx,null,null,false));
                     var boss=login(access,"boss","MANAGER");
                     assertThrows(org.springframework.security.access.AccessDeniedException.class,()->repo.draft(boss,UUID.randomUUID(),terms("C1",LocalDate.of(2026,10,1),LocalDate.of(2026,10,15),5000),Json.write(terms("C1",LocalDate.of(2026,10,1),LocalDate.of(2026,10,15),5000).toJson())));

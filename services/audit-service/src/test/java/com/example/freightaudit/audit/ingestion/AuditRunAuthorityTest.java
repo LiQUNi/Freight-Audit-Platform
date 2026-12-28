@@ -7,6 +7,7 @@ import com.example.freightaudit.audit.contract.ContractTerms;
 import com.example.freightaudit.audit.document.RemoteDocumentClient;
 import com.example.freightaudit.audit.reconciliation.ParcelRelationRepository;
 import com.example.freightaudit.audit.security.*;
+import com.example.freightaudit.audit.security.mapper.TenantContextMapper;
 import com.zaxxer.hikari.*;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.math.BigDecimal;
@@ -51,7 +52,7 @@ class AuditRunAuthorityTest {
     ParcelRelationRepository relations;
     AlertRepository alerts;
 
-    @BeforeEach void open(){
+    @BeforeEach void open() throws Exception{
         var config=new HikariConfig();config.setJdbcUrl(pg.getJdbcUrl());config.setUsername("audit_runtime");
         config.setPassword(RUNTIME_PASSWORD);config.setMaximumPoolSize(4);raw=new HikariDataSource(config);
         var scoped=new TenantDataSource(raw);
@@ -61,7 +62,8 @@ class AuditRunAuthorityTest {
                 return new Decision(actor,spaceId,role,null,1);
             }
         });
-        tx=new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc);
+        tx=new TenantTransactions(new DataSourceTransactionManager(scoped),new org.mybatis.spring.SqlSessionTemplate(
+            MyBatisPersistenceConfiguration.sessionFactory(scoped)).getMapper(TenantContextMapper.class));
         relations=new ParcelRelationRepository(jdbc,tx);
         alerts=new AlertRepository(jdbc,new SimpleMeterRegistry());
     }

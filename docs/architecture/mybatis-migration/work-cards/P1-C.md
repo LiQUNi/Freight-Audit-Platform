@@ -1,0 +1,22 @@
+# 工作卡 P1-C 类型/缓存/异常与阶段出口
+
+- 阶段/批次ID、状态：P1 / P1-C；**PASSED**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「完整授权mybatis-migration00阶段与01,02阶段开发」；后续「完整授权02，03阶段开发…」。
+- 分支/base HEAD：`v3/mybatis-migration` / 96f9e71。
+- 验收映射：P1-01～P1-04（阶段出口）。
+- 实际改动/新增：
+  - 新增 `services/audit-service/src/test/java/.../AuditMyBatisMappingContractTest.java`。
+  - 新增测试源码树 `security/mapper/MappingProbeMapper.java` 与 `src/test/resources/mappers/MappingProbeMapper.xml`（仅测试，不进生产构建）。
+  - 未改任何生产逻辑、类型处理器或配置。
+- T08 断言（真实 PG，5 用例全通过）：
+  - 配置：`localCacheScope=STATEMENT`、`cacheEnabled=false`、默认 statement timeout=30s、UUID(OTHER) 类型处理器已注册。
+  - 类型：UUID / JSONB（`payload::text`）/ BigDecimal(numeric 12,2) / TIMESTAMP / NULL 与 JDBC 逐字段一致；NULL 映射为 null 而非空串。
+  - 结果形态：零行单值返回 null、零行列表为空、多行列表 3 行。
+  - 缓存：同一事务内 JDBC 更新后重复调用同一 statement 取到新值（STATEMENT 本地缓存）。
+  - 超时：`<select timeout="1">` 的 `pg_sleep(3)` 被数据库以 SQLSTATE 57014 取消，Spring 侧翻译为 `QueryTimeoutException`。
+- 阶段出口（证据 `reports/v3-microservices/mybatis-migration/P1-C/20261229T013500Z/mvn-verify.log`）：
+  - `.\mvnw.cmd -B clean verify '-Daudit.testcontainers=true'`（沙箱外，Testcontainers 临时 PG）→ exit 0，BUILD SUCCESS。
+  - 分母：349 运行 / 0 失败 / 0 错误 / 8 跳过（legacy 207+8跳过、document 37、identity 18、audit 52、dispute 29、gateway 6）。
+  - 相对 P0-C 的 323 新增 26 条（P1-A 16、P1-B 5、P1-C 5）。
+- 未验：P01–P06 性能对比仍 NOT_RUN（协议见 decisions D-MB-03，P2 各批补验）；T05 嵌套换租户拦截、T06 大样本线程池矩阵记为 P6 复核项。
+- Git：阶段门禁通过后逐文件本地提交，提交清单与实际 SHA 见台账/交接。

@@ -48,7 +48,7 @@ class CaseWorkflowTest {
                     var alerts=new com.example.freightaudit.security.AlertRepository(jdbc,
                         new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
                     var cases=new CaseApplicationService(new CaseRepository(jdbc,
-                        new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access),
+                        new TenantTransactions(new DataSourceTransactionManager(scoped),TestMappers.tenants(scoped),access),
                         new org.mybatis.spring.SqlSessionTemplate(
                             com.example.freightaudit.security.MyBatisPersistenceConfiguration.sessionFactory(scoped))
                             .getMapper(com.example.freightaudit.dispute.mapper.CaseQueryMapper.class)),access,alerts);
@@ -255,7 +255,7 @@ class CaseWorkflowTest {
                     var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
                     var alerts=new AlertRepository(jdbc,new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
                     var repository=new CaseRepository(jdbc,
-                        new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access),
+                        new TenantTransactions(new DataSourceTransactionManager(scoped),TestMappers.tenants(scoped),access),
                         new org.mybatis.spring.SqlSessionTemplate(
                             com.example.freightaudit.security.MyBatisPersistenceConfiguration.sessionFactory(scoped))
                             .getMapper(com.example.freightaudit.dispute.mapper.CaseQueryMapper.class));

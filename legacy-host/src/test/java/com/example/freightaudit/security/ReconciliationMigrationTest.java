@@ -2,6 +2,7 @@ package com.example.freightaudit.security;
 
 import static org.junit.jupiter.api.Assertions.*;
 import com.example.freightaudit.Json;
+import com.example.freightaudit.TestMappers;
 import com.zaxxer.hikari.*;
 import java.util.*;
 import org.flywaydb.core.Flyway;
@@ -44,7 +45,7 @@ class ReconciliationMigrationTest {
                     assertEquals(false,jdbc.queryForObject("select has_table_privilege(current_user,'reconciliation_resource_lock','INSERT')",Boolean.class));
                     var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
                     var tenant=access.worker(space,actor,null);
-                    var tx=new TenantTransactions(new DataSourceTransactionManager(jdbc.getDataSource()),jdbc,access);
+                    var tx=new TenantTransactions(new DataSourceTransactionManager(jdbc.getDataSource()),TestMappers.tenants(jdbc.getDataSource()),access);
                     assertThrows(org.springframework.dao.DataAccessException.class,()->tx.write(tenant,()->jdbc.queryForObject(
                         "select audit_lock_reconciliation_resources('user:other','[\"S:foreign\"]'::jsonb)",Object.class)));
                     assertThrows(org.springframework.dao.DataAccessException.class,()->tx.write(tenant,()->jdbc.queryForObject(

@@ -44,7 +44,7 @@ class MyBatisPersistenceTest {
                     var jdbc = new JdbcTemplate(scoped);
                     var plain = new JdbcTemplate(runtime);
                     var access = new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
-                    var transactions = new TenantTransactions(new DataSourceTransactionManager(scoped), jdbc, access);
+                    var transactions = new TenantTransactions(new DataSourceTransactionManager(scoped), TestMappers.tenants(scoped), access);
                     SqlSessionFactory factory = MyBatisPersistenceConfiguration.sessionFactory(scoped);
                     var mapper = new SqlSessionTemplate(factory).getMapper(ProbeMapper.class);
 

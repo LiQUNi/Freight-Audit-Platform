@@ -34,7 +34,7 @@ class WorkspaceRepositoryTest {
                     SecurityContextHolder.clearContext();
                     com.example.freightaudit.security.IdentityContext.clear();
                     var jdbc=new PageHookJdbc(scoped);var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
-                    var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access);
+                    var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),TestMappers.tenants(scoped),access);
                     var workspace=new WorkspaceRepository(jdbc,tx,null,null,false,com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc),null);
                     var queue=new QueueRepository(jdbc,tx,new ChineseLabels(),Clock.fixed(Instant.parse("2026-10-20T00:00:00Z"),ZoneId.of("Asia/Shanghai")));
                     assertFalse(jdbc.queryForObject("select rolsuper or rolbypassrls from pg_roles where rolname=current_user",Boolean.class));

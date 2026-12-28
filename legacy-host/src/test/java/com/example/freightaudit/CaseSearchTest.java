@@ -39,7 +39,7 @@ class CaseSearchTest {
                 try (var runtime = pool(pg, "s01_search_runtime", password); var scoped = new TenantDataSource(runtime)) {
                     var jdbc = new JdbcTemplate(scoped);
                     var access = new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
-                    var transactions = new TenantTransactions(new DataSourceTransactionManager(scoped), jdbc, access);
+                    var transactions = new TenantTransactions(new DataSourceTransactionManager(scoped), TestMappers.tenants(scoped), access);
                     var mapper = new org.mybatis.spring.SqlSessionTemplate(
                             MyBatisPersistenceConfiguration.sessionFactory(scoped))
                             .getMapper(com.example.freightaudit.dispute.mapper.CaseQueryMapper.class);

@@ -1,7 +1,7 @@
 package com.example.freightaudit.security;
 
+import com.example.freightaudit.security.mapper.TenantContextMapper;
 import java.util.function.Supplier;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -9,9 +9,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Component
 public class TenantTransactions {
     private final PlatformTransactionManager manager;
-    private final JdbcTemplate jdbc;
+    private final TenantContextMapper scope;
     private final TenantAccess access;
-    public TenantTransactions(PlatformTransactionManager manager,JdbcTemplate jdbc,TenantAccess access){this.manager=manager;this.jdbc=jdbc;this.access=access;}
+    public TenantTransactions(PlatformTransactionManager manager,TenantContextMapper scope,TenantAccess access){this.manager=manager;this.scope=scope;this.access=access;}
     public <T> T read(TenantContext context,Supplier<T> action){return execute(context,true,action);}
     public <T> T write(TenantContext context,Supplier<T> action){return execute(context,false,action);}
     public <T> T execution(TenantContext context,int seconds,Supplier<T> action){
@@ -45,10 +45,8 @@ public class TenantTransactions {
             var transaction=new TransactionTemplate(manager);transaction.setReadOnly(readOnly);transaction.setIsolationLevel(isolation);
             if(seconds>0)transaction.setTimeout(seconds);
             return transaction.execute(status->{
-                jdbc.queryForObject("select set_config('audit.tenant',?,true),set_config('audit.actor',?,true)",
-                    (rs,index)->rs.getString(1),context.tenant(),context.actor());
-                if(seconds>0)jdbc.queryForObject("select set_config('statement_timeout',?,true),set_config('idle_in_transaction_session_timeout',?,true)",
-                    (rs,index)->rs.getString(1),String.valueOf(seconds*1000),String.valueOf(seconds*1000));
+                scope.bindScope(context.tenant(),context.actor());
+                if(seconds>0)scope.bindTimeouts(String.valueOf(seconds*1000));
                 return action.get();
             });
         });

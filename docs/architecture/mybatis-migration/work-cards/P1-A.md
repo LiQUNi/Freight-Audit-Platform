@@ -1,0 +1,22 @@
+# 工作卡 P1-A MyBatis 工厂与事务 wiring
+
+- 阶段/批次ID、状态：P1 / P1-A；**PASSED**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「完整授权mybatis-migration00阶段与01,02阶段开发」；本批只做持久层 wiring 与同连接验证，不改业务 SQL。
+- 分支/base HEAD：`v3/mybatis-migration` / 96f9e71；工作区既有未提交内容（`docs/v3/ledger.md`、`docs/architecture/**`、`docs/v3/handoff/mybatis-migration-audit.md`）保持原样。
+- 阶段前置：P0 PASSED（923/923 静态对应、决策冻结、完整离线回归 323 测试）。
+- 业务问题：dispute/document/identity 原先只有 JDBC；需让 MyBatis 与既有 Spring 事务、租户 DataSource、RLS 变量共用同一连接，且不引入第二数据源或第二事务管理器。
+- 允许文件（本批实际改动）：
+  - `services/dispute-service/pom.xml`、`services/document-service/pom.xml`、`services/identity-service/pom.xml`：加 `mybatis-spring-boot-starter:4.1.0`。
+  - 新增 `services/{dispute,document,identity}-service/src/main/java/com/example/freightaudit/{dispute,document,identity}/security/MyBatisPersistenceConfiguration.java`（同应用 DataSource、MapperScan `<svc>.security.mapper`、STATEMENT 本地缓存、禁二级缓存、默认 30s、UuidTypeHandler(OTHER)）。
+  - 新增三个服务的 `security/UuidTypeHandler.java`（与 legacy/audit 同实现，服务间不共享 JAR）。
+  - `services/audit-service/.../security/MyBatisPersistenceConfiguration.java`：MapperScan 增加 `audit.security.mapper`。
+  - 新增 `TenantContextMapper`（audit：bindScope/bindTimeouts；dispute、document：bindScope；identity：bindTenant/bindActor）+ 各服务 `src/main/resources/mappers/TenantContextMapper.xml`（`affectData="true" flushCache="true" useCache="false"`），供 P1-B/P2-B 替换 set_config。
+  - 测试：四服务各一个 `*PersistenceWiringTest`；测试源码树内 `security/mapper/WiringProbeMapper.java`（不进生产构建）；探针表 `mybatis_wiring_probe`（仅测试库）。
+- 排除项：未改任何业务 SQL、事务边界、迁移、配置属性、Session/CSRF、金额与准入逻辑；未改 legacy-host（其 MapperScan 与 T01/T02 随 P1-B 的 legacy TenantContextMapper 一并做）。
+- 验收映射：P1-01（T01、T02）。
+- 隔离环境：沙箱外 `mvnw -B -o test -pl 四服务 -Dtest=*PersistenceWiringTest`；Testcontainers 临时 `postgres:16-alpine` 自动删除；未操作既有容器与用户实例；无模型调用、无真实外发、未读真实凭据。
+- 实际结果：BUILD SUCCESS，4 模块 × 4 用例 = 16 通过，0 失败 0 跳过；证据 `reports/v3-microservices/mybatis-migration/P1-A/20261229T005500Z/`（wiring-tests.log、summary.md）。
+- 断言要点：工厂/事务管理器/注入 DataSource 同一实例（audit、dispute 断言为 TenantDataSource 代理）；同事务 mapper 与 JDBC 的 backend PID 与 txid 相同且互见写入；REQUIRES_NEW 换连接后外层 PID/txid 恢复；mapper 写后异常整事务回滚。
+- 未验/风险：legacy T01/T02 延后到 P1-B；identity 的 `TenantContextMapper` 在 P2-B 才有调用者（P1 阶段内落地，避免重复建文件）；P2 首次真实业务 SQL 迁移时仍需按 D-MB-03 复测连接持有与性能。
+- Git：未 stage/commit。
+- 下一动作：P1-B（legacy/audit/dispute/document 的 set_config 迁 `TenantContextMapper`，补 RLS/角色 T03–T07 与 legacy 同连接验证）。

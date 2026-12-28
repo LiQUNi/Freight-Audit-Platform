@@ -15,7 +15,7 @@ import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
  * SessionFactory 建在同一租户作用域 DataSource 上，mapper 语句加入既有事务与 RLS 上下文。
  */
 @org.springframework.context.annotation.Configuration(proxyBeanMethods=false)
-@MapperScan(basePackages={"com.example.freightaudit.audit.contract.mapper"},sqlSessionTemplateRef="sqlSessionTemplate")
+@MapperScan(basePackages={"com.example.freightaudit.audit.contract.mapper","com.example.freightaudit.audit.security.mapper"},sqlSessionTemplateRef="sqlSessionTemplate")
 public class MyBatisPersistenceConfiguration {
     public static final String MAPPER_LOCATIONS="classpath*:mappers/*.xml";
     @Bean public SqlSessionFactory sqlSessionFactory(DataSource dataSource) throws Exception {return sessionFactory(dataSource);}

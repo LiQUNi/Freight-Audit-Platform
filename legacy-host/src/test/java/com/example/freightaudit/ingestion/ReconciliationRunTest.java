@@ -2,6 +2,7 @@ package com.example.freightaudit.ingestion;
 
 import static org.junit.jupiter.api.Assertions.*;
 import com.example.freightaudit.contract.ContractTerms;
+import com.example.freightaudit.TestMappers;
 import com.example.freightaudit.reconciliation.ParcelRelationRepository;
 import com.example.freightaudit.security.*;
 import com.zaxxer.hikari.*;
@@ -61,7 +62,7 @@ class ReconciliationRunTest {
         for(String user:users)admin.update("insert into app_user(username,password_hash,role,space) values(?, 'unused','OWNER',?)",user,"user:"+user);
         var runtime=pool(role,password);var scoped=new TenantDataSource(runtime);
         var jdbc=new JdbcTemplate(scoped);var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
-        var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access);
+        var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),TestMappers.tenants(scoped),access);
         var relations=new ParcelRelationRepository(jdbc,tx);
         var meter=new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
         var alerts=new AlertRepository(jdbc,meter);

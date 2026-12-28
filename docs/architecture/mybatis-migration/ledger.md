@@ -1,0 +1,60 @@
+# MyBatis 迁移执行台账
+
+本台账是 P0–P6 的实际执行状态，既有 V3 台账不被替换。2026-12-29 用户授权「完整授权mybatis-migration00阶段与01,02阶段开发」：连续执行 P0、P1、P2。base main 96f9e712549281a960b35e5a1d3af5ff040568db；实施分支 `v3/mybatis-migration`（自 main 新建）；开工已存在上次六份审计及 V3 ledger/handoff 未提交修改、33 份方案 Markdown，全部保留。
+
+| 阶段 | 范围 | 前置 | 状态 | 实测证据/提交 |
+|---|---|---|---|---|
+| P0 | 基线与范围 | 用户明确授权 | PASSED（性能 P01–P06 未验，见工作卡） | [P0-A/B/C 工作卡](work-cards/P0-A.md)；`reports/v3-microservices/mybatis-migration/P0-{A,C}/20261228T162743Z/` / 未提交 |
+| P1 | 事务/RLS | P0 PASSED | PASSED（P01–P06 未验，见工作卡） | P1-A/B/C 工作卡；`reports/.../P1-{A,C}/20261229*/` |
+| P2 | 普通查询/身份/文档 | P1 PASSED | NOT_STARTED | NOT_RUN / 无 |
+| P3 | 收费事实/合同 | P2 PASSED | NOT_STARTED | NOT_RUN / 无 |
+| P4 | 复算/调度 | P3 PASSED | NOT_STARTED | NOT_RUN / 无 |
+| P5 | 资金与准入 | P4 PASSED | NOT_STARTED | NOT_RUN / 无 |
+| P6 | 兼容/最终交付 | P5 PASSED | NOT_STARTED | NOT_RUN / 无 |
+
+## 小批次实际状态
+
+| 批次 | 状态 | 实际工作卡/证据 | 验收/提交 |
+|---|---|---|---|
+| P0-A | PASSED | [工作卡](work-cards/P0-A.md)；923/923 静态对应、0 缺口、清单外 0 位置 | P0-01 / 未提交 |
+| P0-B | PASSED | [工作卡](work-cards/P0-B.md)；[决策冻结](decisions.md) | P0-02 / 未提交 |
+| P0-C | PASSED | [工作卡](work-cards/P0-C.md)；`mvn clean verify` exit 0，323 测试 0 失败 8 跳过 | P0-03、P0-04 / 未提交 |
+| P1-A | PASSED | [工作卡](work-cards/P1-A.md)；四服务 16 用例同连接/回滚/REQUIRES_NEW；`reports/.../P1-A/20261229T005500Z/` | P1-01 / 未提交 |
+| P1-B | PASSED | [工作卡](work-cards/P1-B.md)；10 条 set_config 迁 `TenantContextMapper`，audit 4 + legacy 1 用例 | P1-01、02、04 / 未提交 |
+| P1-C | PASSED | [工作卡](work-cards/P1-C.md)；T08 5 用例；完整回归 349 运行 0 失败 8 跳过 | P1-03 / 未提交 |
+| P2-A | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P2-B | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P2-C | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P2-D | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P3-A | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P3-B | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P3-C | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P4-A | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P4-B | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P4-C | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P4-D | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P4-E | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P4-F | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P5-A | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P5-B | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P5-C | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P5-D | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P5-E | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P6-A | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P6-B | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P6-C | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P6-D | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P6-E | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+
+## 当前停止点
+
+- P0 已完成：923 条静态对应性复核（0 缺口）、决策 D-MB-01～05 冻结、完整离线回归 323 测试 0 失败（8 跳过）、规则吞吐基线；P01–P06 DB 级指标 NOT_RUN，协议见 decisions D-MB-03，在 P2 各批补验。
+- P1 刚开始（P1-A IN_PROGRESS）：尚无代码改动。
+- 环境结论：Testcontainers 必须在沙箱外运行（沙箱内无法连接 Docker，是环境限制非代码失败）；实际解析 Testcontainers 2.0.5 / mybatis 3.5.19 / mybatis-spring 4.1.0。
+- 未 stage/commit/push；未操作既有 `audit-v3-03-c-pg`、用户 8086/8087 或在用库；无模型调用与真实外发。
+- 详细 [交接](handoff/planning.md)（规划）与工作卡；下一动作：P1-A 实施（三服务 POM + PersistenceConfiguration + 同连接 T01/T02）。
+
+
+## 历史规划检查（保留）
+
+2026-12-29 规划阶段：目录 33 份 Markdown；21 份阶段文件、29 个批次；06 与各 plan 的 J ID 覆盖 923/923，重复 0、缺失 0；链接缺失 0。该检查仅是当时的文档结构记录，已被本轮 P0 实测取代，不作为任何阶段 PASS 依据。

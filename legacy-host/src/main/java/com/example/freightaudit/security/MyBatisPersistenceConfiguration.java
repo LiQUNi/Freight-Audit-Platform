@@ -17,7 +17,8 @@ import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
  * row locks, batch paths and checkpoints stay on Spring JDBC.
  */
 @org.springframework.context.annotation.Configuration(proxyBeanMethods = false)
-@MapperScan(basePackages = {"com.example.freightaudit.dispute.mapper", "com.example.freightaudit.contract.mapper"},
+@MapperScan(basePackages = {"com.example.freightaudit.dispute.mapper", "com.example.freightaudit.contract.mapper",
+        "com.example.freightaudit.security.mapper"},
         sqlSessionTemplateRef = "sqlSessionTemplate")
 public class MyBatisPersistenceConfiguration {
     /** Explicit mapper locations; no component scan of repositories or second business DataSource. */

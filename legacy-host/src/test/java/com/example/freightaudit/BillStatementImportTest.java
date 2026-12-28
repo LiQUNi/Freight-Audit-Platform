@@ -30,7 +30,7 @@ class BillStatementImportTest {
 
     record Scope(HikariDataSource owner,TenantAccess access,JdbcTemplate jdbc,
         BillCandidateRepository bills,BillStatementImportService statements){}
-    static Scope scope(String prefix,String... users){
+    static Scope scope(String prefix,String... users) throws Exception{
         var c=new HikariConfig();c.setJdbcUrl(pg.getJdbcUrl());c.setUsername(pg.getUsername());c.setPassword(pg.getPassword());
         c.setMaximumPoolSize(3);c.setMinimumIdle(0);
         HikariDataSource owner=new HikariDataSource(c);var admin=new JdbcTemplate(owner);
@@ -45,7 +45,7 @@ class BillStatementImportTest {
         runtime.setMaximumPoolSize(3);runtime.setMinimumIdle(0);
         var runtimePool=new HikariDataSource(runtime);var scoped=new TenantDataSource(runtimePool);
         var jdbc=new JdbcTemplate(scoped);var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
-        var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc,access);
+        var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),TestMappers.tenants(scoped),access);
         var relations=new ParcelRelationRepository(jdbc,tx);var bills=new BillCandidateRepository(jdbc,tx);
         var statements=new BillStatementImportService(relations,bills,access,new DocumentParser());
         return new Scope(owner,access,jdbc,bills,statements);
