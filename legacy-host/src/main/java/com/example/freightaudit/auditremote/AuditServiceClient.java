@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.UUID;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -37,13 +38,18 @@ public class AuditServiceClient {
     private final String baseUrl;
     private final byte[] secret;
     private final boolean enabled;
+    private final Duration timeout;
+    @Autowired
     public AuditServiceClient(@Value("${audit.remote.enabled:false}") boolean enabled,
             @Value("${audit.remote.base-url:}") String baseUrl,
-            @Value("${audit.internal.secret:}") String secret){
+            @Value("${audit.internal.secret:}") String secret,
+            @Value("${audit.remote.timeout-ms:120000}") long timeoutMs){
         this.enabled=enabled;
         this.baseUrl=baseUrl==null?"":baseUrl.replaceAll("/+$","");
         this.secret=(secret==null?"":secret).getBytes(StandardCharsets.UTF_8);
+        this.timeout=Duration.ofMillis(timeoutMs>0?timeoutMs:120000);
     }
+    public AuditServiceClient(boolean enabled,String baseUrl,String secret){this(enabled,baseUrl,secret,120000L);}
     public boolean enabled(){return enabled&&!baseUrl.isBlank()&&secret.length>=16;}
 
     /* ---------- 合同/费率 ---------- */
@@ -302,7 +308,7 @@ public class AuditServiceClient {
             String contentType){
         if(!enabled())throw new AuditUnavailableException("audit 远程访问未启用或未配置");
         Map<String,String> headers=envelope(tenant,action,digest);
-        HttpRequest.Builder builder=HttpRequest.newBuilder(URI.create(baseUrl+path)).timeout(Duration.ofSeconds(120))
+        HttpRequest.Builder builder=HttpRequest.newBuilder(URI.create(baseUrl+path)).timeout(timeout)
             .method(method,body==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofByteArray(body));
         headers.forEach(builder::header);
         if(body!=null&&contentType!=null)builder.header("Content-Type",contentType);

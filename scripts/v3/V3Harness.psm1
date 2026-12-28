@@ -141,7 +141,7 @@ function Initialize-V3Harness {
 
   Note '创建隔离 PostgreSQL 容器'
   & docker rm -f $script:Container 2>&1 | Out-Null
-  & docker run -d --name $script:Container --label "audit.scope=$Tag-isolated" -e POSTGRES_PASSWORD=$script:OwnerPassword -p "127.0.0.1:$($script:DbPort):5432" postgres:16-alpine | Out-Null
+  & docker run -d --name $script:Container --label "audit.scope=$Tag-isolated" --shm-size=1g -e POSTGRES_PASSWORD=$script:OwnerPassword -p "127.0.0.1:$($script:DbPort):5432" postgres:16-alpine | Out-Null
   $ready = $false
   for ($i = 0; $i -lt 90; $i++) { try { Sql-Run 'postgres' 'select 1' | Out-Null; $ready = $true; break } catch { Start-Sleep -Seconds 1 } }
   if (-not $ready) { throw '隔离数据库未就绪' }
@@ -287,7 +287,7 @@ function Start-V3Audit {
   if (-not $Port) { $Port = $script:AuditPort }
   $rabbitMode = $Mode -eq 'rabbit'
   $envs = [ordered]@{
-    PORT = "$Port"; AUDIT_DB_URL = "jdbc:postgresql://127.0.0.1:$($script:DbPort)/$($script:AuditDb)"; AUDIT_DB_USER = 'audit_runtime'
+    PORT = "$Port"; AUDIT_DB_URL = "jdbc:postgresql://127.0.0.1:$($script:DbPort)/$($script:AuditDb)?reWriteBatchedInserts=true&prepareThreshold=0"; AUDIT_DB_USER = 'audit_runtime'
     AUDIT_DB_PASSWORD = 'audit-runtime-pass'; AUDIT_FLYWAY_ENABLED = 'false'; AUDIT_BATCH_SCHEMA = 'never'; AUDIT_DATABASE_ALLOW_OWNER = 'false'
     AUDIT_BOOTSTRAP_ONLY = 'false'; AUDIT_INTERNAL_SECRET = $script:Secret; AUDIT_INTERNAL_CALLERS = 'legacy-host,dispute-host'; AUDIT_ROLE = $Role
     AUDIT_DISPATCH_ENABLED = 'true'; AUDIT_PUBLISHER_ENABLED = "$rabbitMode".ToLower(); AUDIT_CONSUMER_ENABLED = "$rabbitMode".ToLower()
