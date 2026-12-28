@@ -156,11 +156,27 @@ class AuditRunAuthorityTest {
                 (com.fasterxml.jackson.databind.JsonNode)Json.MAPPER.valueToTree(detail.get("totals")),"expected_total")));
             String digest=text(tenant,"select statistics->>'resultDigest' from audit_run where id=?",run);
             assertNotNull(digest);
-            // 同源输入重复复算得到同一结果摘要，并把可见结果重新指向新 run。
+            assertEquals(1200,count(tenant,"select count(*) from parcel_shipment"));
+            assertEquals(1200,count(tenant,"select count(*) from parcel_shipment_revision"));
+            assertEquals(1,count(tenant,"select count(*) from carrier_statement"));
+            assertEquals(1200,count(tenant,"select count(*) from charge_line"));
+            assertEquals(1200,count(tenant,"select count(*) from charge_revision"));
+            assertEquals(1200,count(tenant,"select count(*) from input_charge"));
+            String oldStatistics=text(tenant,"select statistics::text from audit_run where id=?",run);
+            assertEquals(digest,tx.read(tenant,()->relations.resultDigest(tenant,run)),"MyBatis 批量写后 JDBC 结果摘要读取一致");
+            int oldAssessments=count(tenant,"select count(*) from charge_assessment where run_id=?",run);
+            String oldDifferenceSum=text(tenant,"select coalesce(sum(difference),0)::text from charge_assessment where run_id=?",run);
+            // 同源输入重复复算得到同一结果摘要，并把可见结果重新指向新 run；历史 run 结果不可变。
             var recalculated=service.recalculate(input);
             UUID second=((List<UUID>)recalculated.get("runs")).getFirst();
             assertEquals(digest,text(tenant,"select statistics->>'resultDigest' from audit_run where id=?",second));
             assertEquals(second,one(tenant,"select published_run_id from parcel_input_revision where id=?",input));
+            assertEquals(oldStatistics,text(tenant,"select statistics::text from audit_run where id=?",run),"历史 run 统计不可变");
+            assertEquals(digest,tx.read(tenant,()->relations.resultDigest(tenant,run)));
+            assertEquals(oldAssessments,count(tenant,"select count(*) from charge_assessment where run_id=?",run));
+            assertEquals(oldDifferenceSum,text(tenant,"select coalesce(sum(difference),0)::text from charge_assessment where run_id=?",run));
+            assertEquals(1200,count(tenant,"select count(*) from charge_assessment where run_id=?",second));
+            assertEquals(digest,tx.read(tenant,()->relations.resultDigest(tenant,second)));
         }finally{IdentityContext.clear();}
     }
 

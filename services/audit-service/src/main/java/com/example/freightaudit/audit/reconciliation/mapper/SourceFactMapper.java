@@ -114,4 +114,42 @@ public interface SourceFactMapper {
             @Param("kind") String kind,@Param("shipment") UUID shipment,@Param("currency") String currency,
             @Param("reason") String reason,@Param("referenceStatement") String referenceStatement,
             @Param("referenceLine") String referenceLine,@Param("actor") String actor);
+
+    /* ---------- 集合批量（P3-C，J0632–J0642） ---------- */
+
+    /** 构造器映射行：大批量 IN/集合查询下避免 Map 自动映射的逐列反射开销（P3-C 性能门槛）。 */
+    record ShipmentIdRow(UUID id,String trackingNormalized){}
+
+    record StatementIdRow(UUID id,String statementNumber){}
+
+    record ChargeLineIdRow(UUID id,UUID statementId,String externalLineId){}
+
+    record LatestChargeRow(UUID id,UUID chargeLineId,Integer revision,String feeCode,String lineKind,
+            BigDecimal originalAmount,UUID shipmentId,String currency){}
+
+    List<ShipmentIdRow> shipmentIds(@Param("space") String space,@Param("carrier") String carrier,
+            @Param("values") java.util.Collection<String> values);
+
+    void insertShipments(@Param("rows") List<Map<String,Object>> rows);
+
+    void batchShipmentRevisions(@Param("rows") List<Map<String,Object>> rows);
+
+    List<StatementIdRow> statementIds(@Param("space") String space,@Param("carrier") String carrier,
+            @Param("values") java.util.Collection<String> values);
+
+    void insertStatements(@Param("rows") List<Map<String,Object>> rows);
+
+    List<ChargeLineIdRow> chargeLineIds(@Param("space") String space,@Param("statements") List<UUID> statements,
+            @Param("lines") List<String> lines);
+
+    void insertChargeLines(@Param("rows") List<Map<String,Object>> rows);
+
+    List<LatestChargeRow> latestCharges(@Param("space") String space,
+            @Param("lines") java.util.Collection<UUID> lines);
+
+    void batchChargeRevisions(@Param("rows") List<Map<String,Object>> rows);
+
+    void batchInputCharges(@Param("rows") List<Map<String,Object>> rows);
+
+    void batchPendingAdjustments(@Param("rows") List<Map<String,Object>> rows);
 }

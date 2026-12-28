@@ -7,7 +7,7 @@
 | P0 | 基线与范围 | 用户明确授权 | PASSED（性能 P01–P06 未验，见工作卡） | [P0-A/B/C 工作卡](work-cards/P0-A.md)；`reports/v3-microservices/mybatis-migration/P0-{A,C}/20261228T162743Z/` / 未提交 |
 | P1 | 事务/RLS | P0 PASSED | PASSED（P01–P06 未验，见工作卡） | P1-A/B/C 工作卡；`reports/.../P1-{A,C}/20261229*/`；本地提交 `2c5d92d` |
 | P2 | 普通查询/身份/文档 | P1 PASSED | PASSED（出口根 verify BUILD SUCCESS，20261229T023500Z） | 见小批次 / 无 |
-| P3 | 收费事实/合同 | P2 PASSED | IN_PROGRESS（P3-A） | 进行中 / 无 |
+| P3 | 收费事实/合同 | P2 PASSED | PASSED（P3-A/B/C 全部通过，出口根 verify BUILD SUCCESS，20261229T033500Z） | 见小批次 / P3-C 提交待补录 |
 | P4 | 复算/调度 | P3 PASSED | NOT_STARTED | NOT_RUN / 无 |
 | P5 | 资金与准入 | P4 PASSED | NOT_STARTED | NOT_RUN / 无 |
 | P6 | 兼容/最终交付 | P5 PASSED | NOT_STARTED | NOT_RUN / 无 |
@@ -27,8 +27,8 @@
 | P2-C | PASSED | [工作卡](work-cards/P2-C.md)；document 四组 Mapper/XML + 流式 bytea；document 41 运行 0 失败 1 跳过（性能守卫）；P2-03/P2-04 流式与批量性能达标；`reports/.../P2-C/20261229T021800Z/` | P2-03、P2-04 / 已提交 `bf42610` |
 | P2-D | PASSED | [工作卡](work-cards/P2-D.md)；document 发布器/队列/信封 nonce 三组 Mapper；document 42 运行 0 失败 1 跳过；交付失败重试/幂等/队列/RLS 通过；`reports/.../P2-D/20261229T023000Z/` | P2-02、P2-03 / 已提交 `85af30b` |
 | P3-A | PASSED | [工作卡](work-cards/P3-A.md)；五组 Mapper/XML 迁移合同/附件/收件箱/账单候选/关系查询；audit 62 运行 0 失败 1 跳过；等价/锁/CAS/RLS/错误语义通过；`reports/.../P3-A/20261229T025500Z/` | P3-01、P3-02 / 已提交 `6ed10f2` |
-| P3-B | PASSED | [工作卡](work-cards/P3-B.md)；SourceFactMapper/ImportMapper 迁移导入/源事实/调整写；audit 64 运行 0 失败 1 跳过；等价/幂等/修订/状态 CAS/RLS 通过；`reports/.../P3-B/20261229T030200Z/` | P3-01、P3-03 / 待提交 |
-| P3-C | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P3-B | PASSED | [工作卡](work-cards/P3-B.md)；SourceFactMapper/ImportMapper 迁移导入/源事实/调整写；audit 64 运行 0 失败 1 跳过；等价/幂等/修订/状态 CAS/RLS 通过；`reports/.../P3-B/20261229T030200Z/` | P3-01、P3-03 / 已提交 `360dec2` |
+| P3-C | PASSED | [工作卡](work-cards/P3-C.md)；集合 SQL/TypeHandler/500 行分块 + P3-04 对账；audit 66 运行 0 失败 2 跳过（性能守卫）；批量/读性能 P01/P02/P06 达标；`reports/.../P3-C/20261229T032500Z/` | P3-03、P3-04 / 待提交 |
 | P4-A | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
 | P4-B | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
 | P4-C | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
@@ -49,10 +49,11 @@
 ## 当前停止点
 
 - P0 已完成：923 条静态对应性复核（0 缺口）、决策 D-MB-01～05 冻结、完整离线回归 323 测试 0 失败（8 跳过）、规则吞吐基线；P01–P06 DB 级指标 NOT_RUN，协议见 decisions D-MB-03，在 P2 各批补验。
-- P2 全部完成（PASSED）：P2-A `56fe2df`、P2-B `567f5f3`、P2-C `bf42610`、P2-D 待提交；根 reactor `clean verify -Daudit.testcontainers=true` BUILD SUCCESS（legacy-host 207/8 跳过、document 43/1 跳过、identity 23/0、audit 57/1 跳过、dispute 34/1 跳过、gateway 6/0）；证据 `reports/.../P2-exit/20261229T023500Z/`。
+- P2 全部完成（PASSED）：P2-A `56fe2df`、P2-B `567f5f3`、P2-C `bf42610`、P2-D `85af30b`；根 reactor `clean verify -Daudit.testcontainers=true` BUILD SUCCESS（legacy-host 207/8 跳过、document 43/1 跳过、identity 23/0、audit 57/1 跳过、dispute 34/1 跳过、gateway 6/0）；证据 `reports/.../P2-exit/20261229T023500Z/`。
+- P3 全部完成（PASSED）：P3-A `6ed10f2`、P3-B `360dec2`、P3-C 待提交（SHA 于下一次正常文档提交补录）；根 reactor `clean verify -Daudit.testcontainers=true` BUILD SUCCESS，总耗时 11:44（legacy-host 207/8 跳过、document 43/1 跳过、identity 23/0、audit 66/2 跳过、dispute 34/1 跳过、gateway 6/0，合计 379 运行 0 失败 12 跳过）；证据 `reports/.../P3-exit/20261229T033500Z/`；P3-03/P3-04 对账与 P01/P02/P06 性能证据见 `reports/.../P3-C/20261229T032500Z/`。
 - 环境结论：Testcontainers 必须在沙箱外运行（沙箱内无法连接 Docker，是环境限制非代码失败）；实际解析 Testcontainers 2.0.5 / mybatis 3.5.19 / mybatis-spring 4.1.0。
 - 未 push；未操作既有 `audit-v3-03-c-pg`、用户 8086/8087 或在用库；无模型调用与真实外发。
-- 详细工作卡见 P2-D；下一动作：P3-A 合同与候选投影迁移（`phases/P3-source-facts/plan.md`）。
+- 详细工作卡见 P3-C；按用户「03完成后停止」指令，下一动作：等待用户授权 P4（`phases/P4-reconciliation/plan.md`），未授权前不启动 P4。
 
 
 ## 历史规划检查（保留）

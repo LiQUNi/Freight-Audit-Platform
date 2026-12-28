@@ -252,4 +252,132 @@
     values(#{id},#{space},#{source},null,#{kind},'ORIGINAL',#{shipment},#{currency},'PENDING',#{reason},#{referenceStatement},#{referenceLine},#{actor})
     on conflict(space,source_revision_id) do nothing
   </insert>
+
+  <!-- 集合批量：数组成对 unnest（不做交叉 IN），批量写按块多行 VALUES 保持往返不随行数增长。 -->
+  <resultMap id="shipmentIdRow" type="com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper$ShipmentIdRow">
+    <constructor>
+      <arg column="id" javaType="java.util.UUID"/>
+      <arg column="tracking_normalized" javaType="java.lang.String"/>
+    </constructor>
+  </resultMap>
+
+  <select id="shipmentIds" resultMap="shipmentIdRow">
+    select s.id,s.tracking_normalized from parcel_shipment s
+    join unnest(#{values,typeHandler=com.example.freightaudit.audit.reconciliation.mapper.TextListTypeHandler}::text[])
+      as v(tracking_normalized) on s.tracking_normalized=v.tracking_normalized
+    where s.space=#{space} and s.carrier=#{carrier}
+  </select>
+
+  <insert id="insertShipments">
+    insert into parcel_shipment(id,space,carrier,tracking_normalized) values
+    <foreach collection="rows" item="row" separator=",">
+      (#{row.id},#{row.space},#{row.carrier},#{row.normalized})
+    </foreach>
+    on conflict(space,carrier,tracking_normalized) do nothing
+  </insert>
+
+  <insert id="batchShipmentRevisions">
+    insert into parcel_shipment_revision(id,space,input_revision_id,shipment_id,tracking_normalized,
+     original_tracking,ship_date,scale_grams,length_cm,width_cm,height_cm,mass_unit,dimension_unit,
+     remote_authorized,status,source_document_id,source_anchor,origin,tariff_version_id) values
+    <foreach collection="rows" item="row" separator=",">
+      (#{row.id},#{row.space},#{row.input},#{row.shipment},#{row.normalized},#{row.raw},#{row.shipDate},
+       #{row.grams},#{row.length},#{row.width},#{row.height},'g','cm',#{row.remote},#{row.status},
+       #{row.document},#{row.anchor},'FILE',#{row.tariffVersionId})
+    </foreach>
+  </insert>
+
+  <resultMap id="statementIdRow" type="com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper$StatementIdRow">
+    <constructor>
+      <arg column="id" javaType="java.util.UUID"/>
+      <arg column="statement_number" javaType="java.lang.String"/>
+    </constructor>
+  </resultMap>
+
+  <select id="statementIds" resultMap="statementIdRow">
+    select id,statement_number from carrier_statement where space=#{space} and carrier=#{carrier}
+    and statement_number = any(#{values,typeHandler=com.example.freightaudit.audit.reconciliation.mapper.TextListTypeHandler}::text[])
+  </select>
+
+  <insert id="insertStatements">
+    insert into carrier_statement(id,space,carrier,statement_number) values
+    <foreach collection="rows" item="row" separator=",">
+      (#{row.id},#{row.space},#{row.carrier},#{row.number})
+    </foreach>
+    on conflict(space,carrier,statement_number) do nothing
+  </insert>
+
+  <resultMap id="chargeLineIdRow" type="com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper$ChargeLineIdRow">
+    <constructor>
+      <arg column="id" javaType="java.util.UUID"/>
+      <arg column="statement_id" javaType="java.util.UUID"/>
+      <arg column="external_line_id" javaType="java.lang.String"/>
+    </constructor>
+  </resultMap>
+
+  <select id="chargeLineIds" resultMap="chargeLineIdRow">
+    select c.id,c.statement_id,c.external_line_id
+    from charge_line c
+    join unnest(#{statements,typeHandler=com.example.freightaudit.audit.reconciliation.mapper.UuidListTypeHandler}::uuid[],
+      #{lines,typeHandler=com.example.freightaudit.audit.reconciliation.mapper.TextListTypeHandler}::text[])
+      as p(statement_id,external_line_id)
+      on c.statement_id=p.statement_id and c.external_line_id=p.external_line_id
+    where c.space=#{space}
+  </select>
+
+  <insert id="insertChargeLines">
+    insert into charge_line(id,space,statement_id,external_line_id,identity_status) values
+    <foreach collection="rows" item="row" separator=",">
+      (#{row.id},#{row.space},#{row.statement},#{row.externalLine},'CONFIRMED')
+    </foreach>
+    on conflict do nothing
+  </insert>
+
+  <resultMap id="latestChargeRow" type="com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper$LatestChargeRow">
+    <constructor>
+      <arg column="id" javaType="java.util.UUID"/>
+      <arg column="charge_line_id" javaType="java.util.UUID"/>
+      <arg column="revision" javaType="java.lang.Integer"/>
+      <arg column="fee_code" javaType="java.lang.String"/>
+      <arg column="line_kind" javaType="java.lang.String"/>
+      <arg column="original_amount" javaType="java.math.BigDecimal"/>
+      <arg column="shipment_id" javaType="java.util.UUID"/>
+      <arg column="currency" javaType="java.lang.String"/>
+    </constructor>
+  </resultMap>
+
+  <select id="latestCharges" resultMap="latestChargeRow">
+    select distinct on (charge_line_id)
+     id,charge_line_id,revision,fee_code,line_kind,original_amount,shipment_id,currency
+    from charge_revision where space=#{space} and charge_line_id in
+    <foreach collection="lines" item="line" open="(" separator="," close=")">#{line}</foreach>
+    order by charge_line_id,revision desc
+  </select>
+
+  <insert id="batchChargeRevisions">
+    insert into charge_revision(id,space,charge_line_id,revision,shipment_id,original_tracking,fee_code,line_kind,
+     currency,original_amount,source_document_id,source_anchor,origin,confirmed) values
+    <foreach collection="rows" item="row" separator=",">
+      (#{row.id},#{row.space},#{row.line},#{row.revision},#{row.shipment},#{row.raw},#{row.fee},#{row.kind},
+       #{row.currency},#{row.amount},#{row.document},#{row.anchor},'FILE',true)
+    </foreach>
+  </insert>
+
+  <insert id="batchInputCharges">
+    insert into input_charge(space,input_revision_id,charge_revision_id) values
+    <foreach collection="rows" item="row" separator=",">
+      (#{row.space},#{row.input},#{row.charge})
+    </foreach>
+    on conflict do nothing
+  </insert>
+
+  <insert id="batchPendingAdjustments">
+    insert into charge_adjustment(id,space,source_revision_id,target_revision_id,kind,target_kind,shipment_id,
+     currency,state,reason,reference_statement,reference_line,created_by) values
+    <foreach collection="rows" item="row" separator=",">
+      (#{row.id},#{row.space},#{row.source},null,#{row.kind},'ORIGINAL',#{row.shipment},#{row.currency},
+       'PENDING',#{row.reason},#{row.refStatement},#{row.refLine},#{row.actor})
+    </foreach>
+    on conflict(space,source_revision_id) do nothing
+  </insert>
 </mapper>

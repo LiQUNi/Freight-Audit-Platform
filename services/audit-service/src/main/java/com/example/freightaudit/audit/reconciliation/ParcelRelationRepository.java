@@ -17,6 +17,7 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class ParcelRelationRepository {
     public static final String KIND="PARCEL_RELATIONS", RULE_VERSION="parcel-relations-1";
+    private static final int BATCH_ROWS=500;
     private final JdbcTemplate jdbc;
     private final TenantTransactions transactions;
     private final com.example.freightaudit.audit.reconciliation.mapper.RelationQueryMapper queries;
@@ -788,127 +789,122 @@ public class ParcelRelationRepository {
     public Map<String,UUID> shipmentIds(TenantContext tenant,String carrier,Collection<String> normalized){
         var out=new HashMap<String,UUID>();
         if(normalized.isEmpty())return out;
-        var values=new ArrayList<>(normalized);
-        var args=new ArrayList<Object>();args.add(tenant.tenant());args.add(carrier);args.addAll(values);
-        for(var row:jdbc.queryForList("select id,tracking_normalized from parcel_shipment where space=? and carrier=?"
-            +" and tracking_normalized in ("+marks(values.size())+")",args.toArray()))
-            out.put(String.valueOf(row.get("tracking_normalized")),(UUID)row.get("id"));
+        for(var row:facts.shipmentIds(tenant.tenant(),carrier,normalized))
+            out.put(row.trackingNormalized(),row.id());
         return out;
     }
     public void insertShipments(TenantContext tenant,String carrier,Collection<String> normalized){
         if(normalized.isEmpty())return;
-        var rows=new ArrayList<Object[]>(normalized.size());
-        for(var value:normalized)rows.add(new Object[]{UUID.randomUUID(),tenant.tenant(),carrier,value});
-        jdbc.batchUpdate("""
-            insert into parcel_shipment(id,space,carrier,tracking_normalized) values(?,?,?,?)
-            on conflict(space,carrier,tracking_normalized) do nothing
-            """,rows);
+        var rows=new ArrayList<Map<String,Object>>(normalized.size());
+        for(var value:normalized){
+            var row=new HashMap<String,Object>(4);
+            row.put("id",UUID.randomUUID());row.put("space",tenant.tenant());row.put("carrier",carrier);row.put("normalized",value);
+            rows.add(row);
+        }
+        for(var batch:chunks(rows))facts.insertShipments(batch);
     }
     public void batchShipmentRevisions(TenantContext tenant,List<Object[]> rows){
         if(rows.isEmpty())return;
-        jdbc.batchUpdate("""
-            insert into parcel_shipment_revision(id,space,input_revision_id,shipment_id,tracking_normalized,
-             original_tracking,ship_date,scale_grams,length_cm,width_cm,height_cm,mass_unit,dimension_unit,
-             remote_authorized,status,source_document_id,source_anchor,origin,tariff_version_id)
-            values(?,?,?,?,?,?,?,?,?,?,?,'g','cm',?,?,?,?,'FILE',?)
-            """,rows);
+        var mapped=new ArrayList<Map<String,Object>>(rows.size());
+        for(var row:rows){
+            var map=new HashMap<String,Object>(20);
+            map.put("id",row[0]);map.put("space",row[1]);map.put("input",row[2]);map.put("shipment",row[3]);
+            map.put("normalized",row[4]);map.put("raw",row[5]);map.put("shipDate",row[6]);map.put("grams",row[7]);
+            map.put("length",row[8]);map.put("width",row[9]);map.put("height",row[10]);map.put("remote",row[11]);
+            map.put("status",row[12]);map.put("document",row[13]);map.put("anchor",row[14]);map.put("tariffVersionId",row[15]);
+            mapped.add(map);
+        }
+        for(var batch:chunks(mapped))facts.batchShipmentRevisions(batch);
     }
     public Map<String,UUID> statementIds(TenantContext tenant,String carrier,Collection<String> numbers){
         var out=new HashMap<String,UUID>();
         if(numbers.isEmpty())return out;
-        var values=new ArrayList<>(numbers);
-        var args=new ArrayList<Object>();args.add(tenant.tenant());args.add(carrier);args.addAll(values);
-        for(var row:jdbc.queryForList("select id,statement_number from carrier_statement where space=? and carrier=?"
-            +" and statement_number in ("+marks(values.size())+")",args.toArray()))
-            out.put(String.valueOf(row.get("statement_number")),(UUID)row.get("id"));
+        for(var row:facts.statementIds(tenant.tenant(),carrier,numbers))
+            out.put(row.statementNumber(),row.id());
         return out;
     }
     public void insertStatements(TenantContext tenant,String carrier,Collection<String> numbers){
         if(numbers.isEmpty())return;
-        var rows=new ArrayList<Object[]>(numbers.size());
-        for(var number:numbers)rows.add(new Object[]{UUID.randomUUID(),tenant.tenant(),carrier,number});
-        jdbc.batchUpdate("""
-            insert into carrier_statement(id,space,carrier,statement_number) values(?,?,?,?)
-            on conflict(space,carrier,statement_number) do nothing
-            """,rows);
+        var rows=new ArrayList<Map<String,Object>>(numbers.size());
+        for(var number:numbers){
+            var row=new HashMap<String,Object>(4);
+            row.put("id",UUID.randomUUID());row.put("space",tenant.tenant());row.put("carrier",carrier);row.put("number",number);
+            rows.add(row);
+        }
+        for(var batch:chunks(rows))facts.insertStatements(batch);
     }
-    /** Existing charge line ids for (statement, external line) pairs. */
+    /** Existing charge line ids for (statement, external line) pairs; uuid[]/text[] 成对 unnest，不做交叉 IN。 */
     public Map<String,UUID> chargeLineIds(TenantContext tenant,List<Object[]> pairs){
         var out=new HashMap<String,UUID>();
         if(pairs.isEmpty())return out;
-        return jdbc.execute((java.sql.Connection connection)->{
-            var statements=new Object[pairs.size()];
-            var lines=new String[pairs.size()];
-            for(int index=0;index<pairs.size();index++){
-                statements[index]=pairs.get(index)[0];
-                lines[index]=String.valueOf(pairs.get(index)[1]);
-            }
-            try(var statement=connection.prepareStatement("""
-                select c.id,c.statement_id,c.external_line_id
-                from charge_line c
-                join unnest(?::uuid[],?::text[]) as p(statement_id,external_line_id)
-                  on c.statement_id=p.statement_id and c.external_line_id=p.external_line_id
-                where c.space=?
-                """)){
-                statement.setArray(1,connection.createArrayOf("uuid",statements));
-                statement.setArray(2,connection.createArrayOf("text",lines));
-                statement.setString(3,tenant.tenant());
-                try(var result=statement.executeQuery()){
-                    while(result.next())
-                        out.put(result.getObject("statement_id",UUID.class)+"\u0000"+result.getString("external_line_id"),
-                            result.getObject("id",UUID.class));
-                }
-            }
-            return out;
-        });
+        var statements=new ArrayList<UUID>(pairs.size());
+        var lines=new ArrayList<String>(pairs.size());
+        for(var pair:pairs){statements.add((UUID)pair[0]);lines.add(String.valueOf(pair[1]));}
+        for(var row:facts.chargeLineIds(tenant.tenant(),statements,lines))
+            out.put(row.statementId()+"\u0000"+row.externalLineId(),row.id());
+        return out;
     }
     public void insertChargeLines(TenantContext tenant,List<Object[]> rows){
         if(rows.isEmpty())return;
-        jdbc.batchUpdate("""
-            insert into charge_line(id,space,statement_id,external_line_id,identity_status) values(?,?,?,?,'CONFIRMED')
-            on conflict do nothing
-            """,rows);
+        var mapped=new ArrayList<Map<String,Object>>(rows.size());
+        for(var row:rows){
+            var map=new HashMap<String,Object>(4);
+            map.put("id",row[0]);map.put("space",row[1]);map.put("statement",row[2]);map.put("externalLine",row[3]);
+            mapped.add(map);
+        }
+        for(var batch:chunks(mapped))facts.insertChargeLines(batch);
     }
     public Map<UUID,Map<String,Object>> latestCharges(TenantContext tenant,Collection<UUID> lines){
         var out=new HashMap<UUID,Map<String,Object>>();
         if(lines.isEmpty())return out;
-        var values=new ArrayList<>(lines);
-        var args=new ArrayList<Object>();args.add(tenant.tenant());args.addAll(values);
-        for(var row:jdbc.queryForList("""
-            select distinct on (charge_line_id)
-             id,charge_line_id,revision,fee_code,line_kind,original_amount,shipment_id,currency
-            from charge_revision where space=? and charge_line_id in (%s)
-            order by charge_line_id,revision desc
-            """.formatted(marks(values.size())),args.toArray()))
-            out.put((UUID)row.get("charge_line_id"),row);
+        for(var row:facts.latestCharges(tenant.tenant(),lines)){
+            var map=new LinkedHashMap<String,Object>(8);
+            map.put("id",row.id());map.put("charge_line_id",row.chargeLineId());map.put("revision",row.revision());
+            map.put("fee_code",row.feeCode());map.put("line_kind",row.lineKind());
+            map.put("original_amount",row.originalAmount());map.put("shipment_id",row.shipmentId());
+            map.put("currency",row.currency());
+            out.put(row.chargeLineId(),map);
+        }
         return out;
     }
     public void batchChargeRevisions(TenantContext tenant,List<Object[]> rows){
         if(rows.isEmpty())return;
-        jdbc.batchUpdate("""
-            insert into charge_revision(id,space,charge_line_id,revision,shipment_id,original_tracking,fee_code,line_kind,
-             currency,original_amount,source_document_id,source_anchor,origin,confirmed)
-            values(?,?,?,?,?,?,?,?,?,?,?,?,'FILE',true)
-            """,rows);
+        var mapped=new ArrayList<Map<String,Object>>(rows.size());
+        for(var row:rows){
+            var map=new HashMap<String,Object>(14);
+            map.put("id",row[0]);map.put("space",row[1]);map.put("line",row[2]);map.put("revision",row[3]);
+            map.put("shipment",row[4]);map.put("raw",row[5]);map.put("fee",row[6]);map.put("kind",row[7]);
+            map.put("currency",row[8]);map.put("amount",row[9]);map.put("document",row[10]);map.put("anchor",row[11]);
+            mapped.add(map);
+        }
+        for(var batch:chunks(mapped))facts.batchChargeRevisions(batch);
     }
     public void batchInputCharges(TenantContext tenant,List<Object[]> rows){
         if(rows.isEmpty())return;
-        jdbc.batchUpdate("insert into input_charge(space,input_revision_id,charge_revision_id) values(?,?,?) on conflict do nothing",rows);
+        var mapped=new ArrayList<Map<String,Object>>(rows.size());
+        for(var row:rows){
+            var map=new HashMap<String,Object>(4);
+            map.put("space",row[0]);map.put("input",row[1]);map.put("charge",row[2]);
+            mapped.add(map);
+        }
+        for(var batch:chunks(mapped))facts.batchInputCharges(batch);
     }
     public void batchPendingAdjustments(TenantContext tenant,List<Object[]> rows){
         if(rows.isEmpty())return;
-        List<Object[]> withActor=new ArrayList<>(rows.size());
-        for(Object[] row:rows){
-            Object[] copy=Arrays.copyOf(row,row.length+1);
-            copy[row.length]=tenant.actor();
-            withActor.add(copy);
+        var mapped=new ArrayList<Map<String,Object>>(rows.size());
+        for(var row:rows){
+            var map=new HashMap<String,Object>(12);
+            map.put("id",row[0]);map.put("space",row[1]);map.put("source",row[2]);map.put("kind",row[3]);
+            map.put("shipment",row[4]);map.put("currency",row[5]);map.put("reason",row[6]);
+            map.put("refStatement",row[7]);map.put("refLine",row[8]);map.put("actor",tenant.actor());
+            mapped.add(map);
         }
-        jdbc.batchUpdate("""
-            insert into charge_adjustment(id,space,source_revision_id,target_revision_id,kind,target_kind,shipment_id,
-             currency,state,reason,reference_statement,reference_line,created_by)
-            values(?,?,?,null,?,'ORIGINAL',?,?,'PENDING',?,?,?,?)
-            on conflict(space,source_revision_id) do nothing
-            """,withActor);
+        for(var batch:chunks(mapped))facts.batchPendingAdjustments(batch);
+    }
+    private static List<List<Map<String,Object>>> chunks(List<Map<String,Object>> rows){
+        var out=new ArrayList<List<Map<String,Object>>>();
+        for(int from=0;from<rows.size();from+=BATCH_ROWS)out.add(rows.subList(from,Math.min(rows.size(),from+BATCH_ROWS)));
+        return out;
     }
     public void batchExpected(TenantContext tenant,List<Object[]> rows){
         if(rows.isEmpty())return;
