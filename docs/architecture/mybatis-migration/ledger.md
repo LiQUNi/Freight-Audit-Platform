@@ -6,7 +6,7 @@
 |---|---|---|---|---|
 | P0 | 基线与范围 | 用户明确授权 | PASSED（性能 P01–P06 未验，见工作卡） | [P0-A/B/C 工作卡](work-cards/P0-A.md)；`reports/v3-microservices/mybatis-migration/P0-{A,C}/20261228T162743Z/` / 未提交 |
 | P1 | 事务/RLS | P0 PASSED | PASSED（P01–P06 未验，见工作卡） | P1-A/B/C 工作卡；`reports/.../P1-{A,C}/20261229*/`；本地提交 `2c5d92d` |
-| P2 | 普通查询/身份/文档 | P1 PASSED | IN_PROGRESS（P2-A） | NOT_RUN / 无 |
+| P2 | 普通查询/身份/文档 | P1 PASSED | IN_PROGRESS（P2-C） | 见小批次 / 无 |
 | P3 | 收费事实/合同 | P2 PASSED | NOT_STARTED | NOT_RUN / 无 |
 | P4 | 复算/调度 | P3 PASSED | NOT_STARTED | NOT_RUN / 无 |
 | P5 | 资金与准入 | P4 PASSED | NOT_STARTED | NOT_RUN / 无 |
@@ -23,8 +23,8 @@
 | P1-B | PASSED | [工作卡](work-cards/P1-B.md)；10 条 set_config 迁 `TenantContextMapper`，audit 4 + legacy 1 用例 | P1-01、02、04 / 已随 `2c5d92d` 提交 |
 | P1-C | PASSED | [工作卡](work-cards/P1-C.md)；T08 5 用例；完整回归 349 运行 0 失败 8 跳过 | P1-03 / 已随 `2c5d92d` 提交 |
 | P2-A | PASSED | [工作卡](work-cards/P2-A.md)；audit 读 + dispute 案件读迁 MyBatis；audit 57 / dispute 34 运行 0 失败（各 1 性能跳过）；P2-04 性能 6+3 路径达标；`reports/.../P2-A/20261229T013200Z/` | P2-01、P2-04 / 已提交 `56fe2df` |
-| P2-B | PASSED | [工作卡](work-cards/P2-B.md)；identity 三 Mapper 迁移（非 owner 运行账号 oracle 等价/RLS/回滚/幂等）；identity 23 运行 0 失败，legacy 8 + gateway 6 通过；`reports/.../P2-B/20261229T020500Z/` | P2-02 / 待提交 |
-| P2-C | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P2-B | PASSED | [工作卡](work-cards/P2-B.md)；identity 三 Mapper 迁移（非 owner 运行账号 oracle 等价/RLS/回滚/幂等）；identity 23 运行 0 失败，legacy 8 + gateway 6 通过；`reports/.../P2-B/20261229T020500Z/` | P2-02 / 已提交 `567f5f3` |
+| P2-C | PASSED | [工作卡](work-cards/P2-C.md)；document 四组 Mapper/XML + 流式 bytea；document 41 运行 0 失败 1 跳过（性能守卫）；P2-03/P2-04 流式与批量性能达标；`reports/.../P2-C/20261229T021800Z/` | P2-03、P2-04 / 待提交 |
 | P2-D | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
 | P3-A | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
 | P3-B | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
@@ -49,10 +49,10 @@
 ## 当前停止点
 
 - P0 已完成：923 条静态对应性复核（0 缺口）、决策 D-MB-01～05 冻结、完整离线回归 323 测试 0 失败（8 跳过）、规则吞吐基线；P01–P06 DB 级指标 NOT_RUN，协议见 decisions D-MB-03，在 P2 各批补验。
-- P1 刚开始（P1-A IN_PROGRESS）：尚无代码改动。
+- P2-C 已完成（PASSED）：document 原件/候选/附件迁 MyBatis；document 全量 41 运行 0 失败 1 跳过（性能测试需 `-Ddocument.performance=true`）；性能证据见 P2-C 工作卡与 `reports/.../P2-C/20261229T021800Z/`。
 - 环境结论：Testcontainers 必须在沙箱外运行（沙箱内无法连接 Docker，是环境限制非代码失败）；实际解析 Testcontainers 2.0.5 / mybatis 3.5.19 / mybatis-spring 4.1.0。
-- 未 stage/commit/push；未操作既有 `audit-v3-03-c-pg`、用户 8086/8087 或在用库；无模型调用与真实外发。
-- 详细 [交接](handoff/planning.md)（规划）与工作卡；下一动作：P1-A 实施（三服务 POM + PersistenceConfiguration + 同连接 T01/T02）。
+- 未 stage/commit/push（P2-C 待逐文件提交）；未操作既有 `audit-v3-03-c-pg`、用户 8086/8087 或在用库；无模型调用与真实外发。
+- 详细工作卡见 P2-C；下一动作：P2-D document 任务与交付迁移。
 
 
 ## 历史规划检查（保留）

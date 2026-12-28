@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.document.domain.mapper.CandidateWriterMapper">
+
+  <insert id="insertPage">
+    insert into tariff_candidate_page(space,candidate_id,page_number,width,height,method,text_content,anchors,image)
+    values(#{space},#{candidateId},#{pageNumber},#{width},#{height},#{method},#{textContent},#{anchors}::jsonb,
+     #{image,typeHandler=com.example.freightaudit.document.domain.mapper.BinaryContentTypeHandler})
+  </insert>
+
+  <insert id="insertBlockText">
+    insert into tariff_candidate_block(space,candidate_id,block_number,kind,label,text_content,anchors)
+    values(#{space},#{candidateId},#{blockNumber},#{kind},#{label},#{textContent},#{anchors}::jsonb)
+  </insert>
+
+  <insert id="insertBlockImage">
+    insert into tariff_candidate_block(space,candidate_id,block_number,kind,label,text_content,anchors,image,width,height)
+    values(#{space},#{candidateId},#{blockNumber},#{kind},#{label},#{textContent},#{anchors}::jsonb,
+     #{image,typeHandler=com.example.freightaudit.document.domain.mapper.BinaryContentTypeHandler},#{width},#{height})
+  </insert>
+
+  <select id="candidateSourceIds" resultType="java.util.UUID">
+    select id from source_document where space=#{space} and kind='CONTRACT' and sha256=#{sha256} and candidate_id is not null
+  </select>
+
+  <insert id="insertSourceDocumentWithCandidate">
+    insert into source_document(id,space,kind,sha256,media_type,filename,byte_size,uploaded_by,candidate_id)
+    values(#{id},#{space},'CONTRACT',#{sha256},#{mediaType},#{filename},#{byteSize},#{actor},#{candidateId})
+  </insert>
+
+  <insert id="insertBillCandidate">
+    insert into bill_candidate(id,space,task_id,candidate_id,source_document_id,source_kind,filled_by)
+    values(#{id},#{space},#{taskId},#{candidateId},#{sourceDocumentId},#{sourceKind},#{actor})
+  </insert>
+
+  <insert id="insertCandidateSync">
+    insert into tariff_candidate(id,space,actor,source_hash,masked_source,prediction,model,prompt_version,
+     source_filename,source_bytes,parse_status,parse_diagnostic,parse_metrics,source_kind,purpose)
+    values(#{id},#{space},#{actor},#{hash},#{maskedSource},#{prediction}::jsonb,#{model},#{promptVersion},
+     #{filename},#{bytes},#{parseStatus},#{parseDiagnostic},#{parseMetrics}::jsonb,'PDF','CONTRACT')
+  </insert>
+
+  <insert id="insertCandidateManual">
+    insert into tariff_candidate(id,space,actor,source_hash,masked_source,prediction,model,prompt_version,
+     source_filename,source_bytes,parse_status,parse_diagnostic,parse_metrics,source_kind,purpose)
+    values(#{id},#{space},#{actor},#{hash},#{maskedSource},'{}'::jsonb,'manual','source-1',#{filename},
+     null,'READY','','{}'::jsonb,#{kind},#{purpose})
+  </insert>
+
+  <insert id="insertEvent">
+    insert into audit_event(actor,action,resource_id,detail,space)
+    values(#{actor},#{action},#{resourceId},#{detail}::jsonb,#{space})
+  </insert>
+</mapper>

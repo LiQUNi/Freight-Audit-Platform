@@ -1,6 +1,8 @@
 package com.example.freightaudit.document.domain;
 
 import com.example.freightaudit.document.Json;
+import com.example.freightaudit.document.domain.mapper.BinaryStream;
+import com.example.freightaudit.document.domain.mapper.RateAttachmentMapper;
 import com.example.freightaudit.document.parser.DocumentParser;
 import com.example.freightaudit.document.security.DocumentApiException;
 import com.example.freightaudit.document.security.EnvelopeVerifier;
@@ -8,13 +10,13 @@ import com.example.freightaudit.document.security.TenantContext;
 import com.example.freightaudit.document.security.TenantScope;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 /**
@@ -26,11 +28,11 @@ import org.springframework.stereotype.Service;
 public class RateAttachmentService {
     public static final long MAX_BYTES=20L*1024*1024;
     private static final String MEDIA_TYPE="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-    private final JdbcTemplate jdbc;
+    private final RateAttachmentMapper queries;
     private final TenantScope scope;
     private final DocumentParser parser;
-    public RateAttachmentService(JdbcTemplate jdbc,TenantScope scope,DocumentParser parser){
-        this.jdbc=jdbc;this.scope=scope;this.parser=parser;
+    public RateAttachmentService(RateAttachmentMapper queries,TenantScope scope,DocumentParser parser){
+        this.queries=queries;this.scope=scope;this.parser=parser;
     }
 
     public Map<String,Object> upload(TenantContext tenant,byte[] bytes,String originalFilename) throws Exception {
@@ -44,27 +46,13 @@ public class RateAttachmentService {
         String sha=EnvelopeVerifier.sha256(bytes);
         UUID attachment=UUID.randomUUID();
         scope.write(tenant,()->{
-            UUID source=jdbc.query("select id from source_document where space=? and kind='RATE_ATTACHMENT' and sha256=? and content is not null",
-                (rows,index)->rows.getObject(1,UUID.class),tenant.tenant(),sha).stream().findFirst().orElse(null);
+            UUID source=queries.sourceIds(tenant.tenant(),sha).stream().findFirst().orElse(null);
             UUID sourceId=source==null?UUID.randomUUID():source;
             if(source==null){
-                jdbc.update(connection->{
-                    var statement=connection.prepareStatement("""
-                        insert into source_document(id,space,kind,sha256,media_type,filename,byte_size,uploaded_by,content)
-                        values(?,?, 'RATE_ATTACHMENT',?,?,?,?,?,?)
-                        """);
-                    statement.setObject(1,sourceId);statement.setString(2,tenant.tenant());
-                    statement.setString(3,sha);statement.setString(4,MEDIA_TYPE);
-                    statement.setString(5,filename);statement.setLong(6,bytes.length);
-                    statement.setString(7,tenant.actor());
-                    statement.setBytes(8,bytes);
-                    return statement;
-                });
+                queries.insertSourceDocumentBytes(sourceId,tenant.tenant(),sha,MEDIA_TYPE,filename,bytes.length,
+                    tenant.actor(),bytes);
             }
-            jdbc.update("""
-                insert into tariff_rate_attachment(id,space,source_document_id,sha256,filename,byte_size,uploaded_by)
-                values(?,?,?,?,?,?,?)
-                """,attachment,tenant.tenant(),sourceId,sha,filename,bytes.length,tenant.actor());
+            queries.insertAttachment(attachment,tenant.tenant(),sourceId,sha,filename,bytes.length,tenant.actor());
             return null;
         });
         try(var parsed=parser.parseXlsx(bytes,null)){
@@ -79,22 +67,23 @@ public class RateAttachmentService {
     }
 
     private int storeRows(TenantContext tenant,UUID attachment,DocumentParser.ParsedXlsx parsed) throws Exception {
-        var batch=new ArrayList<Object[]>();
+        var batch=new ArrayList<Map<String,Object>>();
         int[] count={0};
         parsed.forEachRow((sheet,row,cells)->{
-            batch.add(new Object[]{tenant.tenant(),attachment,sheet,row,Json.write(cells.stream()
-                .map(cell->new Object[]{cell.column(),cell.text(),cell.type()}).toList())});
+            batch.add(Map.of("space",tenant.tenant(),"attachment_id",attachment,"sheet_index",sheet,
+                "row_no",row,"cells",cells.stream()
+                    .map(cell->new Object[]{cell.column(),cell.text(),cell.type()}).toList()));
             count[0]++;
             if(batch.size()>=500)flush(tenant,batch);
         });
         flush(tenant,batch);
         return count[0];
     }
-    private void flush(TenantContext tenant,List<Object[]> batch){
+    private void flush(TenantContext tenant,List<Map<String,Object>> batch){
         if(batch.isEmpty())return;
-        var copy=List.copyOf(batch);batch.clear();
+        String rows=Json.write(List.copyOf(batch));batch.clear();
         scope.write(tenant,()->{
-            jdbc.batchUpdate("insert into tariff_rate_row(space,attachment_id,sheet_index,row_no,cells) values(?,?,?,?,?::jsonb)",copy);
+            queries.insertRows(rows);
             return null;
         });
     }
@@ -102,10 +91,7 @@ public class RateAttachmentService {
         scope.write(tenant,()->{
             var encoded=new ArrayList<Map<String,Object>>();
             for(var sheet:sheets)encoded.add(Map.of("index",sheet.index(),"name",sheet.name(),"rows",sheet.rows()));
-            int changed=jdbc.update("""
-                update tariff_rate_attachment set sheets=?::jsonb,row_count=?,diagnostic=''
-                where space=? and id=? and diagnostic='INCOMPLETE'
-                """,Json.write(encoded),rows,tenant.tenant(),attachment);
+            int changed=queries.finishAttachment(tenant.tenant(),attachment,Json.write(encoded),rows);
             if(changed!=1)throw new IllegalStateException("费率附件状态已变化，请重新上传");
             event(tenant,"TARIFF_RATE_ATTACHMENT",attachment,Map.of("rows",rows,"sheets",sheets.size()));
             return null;
@@ -114,21 +100,17 @@ public class RateAttachmentService {
     private void fail(TenantContext tenant,UUID attachment,String reason){
         String diagnostic=reason==null||reason.isBlank()?"WORKER_FAILED":reason;
         scope.write(tenant,()->{
-            jdbc.update("update tariff_rate_attachment set diagnostic=? where space=? and id=? and diagnostic='INCOMPLETE'",
-                diagnostic.length()>200?diagnostic.substring(0,200):diagnostic,tenant.tenant(),attachment);
+            queries.failAttachment(tenant.tenant(),attachment,
+                diagnostic.length()>200?diagnostic.substring(0,200):diagnostic);
             return null;
         });
     }
 
     public Map<String,Object> summary(TenantContext tenant,UUID attachment){
         return scope.read(tenant,()->{
-            var rows=jdbc.queryForList("""
-                select id,source_document_id,sha256,filename,byte_size,sheets::text as sheets,row_count,diagnostic,
-                 uploaded_by,created_at
-                from tariff_rate_attachment where space=? and id=?
-                """,tenant.tenant(),attachment);
-            if(rows.isEmpty())throw DocumentApiException.notFound("费率附件不存在或无权访问");
-            return detailed(rows.getFirst());
+            var row=queries.summaryRow(tenant.tenant(),attachment);
+            if(row==null)throw DocumentApiException.notFound("费率附件不存在或无权访问");
+            return detailed(row);
         });
     }
     public List<Map<String,Object>> summaries(TenantContext tenant,List<UUID> ids){
@@ -136,12 +118,8 @@ public class RateAttachmentService {
         return scope.read(tenant,()->{
             var result=new ArrayList<Map<String,Object>>();
             for(UUID id:ids){
-                var rows=jdbc.queryForList("""
-                    select id,source_document_id,sha256,filename,byte_size,sheets::text as sheets,row_count,diagnostic,
-                     uploaded_by,created_at
-                    from tariff_rate_attachment where space=? and id=?
-                    """,tenant.tenant(),id);
-                if(!rows.isEmpty())result.add(detailed(rows.getFirst()));
+                var row=queries.summaryRow(tenant.tenant(),id);
+                if(row!=null)result.add(detailed(row));
             }
             return result;
         });
@@ -150,19 +128,13 @@ public class RateAttachmentService {
         if(sheet<1||sheet>10)throw DocumentApiException.validation("工作表序号无效");
         if(offset<0||limit<1||limit>200)throw DocumentApiException.validation("行分页范围无效");
         return scope.read(tenant,()->{
-            var header=jdbc.queryForList("select sheets::text as sheets,row_count,diagnostic from tariff_rate_attachment where space=? and id=?",
-                tenant.tenant(),attachment);
-            if(header.isEmpty())throw DocumentApiException.notFound("费率附件不存在或无权访问");
-            int total=jdbc.queryForObject("""
-                select count(*) from tariff_rate_row where space=? and attachment_id=? and sheet_index=?
-                """,Integer.class,tenant.tenant(),attachment,sheet);
-            var rows=jdbc.queryForList("""
-                select row_no,cells::text as cells from tariff_rate_row
-                where space=? and attachment_id=? and sheet_index=? order by row_no limit ? offset ?
-                """,tenant.tenant(),attachment,sheet,limit,offset);
+            var header=queries.header(tenant.tenant(),attachment);
+            if(header==null)throw DocumentApiException.notFound("费率附件不存在或无权访问");
+            int total=queries.countRows(tenant.tenant(),attachment,sheet);
+            var rows=queries.rowsPage(tenant.tenant(),attachment,sheet,limit,offset);
             var out=new LinkedHashMap<String,Object>();
-            out.put("sheets",Json.MAPPER.convertValue(Json.parse(String.valueOf(header.getFirst().get("sheets"))),List.class));
-            out.put("diagnostic",header.getFirst().get("diagnostic"));
+            out.put("sheets",Json.MAPPER.convertValue(Json.parse(String.valueOf(header.get("sheets"))),List.class));
+            out.put("diagnostic",header.get("diagnostic"));
             out.put("sheet",sheet);out.put("offset",offset);out.put("total",total);
             out.put("rows",rows);
             return out;
@@ -171,26 +143,24 @@ public class RateAttachmentService {
     /** 行内容只经此读取供宿主确认映射；行不可变，因此同位置内容稳定。 */
     public Map<String,Object> source(TenantContext tenant,UUID attachment){
         return scope.read(tenant,()->{
-            var rows=jdbc.queryForList("""
-                select d.id,d.filename,d.media_type,d.byte_size from tariff_rate_attachment a
-                join source_document d on d.space=a.space and d.id=a.source_document_id
-                where a.space=? and a.id=?
-                """,tenant.tenant(),attachment);
-            if(rows.isEmpty())throw DocumentApiException.notFound("费率附件原件不存在或无权访问");
-            return rows.getFirst();
+            var row=queries.source(tenant.tenant(),attachment);
+            if(row==null)throw DocumentApiException.notFound("费率附件原件不存在或无权访问");
+            return row;
         });
     }
     public void copySource(TenantContext tenant,UUID attachment,OutputStream output){
-        scope.read(tenant,()->jdbc.query("""
-            select d.content from tariff_rate_attachment a
-            join source_document d on d.space=a.space and d.id=a.source_document_id
-            where a.space=? and a.id=? and d.content is not null
-            """,rows->{
-            if(!rows.next())throw DocumentApiException.notFound("费率附件原件不存在或无权访问");
-            try(InputStream input=rows.getBinaryStream(1)){input.transferTo(output);}
-            catch(java.io.IOException failure){throw new java.io.UncheckedIOException(failure);}
+        scope.read(tenant,()->{
+            boolean[] found={false};
+            java.io.IOException[] failure={null};
+            queries.streamSourceContent(tenant.tenant(),attachment,context->{
+                found[0]=true;
+                try(InputStream input=context.getResultObject().getValue()){input.transferTo(output);}
+                catch(java.io.IOException error){failure[0]=error;}
+            });
+            if(failure[0]!=null)throw new UncheckedIOException(failure[0]);
+            if(!found[0])throw DocumentApiException.notFound("费率附件原件不存在或无权访问");
             return null;
-        },tenant.tenant(),attachment));
+        });
     }
     private Map<String,Object> detailed(Map<String,Object> row){
         var out=new LinkedHashMap<String,Object>(row);
@@ -198,7 +168,6 @@ public class RateAttachmentService {
         return out;
     }
     private void event(TenantContext tenant,String action,UUID id,Object detail){
-        jdbc.update("insert into audit_event(actor,action,resource_id,detail,space) values(?,?,?,?::jsonb,?)",
-            tenant.actor(),action,id.toString(),Json.write(detail),tenant.tenant());
+        queries.insertEvent(tenant.actor(),action,id.toString(),Json.write(detail),tenant.tenant());
     }
 }

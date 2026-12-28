@@ -15,7 +15,7 @@ import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
  * SessionFactory 使用应用自身的 DataSource（与事务管理器同源），不另建连接池。
  */
 @org.springframework.context.annotation.Configuration(proxyBeanMethods=false)
-@MapperScan(basePackages={"com.example.freightaudit.document.security.mapper"},sqlSessionTemplateRef="sqlSessionTemplate")
+@MapperScan(basePackages={"com.example.freightaudit.document.security.mapper","com.example.freightaudit.document.domain.mapper"},sqlSessionTemplateRef="sqlSessionTemplate")
 public class MyBatisPersistenceConfiguration {
     public static final String MAPPER_LOCATIONS="classpath*:mappers/*.xml";
     @Bean public SqlSessionFactory sqlSessionFactory(DataSource dataSource) throws Exception {return sessionFactory(dataSource);}
@@ -32,6 +32,7 @@ public class MyBatisPersistenceConfiguration {
     public static Configuration configuration() {
         var configuration=new Configuration();
         configuration.setMapUnderscoreToCamelCase(false);
+        configuration.setCallSettersOnNulls(true);
         configuration.setLocalCacheScope(LocalCacheScope.STATEMENT);
         configuration.setCacheEnabled(false);
         configuration.setDefaultStatementTimeout(30);
