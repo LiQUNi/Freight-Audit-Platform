@@ -7,7 +7,7 @@
 | P0 | 基线与范围 | 用户明确授权 | PASSED（性能 P01–P06 未验，见工作卡） | [P0-A/B/C 工作卡](work-cards/P0-A.md)；`reports/v3-microservices/mybatis-migration/P0-{A,C}/20261228T162743Z/` / 未提交 |
 | P1 | 事务/RLS | P0 PASSED | PASSED（P01–P06 未验，见工作卡） | P1-A/B/C 工作卡；`reports/.../P1-{A,C}/20261229*/`；本地提交 `2c5d92d` |
 | P2 | 普通查询/身份/文档 | P1 PASSED | PASSED（出口根 verify BUILD SUCCESS，20261229T023500Z） | 见小批次 / 无 |
-| P3 | 收费事实/合同 | P2 PASSED | NOT_STARTED | NOT_RUN / 无 |
+| P3 | 收费事实/合同 | P2 PASSED | IN_PROGRESS（P3-A） | 进行中 / 无 |
 | P4 | 复算/调度 | P3 PASSED | NOT_STARTED | NOT_RUN / 无 |
 | P5 | 资金与准入 | P4 PASSED | NOT_STARTED | NOT_RUN / 无 |
 | P6 | 兼容/最终交付 | P5 PASSED | NOT_STARTED | NOT_RUN / 无 |
@@ -25,8 +25,8 @@
 | P2-A | PASSED | [工作卡](work-cards/P2-A.md)；audit 读 + dispute 案件读迁 MyBatis；audit 57 / dispute 34 运行 0 失败（各 1 性能跳过）；P2-04 性能 6+3 路径达标；`reports/.../P2-A/20261229T013200Z/` | P2-01、P2-04 / 已提交 `56fe2df` |
 | P2-B | PASSED | [工作卡](work-cards/P2-B.md)；identity 三 Mapper 迁移（非 owner 运行账号 oracle 等价/RLS/回滚/幂等）；identity 23 运行 0 失败，legacy 8 + gateway 6 通过；`reports/.../P2-B/20261229T020500Z/` | P2-02 / 已提交 `567f5f3` |
 | P2-C | PASSED | [工作卡](work-cards/P2-C.md)；document 四组 Mapper/XML + 流式 bytea；document 41 运行 0 失败 1 跳过（性能守卫）；P2-03/P2-04 流式与批量性能达标；`reports/.../P2-C/20261229T021800Z/` | P2-03、P2-04 / 已提交 `bf42610` |
-| P2-D | PASSED | [工作卡](work-cards/P2-D.md)；document 发布器/队列/信封 nonce 三组 Mapper；document 42 运行 0 失败 1 跳过；交付失败重试/幂等/队列/RLS 通过；`reports/.../P2-D/20261229T023000Z/` | P2-02、P2-03 / 待提交 |
-| P3-A | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P2-D | PASSED | [工作卡](work-cards/P2-D.md)；document 发布器/队列/信封 nonce 三组 Mapper；document 42 运行 0 失败 1 跳过；交付失败重试/幂等/队列/RLS 通过；`reports/.../P2-D/20261229T023000Z/` | P2-02、P2-03 / 已提交 `85af30b` |
+| P3-A | PASSED | [工作卡](work-cards/P3-A.md)；五组 Mapper/XML 迁移合同/附件/收件箱/账单候选/关系查询；audit 62 运行 0 失败 1 跳过；等价/锁/CAS/RLS/错误语义通过；`reports/.../P3-A/20261229T025500Z/` | P3-01、P3-02 / 待提交 |
 | P3-B | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
 | P3-C | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
 | P4-A | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |

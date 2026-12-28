@@ -64,7 +64,9 @@ class AuditRunAuthorityTest {
         });
         tx=new TenantTransactions(new DataSourceTransactionManager(scoped),new org.mybatis.spring.SqlSessionTemplate(
             MyBatisPersistenceConfiguration.sessionFactory(scoped)).getMapper(TenantContextMapper.class));
-        relations=new ParcelRelationRepository(jdbc,tx);
+        relations=new ParcelRelationRepository(jdbc,tx,new org.mybatis.spring.SqlSessionTemplate(
+            MyBatisPersistenceConfiguration.sessionFactory(scoped))
+            .getMapper(com.example.freightaudit.audit.reconciliation.mapper.RelationQueryMapper.class));
         alerts=new AlertRepository(jdbc,new SimpleMeterRegistry(),new org.mybatis.spring.SqlSessionTemplate(
             MyBatisPersistenceConfiguration.sessionFactory(scoped))
             .getMapper(com.example.freightaudit.audit.security.mapper.AlertQueryMapper.class));

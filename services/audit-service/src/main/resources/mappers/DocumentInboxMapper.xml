@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.document.mapper.DocumentInboxMapper">
+
+  <insert id="insertEvent">
+    insert into audit_document_event_inbox(event_id,consumer,space,event_type,aggregate_id,payload_digest,payload)
+    values(#{eventId},#{consumer},#{space},#{eventType},#{aggregateId},#{digest},#{payload}::jsonb) on conflict(event_id) do nothing
+  </insert>
+
+  <select id="digests" resultType="java.lang.String">
+    select payload_digest from audit_document_event_inbox where event_id=#{eventId} and space=#{space}
+  </select>
+
+  <insert id="insertCandidateRef">
+    insert into tariff_candidate_ref(space,id,purpose,source_kind,parse_status,source_hash,extraction_version)
+    values(#{space},#{id},#{purpose},#{sourceKind},#{parseStatus},#{sourceHash},#{extractionVersion})
+    on conflict(space,id) do nothing
+  </insert>
+
+  <select id="billExists" resultType="java.lang.Integer">
+    select 1 from bill_review where space=#{space} and candidate_id=#{candidateId} limit 1
+  </select>
+
+  <insert id="insertBillReview">
+    insert into bill_review(id,space,task_id,candidate_id,source_document_id,source_kind,carrier,
+     contract_number,statement_number,status,filled_by)
+    values(#{id},#{space},#{taskId},#{candidateId},#{sourceDocumentId},#{sourceKind},#{carrier},
+     #{contract},#{statement},'READY',#{actor})
+  </insert>
+
+  <select id="deliveredExists" resultType="java.lang.Integer">
+    select 1 from audit_document_event_inbox where space=#{space} and payload->'payload'->>'candidateId'=#{candidateId} limit 1
+  </select>
+
+  <select id="sourceCandidate" resultType="java.lang.String">
+    select payload->'payload'->>'candidateId' from audit_document_event_inbox
+     where space=#{space} and payload->'payload'->>'sourceDocumentId'=#{sourceDocumentId} order by received_at desc limit 1
+  </select>
+</mapper>

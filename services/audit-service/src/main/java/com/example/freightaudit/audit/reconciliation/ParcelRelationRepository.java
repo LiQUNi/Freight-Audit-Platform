@@ -19,7 +19,11 @@ public class ParcelRelationRepository {
     public static final String KIND="PARCEL_RELATIONS", RULE_VERSION="parcel-relations-1";
     private final JdbcTemplate jdbc;
     private final TenantTransactions transactions;
-    public ParcelRelationRepository(JdbcTemplate jdbc,TenantTransactions transactions){this.jdbc=jdbc;this.transactions=transactions;}
+    private final com.example.freightaudit.audit.reconciliation.mapper.RelationQueryMapper queries;
+    public ParcelRelationRepository(JdbcTemplate jdbc,TenantTransactions transactions,
+            com.example.freightaudit.audit.reconciliation.mapper.RelationQueryMapper queries){
+        this.jdbc=jdbc;this.transactions=transactions;this.queries=queries;
+    }
 
     public <T> T inRead(TenantContext tenant,Supplier<T> action){return transactions.read(tenant,action);}
     public <T> T inWrite(TenantContext tenant,Supplier<T> action){return transactions.write(tenant,action);}
@@ -28,87 +32,30 @@ public class ParcelRelationRepository {
     /* ---------- published contracts ---------- */
 
     public List<Map<String,Object>> contracts(TenantContext tenant){
-        return jdbc.queryForList("""
-            select carrier,contract,count(*) as versions,min(start_date) as from_date,max(end_date) as through_date
-            from tariff_version where space=? and status='PUBLISHED'
-            group by carrier,contract order by carrier,contract
-            """,tenant.tenant());
+        return queries.contracts(tenant.tenant());
     }
     public List<Map<String,Object>> published(TenantContext tenant,String carrier,String contract){
-        return jdbc.queryForList("""
-            select id,start_date,end_date,terms::text as terms
-            from tariff_version where space=? and carrier=? and contract=? and status='PUBLISHED'
-            order by start_date,id
-            """,tenant.tenant(),carrier,contract);
+        return queries.published(tenant.tenant(),carrier,contract);
     }
 
     /* ---------- input list and detail ---------- */
 
     public List<Map<String,Object>> inputs(TenantContext tenant){
-        return jdbc.queryForList("""
-            select i.id,i.dataset_id,i.carrier,i.contract_number,i.status,i.created_at,i.published_at,
-             i.published_run_id,d.name,d.sha256,r.id as run_id,r.status as run_status,r.completed_count,
-             r.chunk_offset,r.total_units,r.error as run_error,r.cancel_requested,
-             (select count(*) from parcel_shipment_revision v where v.space=i.space and v.input_revision_id=i.id) as shipments,
-             (select count(*) from input_charge c where c.space=i.space and c.input_revision_id=i.id) as charges,
-             (select count(*) from charge_assessment a where a.space=i.space and a.run_id=i.published_run_id) as assessments
-            from parcel_input_revision i
-            join dataset d on d.space=i.space and d.id=i.dataset_id
-            left join lateral (
-             select r.id,r.status,r.completed_count,r.chunk_offset,r.total_units,r.error,r.cancel_requested
-             from audit_run r where r.space=i.space and r.input_revision_id=i.id
-             order by r.created_at desc,r.id desc limit 1
-            ) r on true
-            where i.space=? order by i.created_at desc
-            """,tenant.tenant());
+        return queries.inputs(tenant.tenant());
     }
     public Map<String,Object> input(TenantContext tenant,UUID input){
-        return jdbc.queryForMap("""
-            select i.id,i.dataset_id,i.carrier,i.contract_number,i.status,i.created_at,i.published_at,
-             i.version,i.published_run_id,d.name,d.sha256,d.created_by,
-             r.id as run_id,r.status as run_status,r.rule_version,r.completed_count,r.created_at as run_created_at,
-             r.chunk_offset as run_offset,r.total_units as run_total,r.error as run_error,
-             r.cancel_requested as run_cancel_requested,r.fencing_token as run_generation,
-             r.lease_owner as run_lease_owner,r.lease_expires_at as run_lease_expires_at,
-             r.started_at as run_started_at,r.finished_at as run_finished_at,
-             r.input_digest as run_input_digest,r.implementation_id as run_implementation,
-             p.completed_count as published_count
-            from parcel_input_revision i
-            join dataset d on d.space=i.space and d.id=i.dataset_id
-            left join audit_run p on p.space=i.space and p.id=i.published_run_id
-            left join lateral (
-             select r.id,r.status,r.rule_version,r.completed_count,r.created_at,r.chunk_offset,r.total_units,
-              r.error,r.cancel_requested,r.fencing_token,r.lease_owner,r.lease_expires_at,r.started_at,
-              r.finished_at,r.input_digest,r.implementation_id
-             from audit_run r where r.space=i.space and r.input_revision_id=i.id
-             order by r.created_at desc,r.id desc limit 1
-            ) r on true
-            where i.space=? and i.id=?
-            """,tenant.tenant(),input);
+        var row=queries.input(tenant.tenant(),input);
+        if(row==null)throw new org.springframework.dao.EmptyResultDataAccessException(1);
+        return row;
     }
     public List<Map<String,Object>> usedContracts(TenantContext tenant,UUID input,List<String> contractIds){
-        if(contractIds!=null&&!contractIds.isEmpty()){
-            var args=new ArrayList<Object>();
-            args.add(tenant.tenant());
-            var in=new StringBuilder();
-            for(String id:contractIds){in.append(in.isEmpty()?"":",").append("?::uuid");args.add(id);}
-            return jdbc.queryForList("select t.id,t.start_date,t.end_date,t.terms::text as terms from tariff_version t"
-                +" where t.space=? and t.id in ("+in+") order by t.start_date",args.toArray());
-        }
-        return jdbc.queryForList("""
-            select t.id,t.start_date,t.end_date,t.terms::text as terms
-            from tariff_version t
-            where t.space=? and t.id in (
-             select distinct v.tariff_version_id from parcel_shipment_revision v
-             where v.space=? and v.input_revision_id=? and v.tariff_version_id is not null)
-            order by t.start_date
-            """,tenant.tenant(),tenant.tenant(),input);
+        if(contractIds!=null&&!contractIds.isEmpty())
+            return queries.usedContractsByIds(tenant.tenant(),contractIds);
+        return queries.usedContractsByInput(tenant.tenant(),input);
     }
     /** Contract versions stamped on this input; frozen into the run statistics at completion. */
     public List<String> usedContractIds(TenantContext tenant,UUID input){
-        return jdbc.queryForList("select distinct tariff_version_id::text as id from parcel_shipment_revision"
-            +" where space=? and input_revision_id=? and tariff_version_id is not null order by 1",
-            String.class,tenant.tenant(),input);
+        return queries.usedContractIds(tenant.tenant(),input);
     }
     public Map<String,Object> totals(TenantContext tenant,UUID input,UUID run){
         var row=jdbc.queryForMap("""

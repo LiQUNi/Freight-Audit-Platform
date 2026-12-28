@@ -1,6 +1,7 @@
 package com.example.freightaudit.audit.document;
 
 import com.example.freightaudit.audit.Json;
+import com.example.freightaudit.audit.document.mapper.DocumentInboxMapper;
 import com.example.freightaudit.audit.security.AuditApiException;
 import com.example.freightaudit.audit.security.TenantTransactions;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -16,7 +17,6 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 /**
@@ -26,12 +26,12 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class DocumentEventInbox {
-    private final JdbcTemplate jdbc;
     private final TenantTransactions transactions;
+    private final DocumentInboxMapper mapper;
     private final byte[] secret;
-    public DocumentEventInbox(JdbcTemplate jdbc,TenantTransactions transactions,
+    public DocumentEventInbox(TenantTransactions transactions,DocumentInboxMapper mapper,
             @Value("${audit.document.event-secret:}") String secret){
-        this.jdbc=jdbc;this.transactions=transactions;
+        this.transactions=transactions;this.mapper=mapper;
         this.secret=(secret==null?"":secret).getBytes(StandardCharsets.UTF_8);
     }
     public boolean configured(){return secret.length>=16;}
@@ -57,17 +57,13 @@ public class DocumentEventInbox {
         return transactions.recovery(space,()->{
             int inserted;
             try{
-                inserted=jdbc.update("""
-                    insert into audit_document_event_inbox(event_id,consumer,space,event_type,aggregate_id,payload_digest,payload)
-                    values(?,?,?,?,?,?,?::jsonb) on conflict(event_id) do nothing
-                    """,UUID.fromString(eventId),"audit-candidate",space,eventType,UUID.fromString(aggregate),
-                    digest,new String(body,StandardCharsets.UTF_8));
+                inserted=mapper.insertEvent(UUID.fromString(eventId),"audit-candidate",space,eventType,
+                    UUID.fromString(aggregate),digest,new String(body,StandardCharsets.UTF_8));
             }catch(DataAccessException failure){
                 throw AuditApiException.validation("事件字段与 inbox 约束不符");
             }
             if(inserted==0){
-                var digests=jdbc.queryForList("select payload_digest from audit_document_event_inbox where event_id=? and space=?",
-                    String.class,UUID.fromString(eventId),space);
+                var digests=mapper.digests(UUID.fromString(eventId),space);
                 if(digests.isEmpty())throw new AuditApiException(409,"DUPLICATE_EVENT","同事件标识已存在但不可见");
                 if(!digests.getFirst().equals(digest))
                     throw new AuditApiException(409,"DUPLICATE_REQUEST","同事件标识载荷不同，拒绝覆盖");
@@ -94,11 +90,7 @@ public class DocumentEventInbox {
         if(!Set.of("PDF","DOCX","IMAGE","SHEET").contains(sourceKind))sourceKind="PDF";
         String purpose="BILL".equals(Json.s(payload,"purpose"))?"BILL":"CONTRACT";
         String extraction=Json.s(payload,"extractionId");
-        jdbc.update("""
-            insert into tariff_candidate_ref(space,id,purpose,source_kind,parse_status,source_hash,extraction_version)
-            values(?,?,?,?,?,?,?)
-            on conflict(space,id) do nothing
-            """,space,UUID.fromString(candidate),purpose,sourceKind,parseStatus,sourceHash,
+        mapper.insertCandidateRef(space,UUID.fromString(candidate),purpose,sourceKind,parseStatus,sourceHash,
             extraction.length()>80?extraction.substring(0,80):extraction);
         if("BILL".equals(purpose))projectBill(space,payload,candidate);
     }
@@ -120,16 +112,11 @@ public class DocumentEventInbox {
         if(actor.isBlank()||actor.length()>80)actor="document";
         String sourceKind=Json.s(payload,"sourceKind");
         if(!Set.of("PDF","IMAGE").contains(sourceKind))sourceKind="PDF";
-        var existing=jdbc.queryForList("select 1 from bill_review where space=? and candidate_id=? limit 1",
-            Integer.class,space,UUID.fromString(candidate));
+        var existing=mapper.billExists(space,UUID.fromString(candidate));
         if(!existing.isEmpty())return;
         try{
-            jdbc.update("""
-                insert into bill_review(id,space,task_id,candidate_id,source_document_id,source_kind,carrier,
-                 contract_number,statement_number,status,filled_by)
-                values(?,?,?,?,?,?,?,?,?,'READY',?)
-                """,UUID.randomUUID(),space,UUID.fromString(task),UUID.fromString(candidate),UUID.fromString(source),
-                sourceKind,carrier,contract,statement,actor);
+            mapper.insertBillReview(UUID.randomUUID(),space,UUID.fromString(task),UUID.fromString(candidate),
+                UUID.fromString(source),sourceKind,carrier,contract,statement,actor);
         }catch(DataAccessException failure){
             throw AuditApiException.validation("账单候选与复核快照字段不符");
         }
@@ -137,14 +124,10 @@ public class DocumentEventInbox {
 
     /** 页面可见性只来自已消费事件：没有交接记录不得把候选当作可确认。 */
     public boolean delivered(String space,String candidateId){
-        return !jdbc.queryForList("select 1 from audit_document_event_inbox where space=? and payload->'payload'->>'candidateId'=? limit 1",
-            Integer.class,space,candidateId).isEmpty();
+        return !mapper.deliveredExists(space,candidateId).isEmpty();
     }
     public String sourceCandidate(String space,String sourceDocumentId){
-        var rows=jdbc.queryForList("""
-            select payload->'payload'->>'candidateId' from audit_document_event_inbox
-             where space=? and payload->'payload'->>'sourceDocumentId'=? order by received_at desc limit 1
-            """,String.class,space,sourceDocumentId);
+        var rows=mapper.sourceCandidate(space,sourceDocumentId);
         return rows.isEmpty()?null:rows.getFirst();
     }
 

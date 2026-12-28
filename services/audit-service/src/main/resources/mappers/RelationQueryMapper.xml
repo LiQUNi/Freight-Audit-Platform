@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.reconciliation.mapper.RelationQueryMapper">
+
+  <select id="contracts" resultType="java.util.LinkedHashMap">
+    select carrier,contract,count(*) as versions,min(start_date) as from_date,max(end_date) as through_date
+    from tariff_version where space=#{space} and status='PUBLISHED'
+    group by carrier,contract order by carrier,contract
+  </select>
+
+  <select id="published" resultType="java.util.LinkedHashMap">
+    select id,start_date,end_date,terms::text as terms
+    from tariff_version where space=#{space} and carrier=#{carrier} and contract=#{contract} and status='PUBLISHED'
+    order by start_date,id
+  </select>
+
+  <select id="inputs" resultType="java.util.LinkedHashMap">
+    select i.id,i.dataset_id,i.carrier,i.contract_number,i.status,i.created_at,i.published_at,
+     i.published_run_id,d.name,d.sha256,r.id as run_id,r.status as run_status,r.completed_count,
+     r.chunk_offset,r.total_units,r.error as run_error,r.cancel_requested,
+     (select count(*) from parcel_shipment_revision v where v.space=i.space and v.input_revision_id=i.id) as shipments,
+     (select count(*) from input_charge c where c.space=i.space and c.input_revision_id=i.id) as charges,
+     (select count(*) from charge_assessment a where a.space=i.space and a.run_id=i.published_run_id) as assessments
+    from parcel_input_revision i
+    join dataset d on d.space=i.space and d.id=i.dataset_id
+    left join lateral (
+     select r.id,r.status,r.completed_count,r.chunk_offset,r.total_units,r.error,r.cancel_requested
+     from audit_run r where r.space=i.space and r.input_revision_id=i.id
+     order by r.created_at desc,r.id desc limit 1
+    ) r on true
+    where i.space=#{space} order by i.created_at desc
+  </select>
+
+  <select id="input" resultType="java.util.LinkedHashMap">
+    select i.id,i.dataset_id,i.carrier,i.contract_number,i.status,i.created_at,i.published_at,
+     i.version,i.published_run_id,d.name,d.sha256,d.created_by,
+     r.id as run_id,r.status as run_status,r.rule_version,r.completed_count,r.created_at as run_created_at,
+     r.chunk_offset as run_offset,r.total_units as run_total,r.error as run_error,
+     r.cancel_requested as run_cancel_requested,r.fencing_token as run_generation,
+     r.lease_owner as run_lease_owner,r.lease_expires_at as run_lease_expires_at,
+     r.started_at as run_started_at,r.finished_at as run_finished_at,
+     r.input_digest as run_input_digest,r.implementation_id as run_implementation,
+     p.completed_count as published_count
+    from parcel_input_revision i
+    join dataset d on d.space=i.space and d.id=i.dataset_id
+    left join audit_run p on p.space=i.space and p.id=i.published_run_id
+    left join lateral (
+     select r.id,r.status,r.rule_version,r.completed_count,r.created_at,r.chunk_offset,r.total_units,
+      r.error,r.cancel_requested,r.fencing_token,r.lease_owner,r.lease_expires_at,r.started_at,
+      r.finished_at,r.input_digest,r.implementation_id
+     from audit_run r where r.space=i.space and r.input_revision_id=i.id
+     order by r.created_at desc,r.id desc limit 1
+    ) r on true
+    where i.space=#{space} and i.id=#{input}
+  </select>
+
+  <select id="usedContractsByIds" resultType="java.util.LinkedHashMap">
+    select t.id,t.start_date,t.end_date,t.terms::text as terms from tariff_version t
+    where t.space=#{space} and t.id in
+    <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}::uuid</foreach>
+    order by t.start_date
+  </select>
+
+  <select id="usedContractsByInput" resultType="java.util.LinkedHashMap">
+    select t.id,t.start_date,t.end_date,t.terms::text as terms
+    from tariff_version t
+    where t.space=#{space} and t.id in (
+     select distinct v.tariff_version_id from parcel_shipment_revision v
+     where v.space=#{space} and v.input_revision_id=#{input} and v.tariff_version_id is not null)
+    order by t.start_date
+  </select>
+
+  <select id="usedContractIds" resultType="java.lang.String">
+    select distinct tariff_version_id::text as id from parcel_shipment_revision
+    where space=#{space} and input_revision_id=#{input} and tariff_version_id is not null order by 1
+  </select>
+</mapper>
