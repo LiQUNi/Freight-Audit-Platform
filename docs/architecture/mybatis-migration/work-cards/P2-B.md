@@ -1,0 +1,43 @@
+# 工作卡 P2-B identity 持久层迁移与真实跨服务授权回归
+
+- 阶段/批次ID、状态：P2 / P2-B；**PASSED**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「完整授权02，03阶段开发，进行完02阶段后自动继续进行03开发，03完成后停止」。授权含 P2/P3 全部小批次及门禁后逐文件本地提交；push/部署/真实外发/付费模型/用户 8086/8087 与在用库未授权。
+- 分支/base HEAD：`v3/mybatis-migration` / `56fe2df`（P2-A 本地提交）。用户保护未提交内容 `docs/v3/ledger.md`(M)、`docs/v3/handoff/mybatis-migration-audit.md`(??) 不覆盖不暂存。
+- 阶段前置：P0 PASSED、P1 PASSED、P2-A PASSED（audit 57 / dispute 34 运行 0 失败；P2-04 6+3 路径达标）。
+- 业务问题/真实入口→调用者→事务/SQL/下游：
+  - `IdentityAuthority.verify/memberRole/epoch`（J0889–J0892）：入口 `POST /internal/identity/verify`；动作复核读 `audit_login`、`audit_identity_space`、`audit_member_role` security definer 函数，写 `identity_revocation_epoch` upsert-returning（无显式事务，单语句原子）；角色政策/动作白名单/信封验签/错误码不变。
+  - `IdentityDirectory.authenticate/resolveSpace/spaces/register/createOrganization/invite/acceptInvitation/removeMember/users/updateUser/requirePlatformAdmin/event/inTx`（J0894–J0920）：入口 `/internal/identity/authenticate|space/resolve|spaces|users|accounts|organizations|invitations|invitations/accept|memberships`；`TransactionTemplate` 事务内由 `TenantContextMapper.bindActor/bindTenant` 绑定 `audit.actor/audit.tenant`，同一事务写目录表/邀请/成员/事件/撤权序号；密码 BCrypt 与校验规则不变；不引入跨库访问。
+  - `InternalIdentityController.idempotent`（J0921–J0923）：写操作幂等键查询/插入与业务写同一事务；重复键 409/同键同摘要重放原响应；`DuplicateKeyException` 捕获语义保留。
+- 本批输入/输出、状态/错误/超时/幂等语义：输入为既有签名信封/载荷；输出字段、角色、空间、拒绝码（401/403/409/400）、幂等响应与原 JDBC 一致；保留所有 SQL 显式 `audit.actor/audit.tenant` 绑定顺序、RLS 与 security definer 函数调用；无新增缓存/事务边界/权限。
+- 数据 owner/受影响契约版本与消费者：identity 拥有 app_user/organization/membership/invitation/identity_revocation_epoch/identity_idempotency/audit_event；不改 AUTH 契约 1.0、动作清单、调用方白名单；消费者 legacy-host/document/audit/dispute/gateway 不变。
+- 允许文件（显式清单）：
+  - `docs/architecture/mybatis-migration/ledger.md`、`work-cards/P2-B.md`
+  - `services/identity-service/src/main/java/com/example/freightaudit/identity/security/MyBatisPersistenceConfiguration.java`（MapperScan 包 + `callSettersOnNulls`）
+  - `services/identity-service/src/main/java/com/example/freightaudit/identity/authority/mapper/IdentityAuthorityMapper.java`（新）
+  - `services/identity-service/src/main/resources/mappers/IdentityAuthorityMapper.xml`（新）
+  - `services/identity-service/src/main/java/com/example/freightaudit/identity/directory/mapper/IdentityDirectoryMapper.java`（新）
+  - `services/identity-service/src/main/resources/mappers/IdentityDirectoryMapper.xml`（新）
+  - `services/identity-service/src/main/java/com/example/freightaudit/identity/web/mapper/IdentityIdempotencyMapper.java`（新）
+  - `services/identity-service/src/main/resources/mappers/IdentityIdempotencyMapper.xml`（新）
+  - `services/identity-service/src/main/java/com/example/freightaudit/identity/authority/IdentityAuthority.java`
+  - `services/identity-service/src/main/java/com/example/freightaudit/identity/directory/IdentityDirectory.java`
+  - `services/identity-service/src/main/java/com/example/freightaudit/identity/web/InternalIdentityController.java`
+  - `services/identity-service/src/test/java/com/example/freightaudit/identity/IdentityQueryMigrationTest.java`（新，真实 PG 非 owner 角色 + 原 JDBC oracle 等价/RLS/事务回滚/幂等冲突/权限拒绝）
+- 排除项：不改迁移/函数/RLS/角色授权；不改信封/签名/动作清单/调用方白名单；不改 BCrypt/密码规则；不改 legacy-host 的 identity 客户端与代理；不新增跨库查询。
+- 白名单外必要修复：无预期；若发现必需修复，先记录失败断言→调用链→必要性→最小范围→补测。
+- 全局不变量、spec 验收 ID 及映射：P2-02（G02/T03/T06/T07）：注册/登录/邀请/成员变更/撤销/后台重验与普通账号真实跨服务访问与拒绝；不引入跨库 access。P2-01 等价性沿用同源断言。P2-04 不新增 N+1（本批逐条语句与基线一一对应；不改查询形状）。
+- AUTH/FIN 决策状态：不改变身份/权限/撤权语义；无待用户决定项。
+- 隔离环境：Testcontainers 临时 `postgres:16-alpine`（沙箱外运行，结束自动删除）；既有容器与用户 8086/8087 不触碰；无模型/真实外发/真实凭据。
+- 基线/失败反例及原始输入：迁移前 JDBC 路径作为测试内 oracle；IdentityApiTest 7 个真实 HTTP 场景作为行为回归分母。
+- 实施步骤：加 Mapper/XML 与 MapperScan → 最小替换调用者（保持事务/校验/错误/幂等）→ 补等价/RLS/回滚/幂等测试 → 定向回归 identity + 受影响模块 → 证据落盘 → 台账/工作卡 → 逐文件提交。
+- 回退：仅读/写 SQL 执行层替换；回退为恢复原 JDBC 语句并移除 Mapper 注入；无 schema/数据变更。
+- 退出条件：P2-02 证据齐全且断言通过；identity 全部测试 + 受影响回归通过；证据与源码一致。
+- 实际执行记录：
+  - 新增 Mapper/XML：`authority.mapper.IdentityAuthorityMapper`（login/identitySpaces/memberRole/epoch，4 条）、`directory.mapper.IdentityDirectoryMapper`（18 条，含 `consumeInvitation` 的 UPDATE…RETURNING 与 `insertMembershipIfAbsent` 冲突语义）、`web.mapper.IdentityIdempotencyMapper`（find/insert）。`MyBatisPersistenceConfiguration` 扩 MapperScan 包并开启 `callSettersOnNulls=true`（保持 Map 结果 NULL 键）。
+  - 替换：`IdentityAuthority`（去掉 JdbcTemplate，复核读目录函数与撤权序号 upsert-returning）；`IdentityDirectory`（去掉 JdbcTemplate，事务内改用既有 `TenantContextMapper.bindActor/bindTenant` 绑定 `audit.actor/audit.tenant`，保持密码/校验/权限/事件/幂等语义）；`InternalIdentityController`（幂等记录改 Mapper，保留 `DuplicateKeyException` 重放路径与同事务原子性）。未改迁移/函数/RLS/角色/信封/动作清单/调用方白名单，无跨库访问。
+  - 测试分母与结果（沙箱外，真实 PG 16）：`services/identity-service` 23 运行 0 失败 0 跳过（原 18 + 新增 `IdentityQueryMigrationTest` 5）；新增测试使用**非 owner、nobypassrls 运行账号**并覆盖原 JDBC oracle 等价（登录/空间/角色/成员/平台管理/认证/空间解析/注册/建企业/邀请/接受/移除/平台启停/撤权序号/幂等主键冲突与回滚）、RLS 跨 actor 过滤、失败事务回滚（邀请保持未使用、无事件）、权限拒绝码（`ACTION_REVOKED`/`SPACE_MISMATCH`/`VALIDATION_FAILED`/`ACCOUNT_DISABLED`）。
+  - 受影响回归：legacy-host `HttpIdentityDirectoryTest` 5 + `IdentityAuthorityProxyTest` 3 = 8/8；gateway `GatewayRoutingTest` 6/6；均 0 失败。
+  - 证据：`reports/v3-microservices/mybatis-migration/P2-B/20261229T020500Z/identity-service-test.log`、`affected-legacy-gateway-test.log`。
+  - 未验项：P2-04 性能沿用 P2-A 结论（本批不改变查询形状、无新增 N+1；identity 各方法语句数与基线一一对应，未重复跑 2000 样本协议测量）；P03/P06 不属本批；P2-03 由 P2-C/P2-D 承担。
+- Git：本批待逐文件暂存后本地提交（禁止 `git add .`/`-A`；用户保护文件不暂存）。
+- 下一动作：P2-C document 原件与候选迁移。

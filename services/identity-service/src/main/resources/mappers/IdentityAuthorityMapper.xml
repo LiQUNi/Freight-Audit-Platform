@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.identity.authority.mapper.IdentityAuthorityMapper">
+
+  <select id="login" resultType="java.util.LinkedHashMap">
+    select role,enabled from audit_login(#{actor}::text)
+  </select>
+
+  <select id="identitySpaces" resultType="java.lang.String">
+    select space from audit_identity_space(#{actor}::text,#{space}::text,#{role}::text)
+  </select>
+
+  <select id="memberRole" resultType="java.lang.String">
+    select audit_member_role(#{actor}::text,#{space}::text) as role
+  </select>
+
+  <!-- 单语句 upsert-returning 保持原并发行锁与单调递增语义。 -->
+  <select id="epoch" flushCache="true" useCache="false" resultType="long">
+    insert into identity_revocation_epoch(actor,epoch,fingerprint) values(#{actor},1,#{fingerprint})
+    on conflict(actor) do update set
+     epoch=identity_revocation_epoch.epoch+case when identity_revocation_epoch.fingerprint&lt;&gt;excluded.fingerprint then 1 else 0 end,
+     fingerprint=excluded.fingerprint,updated_at=now()
+    returning epoch
+  </select>
+</mapper>

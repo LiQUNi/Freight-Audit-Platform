@@ -6,6 +6,7 @@ import com.example.freightaudit.identity.directory.IdentityDirectory;
 import com.example.freightaudit.identity.security.EnvelopeVerifier;
 import com.example.freightaudit.identity.security.IdentityApiException;
 import com.example.freightaudit.identity.security.VerifiedEnvelope;
+import com.example.freightaudit.identity.web.mapper.IdentityIdempotencyMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -13,7 +14,6 @@ import java.util.Set;
 import java.util.function.Supplier;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.ResponseEntity;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -36,12 +36,13 @@ public class InternalIdentityController {
     private final IdentityAuthority authority;
     private final IdentityDirectory directory;
     private final EnvelopeVerifier verifier;
-    private final JdbcTemplate jdbc;
+    private final IdentityIdempotencyMapper idempotency;
     private final TransactionTemplate tx;
 
     public InternalIdentityController(IdentityAuthority authority,IdentityDirectory directory,
-            EnvelopeVerifier verifier,JdbcTemplate jdbc,TransactionTemplate tx){
-        this.authority=authority;this.directory=directory;this.verifier=verifier;this.jdbc=jdbc;this.tx=tx;
+            EnvelopeVerifier verifier,IdentityIdempotencyMapper idempotency,TransactionTemplate tx){
+        this.authority=authority;this.directory=directory;this.verifier=verifier;
+        this.idempotency=idempotency;this.tx=tx;
     }
 
     @PostMapping("/verify")
@@ -146,23 +147,22 @@ public class InternalIdentityController {
         String digest=envelope.requestDigest();
         try{
             return tx.execute(status->{
-                var rows=jdbc.queryForList("select request_digest,response::text as response from identity_idempotency where idem_key=?",key);
-                if(!rows.isEmpty()){
-                    if(!digest.equalsIgnoreCase(String.valueOf(rows.getFirst().get("request_digest"))))
+                var row=idempotency.find(key);
+                if(row!=null){
+                    if(!digest.equalsIgnoreCase(String.valueOf(row.get("request_digest"))))
                         throw IdentityApiException.duplicate("同一幂等键对应不同请求");
-                    return Json.MAPPER.convertValue(Json.parse(String.valueOf(rows.getFirst().get("response"))),Map.class);
+                    return Json.MAPPER.convertValue(Json.parse(String.valueOf(row.get("response"))),Map.class);
                 }
                 Map<String,Object> response=action.get();
-                jdbc.update("insert into identity_idempotency(idem_key,request_digest,response) values(?,?,?::jsonb)",
-                    key,digest,Json.write(response));
+                idempotency.insert(key,digest,Json.write(response));
                 return response;
             });
         }catch(DuplicateKeyException conflict){
-            var rows=jdbc.queryForList("select request_digest,response::text as response from identity_idempotency where idem_key=?",key);
-            if(rows.isEmpty())throw IdentityApiException.duplicate("重复请求正在处理，请重试");
-            if(!digest.equalsIgnoreCase(String.valueOf(rows.getFirst().get("request_digest"))))
+            var row=idempotency.find(key);
+            if(row==null)throw IdentityApiException.duplicate("重复请求正在处理，请重试");
+            if(!digest.equalsIgnoreCase(String.valueOf(row.get("request_digest"))))
                 throw IdentityApiException.duplicate("同一幂等键对应不同请求");
-            return Json.MAPPER.convertValue(Json.parse(String.valueOf(rows.getFirst().get("response"))),Map.class);
+            return Json.MAPPER.convertValue(Json.parse(String.valueOf(row.get("response"))),Map.class);
         }
     }
 

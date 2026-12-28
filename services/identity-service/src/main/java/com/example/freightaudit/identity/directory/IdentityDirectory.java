@@ -4,8 +4,10 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.example.freightaudit.identity.Json;
 import com.example.freightaudit.identity.authority.IdentityAuthority;
+import com.example.freightaudit.identity.directory.mapper.IdentityDirectoryMapper;
 import com.example.freightaudit.identity.security.EnvelopeVerifier;
 import com.example.freightaudit.identity.security.IdentityApiException;
+import com.example.freightaudit.identity.security.mapper.TenantContextMapper;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -16,7 +18,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -29,32 +30,32 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 public class IdentityDirectory {
     private static final Set<String> MEMBER_ROLES=Set.of("LOGISTICS","REVIEWER","CASHIER","VIEWER");
-    private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
     private final IdentityAuthority authority;
+    private final IdentityDirectoryMapper queries;
+    private final TenantContextMapper context;
     private final BCryptPasswordEncoder encoder=new BCryptPasswordEncoder();
 
-    public IdentityDirectory(JdbcTemplate jdbc,TransactionTemplate tx,IdentityAuthority authority){
-        this.jdbc=jdbc;this.tx=tx;this.authority=authority;
+    public IdentityDirectory(TransactionTemplate tx,IdentityAuthority authority,
+            IdentityDirectoryMapper queries,TenantContextMapper context){
+        this.tx=tx;this.authority=authority;this.queries=queries;this.context=context;
     }
 
     /** 浏览器登录委托：只返回角色与空间，不返回密码哈希；失败返回 DENY 由宿主映射登录失败页。 */
     public Map<String,Object> authenticate(String actor,String password){
-        var accounts=jdbc.queryForList("select password_hash,role,enabled from audit_login(?)",actor);
-        if(accounts.isEmpty())return deny("BAD_CREDENTIALS","用户名或密码错误");
-        var account=accounts.getFirst();
+        var account=queries.login(actor);
+        if(account==null)return deny("BAD_CREDENTIALS","用户名或密码错误");
         if(!Boolean.TRUE.equals(account.get("enabled")))return deny("ACCOUNT_DISABLED","账号已停用");
         String hash=String.valueOf(account.get("password_hash"));
         if(password==null||!encoder.matches(password,hash))return deny("BAD_CREDENTIALS","用户名或密码错误");
         var spaces=new ArrayList<Map<String,Object>>();
-        var personalSpaces=jdbc.queryForList("select space from audit_identity_space(?,null,null)",String.class,actor);
+        var personalSpaces=queries.identitySpaces(actor,null,null);
         if(!personalSpaces.isEmpty()){
             Map<String,Object> personal=new LinkedHashMap<>();
             personal.put("kind","PERSONAL");personal.put("id",personalSpaces.getFirst());personal.put("role",null);
             spaces.add(personal);
         }
-        var rows=inTx(actor,null,()->jdbc.queryForList(
-            "select o.name,m.role,m.space from membership m join organization o using(space) where m.username=? order by o.created_at",actor));
+        var rows=inTx(actor,null,()->queries.memberships(actor));
         for(var row:rows){
             Map<String,Object> organization=new LinkedHashMap<>();
             organization.put("kind","ORGANIZATION");organization.put("id",row.get("space"));
@@ -75,12 +76,12 @@ public class IdentityDirectory {
      * 带角色时必须是当前角色，否则视为角色已变化并拒绝（在途动作随之失败）。
      */
     public Map<String,Object> resolveSpace(String actor,String kind,String spaceId,String organizationRole){
-        var accounts=jdbc.queryForList("select role,enabled from audit_login(?)",actor);
-        if(accounts.isEmpty()||!Boolean.TRUE.equals(accounts.getFirst().get("enabled")))
+        var account=queries.login(actor);
+        if(account==null||!Boolean.TRUE.equals(account.get("enabled")))
             throw IdentityApiException.accountDisabled("账号不存在或已停用");
         boolean personal="PERSONAL".equals(kind);
         if(personal&&spaceId!=null&&!spaceId.isBlank()){
-            var own=jdbc.queryForList("select space from audit_identity_space(?,null,null)",String.class,actor);
+            var own=queries.identitySpaces(actor,null,null);
             if(own.isEmpty()||!own.getFirst().equals(spaceId))
                 throw IdentityApiException.spaceMismatch("个人空间与当前账号不一致");
         }
@@ -90,18 +91,17 @@ public class IdentityDirectory {
             if(organizationRole!=null&&!organizationRole.isBlank()&&!organizationRole.equals(role))
                 throw IdentityApiException.spaceMismatch("成员角色已变化，请重新选择工作空间");
         }
-        var rows=jdbc.queryForList("select space from audit_identity_space(?,?,?)",String.class,actor,
-            personal?null:spaceId,personal?null:role);
+        var rows=queries.identitySpaces(actor,personal?null:spaceId,personal?null:role);
         if(rows.size()!=1)throw IdentityApiException.spaceMismatch("账号或工作空间权限已失效");
         String resolved=rows.getFirst();
-        String effectiveRole=personal?String.valueOf(accounts.getFirst().get("role")):role;
+        String effectiveRole=personal?String.valueOf(account.get("role")):role;
         long epoch=authority.epoch(actor,"ACTIVE|"+(personal?"PERSONAL":"ORGANIZATION")+"|"+resolved+"|"+effectiveRole);
         var response=new LinkedHashMap<String,Object>();
         response.put("schemaVersion","1.0");response.put("decision","ALLOW");response.put("reasonCode","");
         response.put("actor",actor);
         response.put("space",Map.of("kind",personal?"PERSONAL":"ORGANIZATION","id",resolved));
         response.put("organizationRole",role);
-        response.put("platformRole",accounts.getFirst().get("role"));
+        response.put("platformRole",account.get("role"));
         response.put("revocationEpoch",epoch);
         response.put("verifiedAt",DateTimeFormatter.ISO_INSTANT.format(Instant.now()));
         return response;
@@ -110,12 +110,11 @@ public class IdentityDirectory {
     /** 企业列表；成员列表仅当前企业 MANAGER 可见（沿用原页面语义）。 */
     public Map<String,Object> spaces(String actor,String currentSpace){
         return inTx(actor,null,()->{
-            var rows=jdbc.queryForList(
-                "select o.name,m.role,m.space from membership m join organization o using(space) where m.username=? order by o.created_at",actor);
+            var rows=queries.memberships(actor);
             List<Map<String,Object>> members=List.of();
             if(currentSpace!=null&&!currentSpace.isBlank()
                 &&"MANAGER".equals(authority.memberRole(actor,currentSpace))){
-                members=jdbc.queryForList("select username,role from membership where space=? order by username",currentSpace);
+                members=queries.members(currentSpace);
             }
             return Map.of("spaces",rows,"members",members,"current",currentSpace==null?"":currentSpace);
         });
@@ -127,7 +126,7 @@ public class IdentityDirectory {
         if(!actor.equals(username))throw IdentityApiException.validation("注册信封 actor 与新账号不一致");
         String digest=encoder.encode(password);
         Integer inserted=inTx(actor,"user:"+username,()->{
-            Integer count=jdbc.queryForObject("select audit_register_account(?,?)",Integer.class,username,digest);
+            Integer count=queries.registerAccount(username,digest);
             if(count!=null&&count==1)event(actor,"REGISTER",username,Map.of(),"user:"+username);
             return count;
         });
@@ -139,8 +138,8 @@ public class IdentityDirectory {
         if(name==null||name.isBlank()||name.length()>80)throw IdentityApiException.validation("企业名称需为 1 到 80 个字符");
         String id="org:"+UUID.randomUUID();
         inTx(actor,id,()->{
-            jdbc.update("insert into organization(space,name,created_by) values(?,?,?)",id,name.strip(),actor);
-            jdbc.update("insert into membership(space,username,role) values(?,?,'MANAGER')",id,actor);
+            queries.insertOrganization(id,name.strip(),actor);
+            queries.insertOrganizationManager(id,actor);
             event(actor,"CREATE_ORG",id,Map.of(),id);
             return null;
         });
@@ -155,12 +154,11 @@ public class IdentityDirectory {
         String code=inTx(actor,space,()->{
             if(!"MANAGER".equals(authority.memberRole(actor,space)))
                 throw IdentityApiException.denied("仅企业管理员可邀请成员");
-            Boolean invitable=jdbc.queryForObject("select audit_account_invitable(?,?)",Boolean.class,username,space);
+            Boolean invitable=queries.accountInvitable(username,space);
             if(!Boolean.TRUE.equals(invitable))
                 throw IdentityApiException.validation("请核实受邀账号已注册、可用且尚未加入");
             String value=UUID.randomUUID().toString();
-            jdbc.update("insert into invitation(digest,space,recipient,role,expires_at) values(?,?,?,?,now()+interval '24 hours')",
-                EnvelopeVerifier.sha256(value.getBytes(UTF_8)),space,username,role);
+            queries.insertInvitation(EnvelopeVerifier.sha256(value.getBytes(UTF_8)),space,username,role);
             event(actor,"INVITE",username,Map.of("role",role),space);
             return value;
         });
@@ -172,17 +170,14 @@ public class IdentityDirectory {
         if(code==null||code.isBlank())throw IdentityApiException.validation("缺少邀请码");
         String space=inTx(actor,null,()->{
             String digest=EnvelopeVerifier.sha256(code.strip().getBytes(UTF_8));
-            var found=jdbc.queryForList(
-                "update invitation set used_at=now() where digest=? and recipient=? and expires_at>now() and used_at is null "
-                    +"returning space,role",digest,actor);
+            var found=queries.consumeInvitation(digest,actor);
             if(found.isEmpty())throw IdentityApiException.validation("邀请码无效、已使用、已过期或账号不匹配");
             String target=String.valueOf(found.getFirst().get("space"));
             String role=String.valueOf(found.getFirst().get("role"));
-            jdbc.queryForList("select set_config('audit.tenant',?,true)",target);
-            int inserted=jdbc.update("insert into membership(space,username,role) values(?,?,?) on conflict do nothing",
-                target,actor,role);
+            context.bindTenant(target);
+            int inserted=queries.insertMembershipIfAbsent(target,actor,role);
             if(inserted==0)throw IdentityApiException.validation("已经加入该企业");
-            jdbc.update("update invitation set used_at=now() where space=? and recipient=? and used_at is null",target,actor);
+            queries.expireInvitations(target,actor);
             event(actor,"JOIN_ORG",target,Map.of("role",role),target);
             authority.epoch(actor,"JOINED|"+target+"|"+role);
             return target;
@@ -197,9 +192,9 @@ public class IdentityDirectory {
         inTx(actor,space,()->{
             if(!"MANAGER".equals(authority.memberRole(actor,space)))
                 throw IdentityApiException.denied("仅企业管理员可移除成员");
-            int removed=jdbc.update("delete from membership where space=? and username=? and role<>'MANAGER'",space,username);
+            int removed=queries.deleteMember(space,username);
             if(removed!=1)throw IdentityApiException.validation("无法移除此成员（不存在或为企业管理员）");
-            jdbc.update("update invitation set used_at=now() where space=? and recipient=? and used_at is null",space,username);
+            queries.expireInvitations(space,username);
             event(actor,"REMOVE_MEMBER",username,Map.of(),space);
             authority.epoch(username,"REMOVED|"+space);
             return null;
@@ -211,7 +206,7 @@ public class IdentityDirectory {
     public Map<String,Object> users(String actor){
         var rows=inTx(actor,null,()->{
             requirePlatformAdmin(actor);
-            return jdbc.queryForList("select username,role,enabled from app_user order by username");
+            return queries.appUsers();
         });
         return Map.of("users",rows);
     }
@@ -221,14 +216,11 @@ public class IdentityDirectory {
         if(!Set.of("OWNER","VIEWER","REVIEWER").contains(role))throw IdentityApiException.validation("角色无效");
         inTx(actor,null,()->{
             requirePlatformAdmin(actor);
-            var spaces=jdbc.queryForList("select space from app_user where username=?",String.class,username);
+            var spaces=queries.userSpaces(username);
             if(spaces.isEmpty())throw IdentityApiException.validation("账号不存在");
             String targetSpace=spaces.getFirst();
-            jdbc.queryForList("select set_config('audit.tenant',?,true)",targetSpace);
-            int updated=jdbc.update("""
-                update app_user set enabled=?,role=? where username=? and role<>'ADMIN'
-                 and ((space='team' and ?<>'OWNER') or (space<>'team' and ?='OWNER'))
-                """,enabled,role,username,role,role);
+            context.bindTenant(targetSpace);
+            int updated=queries.updateUser(username,enabled,role);
             if(updated!=1)throw IdentityApiException.validation("不能跨空间授权");
             event(actor,"USER_CHANGED",username,Map.of("role",role,"enabled",enabled),targetSpace);
             authority.epoch(username,"USER_CHANGED|"+role+"|"+enabled);
@@ -238,17 +230,16 @@ public class IdentityDirectory {
     }
 
     private void requirePlatformAdmin(String actor){
-        Boolean admin=jdbc.queryForObject("select audit_platform_admin(?)",Boolean.class,actor);
+        Boolean admin=queries.platformAdmin(actor);
         if(!Boolean.TRUE.equals(admin))throw IdentityApiException.denied("仅平台管理员可执行该目录操作");
     }
     private void event(String actor,String action,String resource,Object detail,String space){
-        jdbc.update("insert into audit_event(actor,action,resource_id,detail,space) values(?,?,?,?::jsonb,?)",
-            actor,action,resource,Json.write(detail),space);
+        queries.insertEvent(actor,action,resource,Json.write(detail),space);
     }
     private <T> T inTx(String actor,String tenant,Supplier<T> work){
         return tx.execute(status->{
-            jdbc.queryForList("select set_config('audit.actor',?,true)",actor);
-            jdbc.queryForList("select set_config('audit.tenant',?,true)",tenant==null?"":tenant);
+            context.bindActor(actor);
+            context.bindTenant(tenant==null?"":tenant);
             return work.get();
         });
     }

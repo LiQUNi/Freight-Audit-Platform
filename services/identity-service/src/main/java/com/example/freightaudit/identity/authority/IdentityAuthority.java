@@ -3,6 +3,7 @@ package com.example.freightaudit.identity.authority;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.example.freightaudit.identity.Json;
+import com.example.freightaudit.identity.authority.mapper.IdentityAuthorityMapper;
 import com.example.freightaudit.identity.security.EnvelopeVerifier;
 import com.example.freightaudit.identity.security.IdentityApiException;
 import com.example.freightaudit.identity.security.VerifiedEnvelope;
@@ -13,7 +14,6 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 /**
@@ -60,9 +60,11 @@ public class IdentityAuthority {
         Map.entry("LEGACY_CASE_SUBMIT",Set.of("ADMIN","OWNER","REVIEWER")),
         Map.entry("LEGACY_CASE_READ",Set.of("ADMIN","OWNER","LOGISTICS","REVIEWER")));
 
-    private final JdbcTemplate jdbc;
+    private final IdentityAuthorityMapper queries;
     private final EnvelopeVerifier verifier;
-    public IdentityAuthority(JdbcTemplate jdbc,EnvelopeVerifier verifier){this.jdbc=jdbc;this.verifier=verifier;}
+    public IdentityAuthority(IdentityAuthorityMapper queries,EnvelopeVerifier verifier){
+        this.queries=queries;this.verifier=verifier;
+    }
 
     /** 响应 schema 与契约 §3 一致；DENY 不返回可用授权，调用方不得回退到缓存。 */
     public Map<String,Object> verify(String body){
@@ -71,19 +73,18 @@ public class IdentityAuthority {
         String signature=node.path("signature").asText("");
         if(!ACTIONS.containsKey(action))throw IdentityApiException.denied("动作不在已冻结清单内");
         VerifiedEnvelope envelope=verifier.verify(body,signature,action,allowedCallers(action));
-        var accounts=jdbc.queryForList("select role,enabled from audit_login(?)",envelope.actor());
-        if(accounts.isEmpty()){
+        var account=queries.login(envelope.actor());
+        if(account==null){
             epoch(envelope.actor(),"DISABLED|"+envelope.spaceKind()+"|"+envelope.spaceId());
             throw IdentityApiException.accountDisabled("账号不存在或已停用");
         }
-        var account=accounts.getFirst();
         if(!Boolean.TRUE.equals(account.get("enabled"))){
             epoch(envelope.actor(),"DISABLED|"+envelope.spaceKind()+"|"+envelope.spaceId());
             throw IdentityApiException.accountDisabled("账号已停用");
         }
         String role;
         if(envelope.personal()){
-            var spaces=jdbc.queryForList("select space from audit_identity_space(?,null,null)",String.class,envelope.actor());
+            var spaces=queries.identitySpaces(envelope.actor(),null,null);
             String personal=spaces.isEmpty()?null:spaces.getFirst();
             if(personal==null||!personal.equals(envelope.spaceId()))
                 throw IdentityApiException.spaceMismatch("个人空间与当前账号不一致");
@@ -120,20 +121,13 @@ public class IdentityAuthority {
 
     /** 供 space/resolve 复用：返回成员角色或 null（只读 security definer 函数，不经过 RLS）。 */
     public String memberRole(String actor,String space){
-        var rows=jdbc.queryForList("select audit_member_role(?,?) as role",String.class,actor,space);
-        return rows.isEmpty()?null:rows.getFirst();
+        return queries.memberRole(actor,space);
     }
 
     /** 撤权序号：授权指纹变化时 +1；同一 actor 的并发复核由行锁串行化。 */
     public long epoch(String actor,String material){
         String fingerprint=EnvelopeVerifier.sha256(material.getBytes(UTF_8));
-        Long epoch=jdbc.queryForObject("""
-            insert into identity_revocation_epoch(actor,epoch,fingerprint) values(?,1,?)
-            on conflict(actor) do update set
-             epoch=identity_revocation_epoch.epoch+case when identity_revocation_epoch.fingerprint<>excluded.fingerprint then 1 else 0 end,
-             fingerprint=excluded.fingerprint,updated_at=now()
-            returning epoch
-            """,Long.class,actor,fingerprint);
+        Long epoch=queries.epoch(actor,fingerprint);
         return epoch==null?1:epoch;
     }
 

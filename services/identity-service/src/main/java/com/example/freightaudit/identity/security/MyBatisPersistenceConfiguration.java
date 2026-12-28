@@ -15,7 +15,10 @@ import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
  * SessionFactory 使用应用自身的 DataSource（与事务管理器同源）。
  */
 @org.springframework.context.annotation.Configuration(proxyBeanMethods=false)
-@MapperScan(basePackages={"com.example.freightaudit.identity.security.mapper"},sqlSessionTemplateRef="sqlSessionTemplate")
+@MapperScan(basePackages={"com.example.freightaudit.identity.security.mapper",
+        "com.example.freightaudit.identity.authority.mapper",
+        "com.example.freightaudit.identity.directory.mapper",
+        "com.example.freightaudit.identity.web.mapper"},sqlSessionTemplateRef="sqlSessionTemplate")
 public class MyBatisPersistenceConfiguration {
     public static final String MAPPER_LOCATIONS="classpath*:mappers/*.xml";
     @Bean public SqlSessionFactory sqlSessionFactory(DataSource dataSource) throws Exception {return sessionFactory(dataSource);}
@@ -34,6 +37,7 @@ public class MyBatisPersistenceConfiguration {
         configuration.setMapUnderscoreToCamelCase(false);
         configuration.setLocalCacheScope(LocalCacheScope.STATEMENT);
         configuration.setCacheEnabled(false);
+        configuration.setCallSettersOnNulls(true);
         configuration.setDefaultStatementTimeout(30);
         configuration.getTypeHandlerRegistry().register(java.util.UUID.class,org.apache.ibatis.type.JdbcType.OTHER,new UuidTypeHandler());
         return configuration;

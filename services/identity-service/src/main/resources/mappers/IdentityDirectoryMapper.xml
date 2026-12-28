@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.identity.directory.mapper.IdentityDirectoryMapper">
+
+  <select id="login" resultType="java.util.LinkedHashMap">
+    select password_hash,role,enabled from audit_login(#{actor}::text)
+  </select>
+
+  <select id="identitySpaces" resultType="java.lang.String">
+    select space from audit_identity_space(#{actor}::text,#{space}::text,#{role}::text)
+  </select>
+
+  <select id="memberships" resultType="java.util.LinkedHashMap">
+    select o.name,m.role,m.space from membership m join organization o using(space)
+    where m.username=#{actor} order by o.created_at
+  </select>
+
+  <select id="members" resultType="java.util.LinkedHashMap">
+    select username,role from membership where space=#{space} order by username
+  </select>
+
+  <select id="registerAccount" resultType="int">
+    select audit_register_account(#{account}::text,#{digest}::text)
+  </select>
+
+  <insert id="insertOrganization">
+    insert into organization(space,name,created_by) values(#{space},#{name},#{actor})
+  </insert>
+
+  <insert id="insertOrganizationManager">
+    insert into membership(space,username,role) values(#{space},#{username},'MANAGER')
+  </insert>
+
+  <select id="accountInvitable" resultType="boolean">
+    select audit_account_invitable(#{username}::text,#{space}::text)
+  </select>
+
+  <insert id="insertInvitation">
+    insert into invitation(digest,space,recipient,role,expires_at)
+    values(#{digest},#{space},#{recipient},#{role},now()+interval '24 hours')
+  </insert>
+
+  <!-- UPDATE ... RETURNING 与原 JdbcTemplate queryForList 同一语句语义；必须刷新本地缓存。 -->
+  <select id="consumeInvitation" flushCache="true" useCache="false" resultType="java.util.LinkedHashMap">
+    update invitation set used_at=now() where digest=#{digest} and recipient=#{actor}
+     and expires_at&gt;now() and used_at is null returning space,role
+  </select>
+
+  <insert id="insertMembershipIfAbsent">
+    insert into membership(space,username,role) values(#{space},#{username},#{role}) on conflict do nothing
+  </insert>
+
+  <update id="expireInvitations">
+    update invitation set used_at=now() where space=#{space} and recipient=#{username} and used_at is null
+  </update>
+
+  <update id="deleteMember">
+    delete from membership where space=#{space} and username=#{username} and role&lt;&gt;'MANAGER'
+  </update>
+
+  <select id="appUsers" resultType="java.util.LinkedHashMap">
+    select username,role,enabled from app_user order by username
+  </select>
+
+  <select id="userSpaces" resultType="java.lang.String">
+    select space from app_user where username=#{username}
+  </select>
+
+  <update id="updateUser">
+    update app_user set enabled=#{enabled},role=#{role} where username=#{username} and role&lt;&gt;'ADMIN'
+     and ((space='team' and #{role}&lt;&gt;'OWNER') or (space&lt;&gt;'team' and #{role}='OWNER'))
+  </update>
+
+  <select id="platformAdmin" resultType="boolean">
+    select audit_platform_admin(#{actor}::text)
+  </select>
+
+  <insert id="insertEvent">
+    insert into audit_event(actor,action,resource_id,detail,space)
+    values(#{actor},#{action},#{resource},#{detail}::jsonb,#{space})
+  </insert>
+</mapper>

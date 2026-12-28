@@ -22,8 +22,8 @@
 | P1-A | PASSED | [工作卡](work-cards/P1-A.md)；四服务 16 用例同连接/回滚/REQUIRES_NEW；`reports/.../P1-A/20261229T005500Z/` | P1-01 / 已随 `2c5d92d` 提交 |
 | P1-B | PASSED | [工作卡](work-cards/P1-B.md)；10 条 set_config 迁 `TenantContextMapper`，audit 4 + legacy 1 用例 | P1-01、02、04 / 已随 `2c5d92d` 提交 |
 | P1-C | PASSED | [工作卡](work-cards/P1-C.md)；T08 5 用例；完整回归 349 运行 0 失败 8 跳过 | P1-03 / 已随 `2c5d92d` 提交 |
-| P2-A | PASSED | [工作卡](work-cards/P2-A.md)；audit 读 + dispute 案件读迁 MyBatis；audit 57 / dispute 34 运行 0 失败（各 1 性能跳过）；P2-04 性能 6+3 路径达标；`reports/.../P2-A/20261229T013200Z/` | P2-01、P2-04 / 待提交 |
-| P2-B | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P2-A | PASSED | [工作卡](work-cards/P2-A.md)；audit 读 + dispute 案件读迁 MyBatis；audit 57 / dispute 34 运行 0 失败（各 1 性能跳过）；P2-04 性能 6+3 路径达标；`reports/.../P2-A/20261229T013200Z/` | P2-01、P2-04 / 已提交 `56fe2df` |
+| P2-B | PASSED | [工作卡](work-cards/P2-B.md)；identity 三 Mapper 迁移（非 owner 运行账号 oracle 等价/RLS/回滚/幂等）；identity 23 运行 0 失败，legacy 8 + gateway 6 通过；`reports/.../P2-B/20261229T020500Z/` | P2-02 / 待提交 |
 | P2-C | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
 | P2-D | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
 | P3-A | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
