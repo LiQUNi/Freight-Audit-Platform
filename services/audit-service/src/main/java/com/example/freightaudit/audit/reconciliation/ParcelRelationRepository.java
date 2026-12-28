@@ -20,9 +20,11 @@ public class ParcelRelationRepository {
     private final JdbcTemplate jdbc;
     private final TenantTransactions transactions;
     private final com.example.freightaudit.audit.reconciliation.mapper.RelationQueryMapper queries;
+    private final com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper facts;
     public ParcelRelationRepository(JdbcTemplate jdbc,TenantTransactions transactions,
-            com.example.freightaudit.audit.reconciliation.mapper.RelationQueryMapper queries){
-        this.jdbc=jdbc;this.transactions=transactions;this.queries=queries;
+            com.example.freightaudit.audit.reconciliation.mapper.RelationQueryMapper queries,
+            com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper facts){
+        this.jdbc=jdbc;this.transactions=transactions;this.queries=queries;this.facts=facts;
     }
 
     public <T> T inRead(TenantContext tenant,Supplier<T> action){return transactions.read(tenant,action);}
@@ -296,141 +298,59 @@ public class ParcelRelationRepository {
     public List<Map<String,Object>> adjustmentsForShipments(TenantContext tenant,List<UUID> shipments){
         if(shipments.isEmpty())return List.of();
         var out=new LinkedHashMap<UUID,Map<String,Object>>();
-        var direct=new ArrayList<Object>();
-        direct.add(tenant.tenant());direct.addAll(shipments);
-        for(var row:jdbc.queryForList(adjustmentSql("a.shipment_id in ("+marks(shipments.size())+")"),direct.toArray()))
+        for(var row:facts.adjustmentsDirect(tenant.tenant(),shipments))
             out.put((UUID)row.get("id"),row);
-        var pending=new ArrayList<Object>();
-        pending.add(tenant.tenant());pending.addAll(shipments);
-        for(var row:jdbc.queryForList(adjustmentSql("a.shipment_id is null and p.shipment_id in ("
-                +marks(shipments.size())+")"),pending.toArray()))
+        for(var row:facts.adjustmentsPending(tenant.tenant(),shipments))
             out.put((UUID)row.get("id"),row);
         return out.values().stream().sorted(Comparator.comparing(row->(UUID)row.get("id"))).toList();
-    }
-    /** Direct rows are found by shipment_id; only unassigned rows need the reference lookup. */
-    private static String adjustmentSql(String filter){
-        return """
-            select a.id,a.state,a.kind,a.shipment_id,a.currency,a.reference_statement,a.reference_line,
-             a.reason,a.target_revision_id,a.source_revision_id,a.resolved_by,a.resolved_at,
-             s.charge_line_id as source_line_id,s.shipment_id as source_shipment,s.original_amount as source_amount,
-             s.fee_code as source_fee,s.original_tracking,sl.external_line_id as source_line,
-             sst.statement_number as source_statement,
-             t.charge_line_id as target_line_id,t.original_amount as target_amount,t.fee_code as target_fee,
-             tl.external_line_id as target_line,tst.statement_number as target_statement,
-             p.id as proposed_revision_id,p.charge_line_id as proposed_line_id,p.original_amount as proposed_amount,
-             p.fee_code as proposed_fee,pl.external_line_id as proposed_line,pst.statement_number as proposed_statement
-            from charge_adjustment a
-            join charge_revision s on s.space=a.space and s.id=a.source_revision_id
-            join charge_line sl on sl.space=s.space and sl.id=s.charge_line_id
-            join carrier_statement sst on sst.space=sl.space and sst.id=sl.statement_id
-            left join charge_revision t on t.space=a.space and t.id=a.target_revision_id
-            left join charge_line tl on tl.space=t.space and tl.id=t.charge_line_id
-            left join carrier_statement tst on tst.space=tl.space and tst.id=tl.statement_id
-            left join lateral (
-             select rc.id,rc.charge_line_id,rc.original_amount,rc.fee_code,rc.shipment_id
-             from charge_line rl
-             join carrier_statement rst on rst.space=rl.space and rst.id=rl.statement_id
-             join charge_revision rc on rc.space=rl.space and rc.charge_line_id=rl.id and rc.line_kind='ORIGINAL'
-             where rl.space=a.space and rst.carrier=sst.carrier
-              and rl.external_line_id=a.reference_line
-              and rst.statement_number=coalesce(a.reference_statement,sst.statement_number)
-              and rc.shipment_id is not null
-             order by rc.revision desc limit 1
-            ) p on true
-            left join charge_line pl on pl.space=a.space and pl.id=p.charge_line_id
-            left join carrier_statement pst on pst.space=pl.space and pst.id=pl.statement_id
-            where a.space=? and a.state in ('PENDING','CONFIRMED','REJECTED') and (%s)
-            order by sst.statement_number,sl.external_line_id
-            """.formatted(filter);
     }
 
     public List<Map<String,Object>> duplicateReviews(TenantContext tenant,List<UUID> lines){
         if(lines.isEmpty())return List.of();
-        var args=new ArrayList<Object>();args.add(tenant.tenant());args.addAll(lines);
-        return jdbc.queryForList("""
-            select charge_line_id,canonical_line_id,state,reason,reviewed_by,created_at
-            from charge_duplicate_review where space=? and charge_line_id in (%s)
-            """.formatted(marks(lines.size())),args.toArray());
+        return facts.duplicateReviews(tenant.tenant(),lines);
     }
 
     public Map<String,Object> adjustment(TenantContext tenant,UUID id){
-        return jdbc.queryForMap("""
-            select a.id,a.state,a.kind,a.currency,a.shipment_id,a.reference_statement,a.reference_line,a.reason,
-             a.source_revision_id,a.target_revision_id,a.resolved_by,a.resolved_at,
-             s.charge_line_id as source_line_id,s.shipment_id as source_shipment,s.original_amount as source_amount,
-             s.fee_code as source_fee,s.original_tracking,s.line_kind as source_kind,
-             sl.external_line_id as source_line,sst.statement_number as source_statement,sst.carrier
-            from charge_adjustment a
-            join charge_revision s on s.space=a.space and s.id=a.source_revision_id
-            join charge_line sl on sl.space=s.space and sl.id=s.charge_line_id
-            join carrier_statement sst on sst.space=sl.space and sst.id=sl.statement_id
-            where a.space=? and a.id=?
-            """,tenant.tenant(),id);
+        var row=facts.adjustment(tenant.tenant(),id);
+        if(row==null)throw new org.springframework.dao.EmptyResultDataAccessException(1);
+        return row;
     }
 
     public Map<String,Object> resolveOriginal(TenantContext tenant,String carrier,String statement,String line){
-        var rows=jdbc.queryForList("""
-            select rc.id,rc.charge_line_id,rc.revision,rc.shipment_id,rc.currency,rc.fee_code,rc.original_amount,rc.line_kind
-            from carrier_statement rst
-            join charge_line rl on rl.space=rst.space and rl.statement_id=rst.id
-            join charge_revision rc on rc.space=rl.space and rc.charge_line_id=rl.id and rc.line_kind='ORIGINAL'
-            where rst.space=? and rst.carrier=? and rst.statement_number=? and rl.external_line_id=?
-            order by rc.revision desc limit 1
-            """,tenant.tenant(),carrier,statement,line);
+        var rows=facts.resolveOriginal(tenant.tenant(),carrier,statement,line);
         return rows.isEmpty()?null:rows.getFirst();
     }
 
     public Map<String,Object> revision(TenantContext tenant,UUID revision){
-        var rows=jdbc.queryForList("""
-            select id,charge_line_id,revision,shipment_id,original_tracking,fee_code,line_kind,currency,
-             original_amount,reported_grams,source_document_id,source_anchor,origin,confirmed
-            from charge_revision where space=? and id=?
-            """,tenant.tenant(),revision);
+        var rows=facts.revision(tenant.tenant(),revision);
         return rows.isEmpty()?null:rows.getFirst();
     }
 
     public Map<String,Object> revisionRow(TenantContext tenant,UUID line){
-        var rows=jdbc.queryForList("""
-            select id,charge_line_id,revision,shipment_id,original_tracking,fee_code,line_kind,currency,
-             original_amount,reported_grams,source_document_id,source_anchor,origin,confirmed
-            from charge_revision where space=? and charge_line_id=? order by revision desc limit 1
-            """,tenant.tenant(),line);
+        var rows=facts.revisionRow(tenant.tenant(),line);
         return rows.isEmpty()?null:rows.getFirst();
     }
 
     public Map<String,Object> lockAdjustment(TenantContext tenant,UUID id){
-        return jdbc.queryForMap("select id,state,target_revision_id,source_revision_id,shipment_id,currency,kind "
-            +"from charge_adjustment where space=? and id=? for update",tenant.tenant(),id);
+        var row=facts.lockAdjustment(tenant.tenant(),id);
+        if(row==null)throw new org.springframework.dao.EmptyResultDataAccessException(1);
+        return row;
     }
 
     public void lockChargeLine(TenantContext tenant,UUID line){
-        jdbc.queryForList("select id from charge_line where space=? and id=? for update",tenant.tenant(),line);
+        facts.lockChargeLine(tenant.tenant(),line);
     }
 
     public BigDecimal confirmedNet(TenantContext tenant,UUID targetLine){
-        return jdbc.queryForObject("""
-            select coalesce(sum(s.original_amount),0) from charge_adjustment a
-            join charge_revision s on s.space=a.space and s.id=a.source_revision_id
-            where a.space=? and a.state='CONFIRMED' and a.target_revision_id in
-             (select id from charge_revision where space=? and charge_line_id=?)
-            """,BigDecimal.class,tenant.tenant(),tenant.tenant(),targetLine);
+        return facts.confirmedNet(tenant.tenant(),targetLine);
     }
 
     public int confirmAdjustment(TenantContext tenant,UUID id,UUID targetRevision,UUID shipment,String reason,String actor){
-        return jdbc.update("""
-            update charge_adjustment set target_revision_id=?,shipment_id=?,state='CONFIRMED',
-             reason=case when ?='' then reason else reason||E'\\n处理：'||? end,
-             resolved_by=?,resolved_at=now(),version=version+1
-            where space=? and id=? and state='PENDING'
-            """,targetRevision,shipment,reason,reason,actor,tenant.tenant(),id);
+        return facts.confirmAdjustment(targetRevision,shipment,reason,actor,tenant.tenant(),id);
     }
 
     public int rejectAdjustment(TenantContext tenant,UUID id,String reason,String actor){
-        return jdbc.update("""
-            update charge_adjustment set state='REJECTED',
-             reason=reason||E'\\n处理：'||?,resolved_by=?,resolved_at=now(),version=version+1
-            where space=? and id=? and state='PENDING'
-            """,reason,actor,tenant.tenant(),id);
+        return facts.rejectAdjustment(reason,actor,tenant.tenant(),id);
     }
 
     /**
@@ -438,105 +358,67 @@ public class ParcelRelationRepository {
      * The earlier revision stays immutable; pending adjustments follow the new revision.
      */
     public UUID reviseRevision(TenantContext tenant,UUID oldRevision,UUID shipment,BigDecimal amount){
-        var old=jdbc.queryForMap("select * from charge_revision where space=? and id=?",tenant.tenant(),oldRevision);
+        var old=facts.revisionRaw(tenant.tenant(),oldRevision);
+        if(old==null)throw new org.springframework.dao.EmptyResultDataAccessException(1);
         UUID id=UUID.randomUUID();
-        jdbc.update("""
-            insert into charge_revision(id,space,charge_line_id,revision,shipment_id,original_tracking,fee_code,
-             line_kind,currency,original_amount,reported_grams,source_document_id,source_anchor,origin,confirmed)
-            values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """,id,tenant.tenant(),old.get("charge_line_id"),((Number)old.get("revision")).intValue()+1,shipment,
+        facts.insertChargeRevision(id,tenant.tenant(),old.get("charge_line_id"),((Number)old.get("revision")).intValue()+1,shipment,
             old.get("original_tracking"),old.get("fee_code"),old.get("line_kind"),old.get("currency"),amount,
             old.get("reported_grams"),old.get("source_document_id"),old.get("source_anchor"),old.get("origin"),
             old.get("confirmed"));
-        jdbc.update("update charge_adjustment set source_revision_id=? where space=? and source_revision_id=? and state='PENDING'",
-            id,tenant.tenant(),oldRevision);
+        facts.movePendingAdjustments(id,tenant.tenant(),oldRevision);
         return id;
     }
 
     public List<UUID> inputsForShipment(TenantContext tenant,List<UUID> shipments){
         if(shipments.isEmpty())return List.of();
-        var args=new ArrayList<Object>();args.add(tenant.tenant());args.addAll(shipments);
-        return jdbc.queryForList("""
-            select distinct input_revision_id from parcel_shipment_revision
-            where space=? and shipment_id in (%s)
-            """.formatted(marks(shipments.size())),UUID.class,args.toArray());
+        return facts.inputsForShipment(tenant.tenant(),shipments).stream().map(UUID::fromString).toList();
     }
 
     public List<Map<String,Object>> duplicateCandidates(TenantContext tenant,UUID shipment,String fee){
-        return jdbc.queryForList("""
-            select * from (
-             select distinct on (c.charge_line_id)
-              c.charge_line_id,c.id as charge_revision_id,c.original_amount,c.currency,c.revision,
-              l.external_line_id,st.statement_number,c.created_at as charge_created_at
-             from charge_revision c
-             join charge_line l on l.space=c.space and l.id=c.charge_line_id
-             join carrier_statement st on st.space=l.space and st.id=l.statement_id
-             where c.space=? and c.shipment_id=? and c.line_kind='ORIGINAL' and upper(c.fee_code)=?
-             order by c.charge_line_id,c.revision desc
-            ) t order by charge_created_at,statement_number,external_line_id,charge_line_id
-            """,tenant.tenant(),shipment,fee.toUpperCase(Locale.ROOT));
+        return facts.duplicateCandidates(tenant.tenant(),shipment,fee.toUpperCase(Locale.ROOT));
     }
 
     public Map<String,Object> duplicateReview(TenantContext tenant,UUID line){
-        var rows=jdbc.queryForList("""
-            select charge_line_id,canonical_line_id,state,reason,reviewed_by,created_at
-            from charge_duplicate_review where space=? and charge_line_id=?
-            """,tenant.tenant(),line);
+        var rows=facts.duplicateReview(tenant.tenant(),line);
         return rows.isEmpty()?null:rows.getFirst();
     }
 
     public int insertDuplicateReview(TenantContext tenant,UUID line,UUID canonical,String state,String reason,String actor){
-        return jdbc.update("""
-            insert into charge_duplicate_review(id,space,charge_line_id,canonical_line_id,state,reason,reviewed_by)
-            values(?,?,?,?,?,?,?) on conflict(space,charge_line_id) do nothing
-            """,UUID.randomUUID(),tenant.tenant(),line,canonical,state,reason,actor);
+        return facts.insertDuplicateReview(UUID.randomUUID(),tenant.tenant(),line,canonical,state,reason,actor);
     }
 
     /* ---------- import writes ---------- */
 
     public UUID existingDataset(TenantContext tenant,String sha){
-        var rows=jdbc.queryForList("select id from dataset where space=? and kind=? and sha256=?",UUID.class,tenant.tenant(),KIND,sha);
-        return rows.isEmpty()?null:rows.getFirst();
+        String id=facts.existingDataset(tenant.tenant(),KIND,sha);
+        return id==null?null:UUID.fromString(id);
     }
     public UUID dataset(TenantContext tenant,UUID id,String name,String sha,String body,String actor){
         UUID existing=existingDataset(tenant,sha);
         if(existing!=null)return existing;
         UUID dataset=UUID.randomUUID();
-        jdbc.update("insert into dataset(id,name,kind,sha256,body,created_by,space) values(?,?,?,?,?::jsonb,?,?) on conflict(space,kind,sha256) do nothing",
-            dataset,name,KIND,sha,body,actor,tenant.tenant());
-        return jdbc.queryForObject("select id from dataset where space=? and kind=? and sha256=?",UUID.class,tenant.tenant(),KIND,sha);
+        facts.insertDataset(dataset,name,KIND,sha,body,actor,tenant.tenant());
+        String stored=facts.datasetId(tenant.tenant(),KIND,sha);
+        if(stored==null)throw new org.springframework.dao.EmptyResultDataAccessException(1);
+        return UUID.fromString(stored);
     }
     public UUID inputForDataset(TenantContext tenant,UUID dataset){
-        var rows=jdbc.queryForList("select id from parcel_input_revision where space=? and dataset_id=?",UUID.class,tenant.tenant(),dataset);
-        return rows.isEmpty()?null:rows.getFirst();
+        String id=facts.inputForDataset(tenant.tenant(),dataset);
+        return id==null?null:UUID.fromString(id);
     }
     public UUID insertInput(TenantContext tenant,UUID dataset,String carrier,String contract,String actor){
         UUID id=UUID.randomUUID();
-        jdbc.update("""
-            insert into parcel_input_revision(id,space,dataset_id,carrier,contract_number,route,service,currency,origin,created_by)
-            values(?,?,?,?,?,'CN-US','STANDARD_PARCEL','CNY','FILE',?)
-            """,id,tenant.tenant(),dataset,carrier,contract,actor);
+        facts.insertInput(id,tenant.tenant(),dataset,carrier,contract,actor);
         return id;
     }
     /** The most recent published input for the same carrier/contract supplies the shipment facts of a bill-only input. */
     public UUID latestInput(TenantContext tenant,String carrier,String contract){
-        var rows=jdbc.queryForList("""
-            select id from parcel_input_revision where space=? and carrier=? and contract_number=? and status='PUBLISHED'
-            order by published_at desc,id desc limit 1
-            """,UUID.class,tenant.tenant(),carrier,contract);
-        return rows.isEmpty()?null:rows.getFirst();
+        String id=facts.latestInput(tenant.tenant(),carrier,contract);
+        return id==null?null:UUID.fromString(id);
     }
     /** Copies confirmed shipment facts to a new input revision; the source input is never modified. */
     public int copyShipmentRevisions(TenantContext tenant,UUID sourceInput,UUID targetInput){
-        return jdbc.update("""
-            insert into parcel_shipment_revision(id,space,input_revision_id,shipment_id,tracking_normalized,
-             original_tracking,ship_date,scale_grams,length_cm,width_cm,height_cm,mass_unit,dimension_unit,
-             remote_authorized,status,source_document_id,source_anchor,origin,tariff_version_id)
-            select gen_random_uuid(),space,?,shipment_id,tracking_normalized,original_tracking,ship_date,scale_grams,
-             length_cm,width_cm,height_cm,mass_unit,dimension_unit,remote_authorized,status,source_document_id,
-             source_anchor,origin,tariff_version_id
-            from parcel_shipment_revision where space=? and input_revision_id=?
-            """,targetInput,tenant.tenant(),sourceInput);
+        return facts.copyShipmentRevisions(targetInput,tenant.tenant(),sourceInput);
     }
     /* D：原件写入已移出 audit（document 的 /internal/documents/originals）；此处只保留受控引用 id。 */
     /** An unfinished run for this input: a second confirmation joins it instead of writing in parallel. */
@@ -829,69 +711,51 @@ public class ParcelRelationRepository {
             actor,action,resource,write(detail),space);
     }
     public UUID findShipment(TenantContext tenant,String carrier,String normalized){
-        var rows=jdbc.queryForList("select id from parcel_shipment where space=? and carrier=? and tracking_normalized=?",
-            UUID.class,tenant.tenant(),carrier,normalized);
-        return rows.isEmpty()?null:rows.getFirst();
+        String id=facts.findShipment(tenant.tenant(),carrier,normalized);
+        return id==null?null:UUID.fromString(id);
     }
     public UUID shipment(TenantContext tenant,String carrier,String normalized){
-        var rows=jdbc.queryForList("select id from parcel_shipment where space=? and carrier=? and tracking_normalized=?",
-            UUID.class,tenant.tenant(),carrier,normalized);
-        if(!rows.isEmpty())return rows.getFirst();
+        String existing=facts.findShipment(tenant.tenant(),carrier,normalized);
+        if(existing!=null)return UUID.fromString(existing);
         UUID id=UUID.randomUUID();
-        jdbc.update("insert into parcel_shipment(id,space,carrier,tracking_normalized) values(?,?,?,?) on conflict(space,carrier,tracking_normalized) do nothing",
-            id,tenant.tenant(),carrier,normalized);
-        return jdbc.queryForObject("select id from parcel_shipment where space=? and carrier=? and tracking_normalized=?",
-            UUID.class,tenant.tenant(),carrier,normalized);
+        facts.insertShipment(id,tenant.tenant(),carrier,normalized);
+        String stored=facts.shipmentId(tenant.tenant(),carrier,normalized);
+        if(stored==null)throw new org.springframework.dao.EmptyResultDataAccessException(1);
+        return UUID.fromString(stored);
     }
     public UUID statement(TenantContext tenant,String carrier,String number){
-        var rows=jdbc.queryForList("select id from carrier_statement where space=? and carrier=? and statement_number=?",
-            UUID.class,tenant.tenant(),carrier,number);
-        if(!rows.isEmpty())return rows.getFirst();
+        String existing=facts.findStatement(tenant.tenant(),carrier,number);
+        if(existing!=null)return UUID.fromString(existing);
         UUID id=UUID.randomUUID();
-        jdbc.update("insert into carrier_statement(id,space,carrier,statement_number) values(?,?,?,?) on conflict(space,carrier,statement_number) do nothing",
-            id,tenant.tenant(),carrier,number);
-        return jdbc.queryForObject("select id from carrier_statement where space=? and carrier=? and statement_number=?",
-            UUID.class,tenant.tenant(),carrier,number);
+        facts.insertStatement(id,tenant.tenant(),carrier,number);
+        String stored=facts.statementId(tenant.tenant(),carrier,number);
+        if(stored==null)throw new org.springframework.dao.EmptyResultDataAccessException(1);
+        return UUID.fromString(stored);
     }
     public UUID chargeLine(TenantContext tenant,UUID statement,String externalLine){
-        var rows=jdbc.queryForList("""
-            select id from charge_line where space=? and statement_id=? and external_line_id=?
-            """,UUID.class,tenant.tenant(),statement,externalLine);
-        if(!rows.isEmpty())return rows.getFirst();
+        String existing=facts.chargeLineId(tenant.tenant(),statement,externalLine);
+        if(existing!=null)return UUID.fromString(existing);
         UUID id=UUID.randomUUID();
-        jdbc.update("insert into charge_line(id,space,statement_id,external_line_id,identity_status) values(?,?,?,?,'CONFIRMED')",
-            id,tenant.tenant(),statement,externalLine);
+        facts.insertChargeLine(id,tenant.tenant(),statement,externalLine);
         return id;
     }
     public Map<String,Object> latestCharge(TenantContext tenant,UUID line){
-        var rows=jdbc.queryForList("""
-            select id,fee_code,line_kind,original_amount,currency,shipment_id
-            from charge_revision where space=? and charge_line_id=? order by revision desc limit 1
-            """,tenant.tenant(),line);
+        var rows=facts.latestCharge(tenant.tenant(),line);
         return rows.isEmpty()?null:rows.getFirst();
     }
     public UUID chargeRevision(TenantContext tenant,UUID line,int revision,UUID shipment,String tracking,String fee,String kind,
             String currency,BigDecimal amount,UUID sourceDocument,String anchor){
         UUID id=UUID.randomUUID();
-        jdbc.update("""
-            insert into charge_revision(id,space,charge_line_id,revision,shipment_id,original_tracking,fee_code,line_kind,
-             currency,original_amount,source_document_id,source_anchor,origin,confirmed)
-            values(?,?,?,?,?,?,?,?,?,?,?,?,'FILE',true)
-            """,id,tenant.tenant(),line,revision,shipment,tracking,fee,kind,currency,amount,sourceDocument,anchor);
+        facts.insertChargeRevisionFile(id,tenant.tenant(),line,revision,shipment,tracking,fee,kind,currency,amount,sourceDocument,anchor);
         return id;
     }
     public void inputCharge(TenantContext tenant,UUID input,UUID charge){
-        jdbc.update("insert into input_charge(space,input_revision_id,charge_revision_id) values(?,?,?) on conflict do nothing",
-            tenant.tenant(),input,charge);
+        facts.insertInputCharge(tenant.tenant(),input,charge);
     }
     public void pendingAdjustment(TenantContext tenant,UUID source,UUID shipment,String kind,String currency,
             String referenceStatement,String referenceLine,String reason){
-        jdbc.update("""
-            insert into charge_adjustment(id,space,source_revision_id,target_revision_id,kind,target_kind,shipment_id,
-             currency,state,reason,reference_statement,reference_line,created_by)
-            values(?,?,?,null,?,'ORIGINAL',?,?,'PENDING',?,?,?,?)
-            on conflict(space,source_revision_id) do nothing
-            """,UUID.randomUUID(),tenant.tenant(),source,kind,shipment,currency,reason,referenceStatement,referenceLine,tenant.actor());
+        facts.insertPendingAdjustment(UUID.randomUUID(),tenant.tenant(),source,kind,shipment,currency,reason,
+            referenceStatement,referenceLine,tenant.actor());
     }
     public void expected(TenantContext tenant,UUID id,UUID run,UUID revision,UUID tariff,String fee,BigDecimal amount,Object formula){
         jdbc.update("""

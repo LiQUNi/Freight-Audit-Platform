@@ -99,7 +99,8 @@ class AuditSourceFactMigrationTest {
         inbox=new DocumentEventInbox(tx,template.getMapper(DocumentInboxMapper.class),EVENT_SECRET);
         bills=new BillCandidateRepository(tx,template.getMapper(BillCandidateMapper.class));
         relations=new ParcelRelationRepository(new JdbcTemplate(scoped),tx,
-            template.getMapper(RelationQueryMapper.class));
+            template.getMapper(RelationQueryMapper.class),
+            template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper.class));
     }
     @AfterEach void close(){
         IdentityContext.clear();

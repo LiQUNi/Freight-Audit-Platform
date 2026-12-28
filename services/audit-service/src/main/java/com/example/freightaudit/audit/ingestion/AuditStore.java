@@ -20,8 +20,10 @@ public class AuditStore {
     private final JdbcTemplate jdbc;
     private final ObservationRegistry observations;
     private final AuditQueryMapper queries;
-    public AuditStore(JdbcTemplate jdbc,ObservationRegistry observations,AuditQueryMapper queries) {
-        this.jdbc=jdbc;this.observations=observations;this.queries=queries;
+    private final com.example.freightaudit.audit.ingestion.mapper.ImportMapper imports;
+    public AuditStore(JdbcTemplate jdbc,ObservationRegistry observations,AuditQueryMapper queries,
+            com.example.freightaudit.audit.ingestion.mapper.ImportMapper imports) {
+        this.jdbc=jdbc;this.observations=observations;this.queries=queries;this.imports=imports;
     }
     public JdbcTemplate jdbc() { return jdbc; }
     /** 只使用已复核身份（信封复核后的线程绑定）或已登记的后台租户；没有回退来源。 */
@@ -55,8 +57,10 @@ public class AuditStore {
         validate(node,kind);
         String sha=hash(write(node).getBytes(StandardCharsets.UTF_8));
         UUID id=UUID.randomUUID();
-        jdbc.update("insert into dataset(id,name,kind,sha256,body,created_by,space) values(?,?,?,?,?::jsonb,?,?) on conflict(space,kind,sha256) do nothing",id,s(node,"name"),kind,sha,payload,actor,space());
-        UUID actual=jdbc.queryForObject("select id from dataset where kind=? and sha256=? and space=?",UUID.class,kind,sha,space());
+        imports.insertDataset(id,s(node,"name"),kind,sha,payload,actor,space());
+        String stored=imports.datasetId(kind,sha,space());
+        if(stored==null)throw new EmptyResultDataAccessException(1);
+        UUID actual=UUID.fromString(stored);
         event(actor,"IMPORT",actual.toString(),Map.of("sha256",sha,"kind",kind));
         return actual;
     }

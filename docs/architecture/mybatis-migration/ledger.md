@@ -26,8 +26,8 @@
 | P2-B | PASSED | [工作卡](work-cards/P2-B.md)；identity 三 Mapper 迁移（非 owner 运行账号 oracle 等价/RLS/回滚/幂等）；identity 23 运行 0 失败，legacy 8 + gateway 6 通过；`reports/.../P2-B/20261229T020500Z/` | P2-02 / 已提交 `567f5f3` |
 | P2-C | PASSED | [工作卡](work-cards/P2-C.md)；document 四组 Mapper/XML + 流式 bytea；document 41 运行 0 失败 1 跳过（性能守卫）；P2-03/P2-04 流式与批量性能达标；`reports/.../P2-C/20261229T021800Z/` | P2-03、P2-04 / 已提交 `bf42610` |
 | P2-D | PASSED | [工作卡](work-cards/P2-D.md)；document 发布器/队列/信封 nonce 三组 Mapper；document 42 运行 0 失败 1 跳过；交付失败重试/幂等/队列/RLS 通过；`reports/.../P2-D/20261229T023000Z/` | P2-02、P2-03 / 已提交 `85af30b` |
-| P3-A | PASSED | [工作卡](work-cards/P3-A.md)；五组 Mapper/XML 迁移合同/附件/收件箱/账单候选/关系查询；audit 62 运行 0 失败 1 跳过；等价/锁/CAS/RLS/错误语义通过；`reports/.../P3-A/20261229T025500Z/` | P3-01、P3-02 / 待提交 |
-| P3-B | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P3-A | PASSED | [工作卡](work-cards/P3-A.md)；五组 Mapper/XML 迁移合同/附件/收件箱/账单候选/关系查询；audit 62 运行 0 失败 1 跳过；等价/锁/CAS/RLS/错误语义通过；`reports/.../P3-A/20261229T025500Z/` | P3-01、P3-02 / 已提交 `6ed10f2` |
+| P3-B | PASSED | [工作卡](work-cards/P3-B.md)；SourceFactMapper/ImportMapper 迁移导入/源事实/调整写；audit 64 运行 0 失败 1 跳过；等价/幂等/修订/状态 CAS/RLS 通过；`reports/.../P3-B/20261229T030200Z/` | P3-01、P3-03 / 待提交 |
 | P3-C | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
 | P4-A | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
 | P4-B | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
