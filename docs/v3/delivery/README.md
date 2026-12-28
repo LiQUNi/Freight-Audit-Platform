@@ -103,11 +103,45 @@ node scripts/v3/e2e-delivery.mjs --base http://127.0.0.1:18099 --out reports/v3-
 
 ## 7. 故障恢复、并发与权限反证演示
 
-见 `docs/v3/evidence/V3-06-B-report.md` 与 `scripts/v3/` 下对应脚本（06-04 迁移/恢复、06-05 故障矩阵、06-07 追踪与告警、06-08 契约与回退）。
+### 7.1 正常演示（06-03）
 
-## 8. 性能资源报告
+见 §6 与 `scripts/v3/e2e-delivery.mjs`；证据 `docs/v3/evidence/V3-06-A-report.md`、`reports/v3-microservices/V3-06/A/20261227T155345Z/browser/evidence.json`（11/11、13 张 1366/390 截图、页面错误 0）。
 
-见 `docs/v3/evidence/V3-06-C-report.md`（按 `V3-00-performance-profile.md` 冻结口径：单体/四服务、1/2/4 复算 worker、文档故障隔离、固定总资源与增配资源分开、3 轮原始数据）。
+### 7.2 故障恢复演示（06-04 / 06-05）
+
+```powershell
+# 06-04 迁移/备份恢复/回退（隔离容器，不触碰用户实例）
+pwsh -NoProfile -File scripts/v3/migration-recovery-demo.ps1 -Stamp <stamp>
+# 06-05 四域停机、撤权、模型关闭、分块 kill+PG 重启+resume、Rabbit 确认/ACK 窗口
+pwsh -NoProfile -File scripts/v3/Fault-Matrix.ps1 -Stamp <stamp>
+```
+
+证据与逐项断言见 `docs/v3/evidence/V3-06-B-report.md` §2～§3（04 13/13、05 14/14）。模型调用保持关闭（本地 loopback 桩验证隔离，无外发/付费）。
+
+### 7.3 金融并发与权限反证（06-05 / 06-07 / 06-08）
+
+- 并发到账半额 `400,200` 净到账=claim、未收齐提前结案 400 并触发 `SETTLEMENT_REJECTED` 告警、超额 0.01 拒绝、冲正重复 409 与结案重开、发布前取消旧结果可见且无半批：见 `Fault-Matrix.ps1` 与 B 报告 §3。
+- 告警触发/确认/恢复、追踪、CSRF、角色分权（CASHIER 不可复核/确认告警）、撤权立即 403、原件下载保护、日志/指标/消息无密钥原文 PII：`scripts/v3/Observability-Check.ps1`，证据 B 报告 §4（10/10）。
+- N/N 与四域 N-1 互换、宿主本地回退、远程无宿主双写、跨库 CONNECT 0、旧调度/seed 旁路关闭、26 适配器登记、篡改/0.9 信封拒绝：`scripts/v3/Compat-Check.ps1`，证据 B 报告 §5（11/11）。
+
+### 7.4 性能资源报告（06-06）
+
+见 `docs/v3/evidence/V3-06-C-report.md`（按 `V3-00-performance-profile.md` 冻结口径：单体/四服务、1/2/4 复算 worker、文档故障隔离、固定总资源与增配资源分开、3 轮原始数据）。复现：
+
+```powershell
+pwsh -NoProfile -File scripts/v3/Performance-Check.ps1 -Topology monolith -Stamp <stamp>
+pwsh -NoProfile -File scripts/v3/Performance-Check.ps1 -Topology four -Stamp <stamp>
+.\mvnw.cmd -B -o test -pl legacy-host "-Dtest=BenchmarkTest" "-Daudit.performance=true" "-Daudit.testcontainers=false" "-Dsurefire.failIfNoSpecifiedTests=false"
+```
+
+### 7.5 合成数据准备（无需真实密钥）
+
+见 §3：`New-V3Env.ps1` 生成 ignored 随机凭据、`generate-synthetic.mjs` 固定 seed 20261227 生成独立合成 CSV/XLSX/旧数据集、`Prepare-V3OcrAssets.ps1` 按 `config/ocr-lock.json` 下载校验 OCR 资产；模型密钥为空，不读取 ignored `fixtures/` 或真实业务数据。
+
+## 8. 性能资源报告与最终交付
+
+- 性能资源报告：`docs/v3/evidence/V3-06-C-report.md`。
+- 最终复核、证据摘要/哈希/秘密扫描/许可、事实简历、已知限制：`docs/v3/evidence/V3-06-D-report.md` 与 `docs/v3/evidence/V3-06-D-work-card.md`；交接：`docs/v3/handoff/V3-06.md`。
 
 ## 9. 已知限制
 
@@ -115,3 +149,6 @@ node scripts/v3/e2e-delivery.mjs --base http://127.0.0.1:18099 --out reports/v3-
 - 仓库历史单测/集成测试仍依赖开发机 `fixtures/` 完整样本（基线 README 已说明）；V3 交付演示路径已用生成器脱离该依赖。
 - IDEA 图形界面按钮点击未在自动化环境执行（见第 5 节）。
 - Compose 为隔离演练编排：数据库容器未设置 CPU/内存上限，性能对照的资源配置口径以 `V3-06-C-report.md` 为准。
+- 性能与容量边界：100k 四服务导入确认约 24 分钟；100k 同步提交超过网关默认 15s 响应超时需走宿主直连或另行容量决策；1/2/4 执行进程扩容非线性；单 broker/单 DB 不宣称 HA 或生产容量。
+- 模型全程关闭/本地挂起桩，不宣称模型准确率/真实成本；未接真实承运商，不宣称真实送达/追回；生产停写切换、宿主旧表与旧本地写路径退役未执行。
+- B 批 04/05/07/08 证据生成于 `e302986`，C 批改动为性能配置与 V5 增量索引，影响评估见 `V3-06-D-report.md` §1.1；C 单体证据生成于 audit 专属修复前（单体不加载 audit-service，host 超时默认不变）。
