@@ -2,6 +2,7 @@ package com.example.freightaudit.dispute.domain;
 
 import com.example.freightaudit.dispute.Json;
 import com.example.freightaudit.dispute.auditremote.AuditAuthorityClient;
+import com.example.freightaudit.dispute.domain.mapper.CaseQueryMapper;
 import com.example.freightaudit.dispute.security.AccessDeniedException;
 import com.example.freightaudit.dispute.security.DisputeApiException;
 import com.example.freightaudit.dispute.security.TenantContext;
@@ -23,9 +24,10 @@ public class CaseRepository {
     private final TenantTransactions transactions;
     private final AuditAuthorityClient audit;
     private final ClaimBindingRepository bindings;
+    private final CaseQueryMapper queries;
     public CaseRepository(JdbcTemplate db,TenantTransactions transactions,AuditAuthorityClient audit,
-            ClaimBindingRepository bindings){
-        this.db=db;this.transactions=transactions;this.audit=audit;this.bindings=bindings;
+            ClaimBindingRepository bindings,CaseQueryMapper queries){
+        this.db=db;this.transactions=transactions;this.audit=audit;this.bindings=bindings;this.queries=queries;
     }
 
     /* ---------- 读模型 ---------- */
@@ -46,21 +48,14 @@ public class CaseRepository {
         """;
 
     public List<Map<String,Object>> cases(TenantContext tenant){
-        return transactions.read(tenant,()->db.queryForList(CASE_SQL+" where c.space=? order by c.updated_at desc",
-            tenant.tenant()).stream().map(this::listItem).toList());
+        return transactions.read(tenant,()->queries.cases(tenant.tenant()).stream().map(this::listItem).toList());
     }
 
     /** 计数与分页共用同一谓词片段；快照隔离保证 total 与 items 一致。 */
     public Map<String,Object> search(TenantContext tenant,CaseSearchQuery filter){
         return transactions.readSnapshot(tenant,()->{
-            var args=new ArrayList<Object>();
-            args.add(tenant.tenant());
-            String where=filterSql(filter,args);
-            Long total=db.queryForObject("select count(*) from dispute_case c where c.space=?"+where,Long.class,args.toArray());
-            var pageArgs=new ArrayList<>(args);
-            pageArgs.add(filter.limit());pageArgs.add(filter.offset());
-            var items=db.queryForList(CASE_SQL+" where c.space=?"+where+" order by c.updated_at desc,c.id desc limit ? offset ?",
-                pageArgs.toArray()).stream().map(this::listItem).toList();
+            Long total=queries.countCases(tenant.tenant(),filter);
+            var items=queries.searchCases(tenant.tenant(),filter).stream().map(this::listItem).toList();
             var out=new LinkedHashMap<String,Object>();
             out.put("items",items);
             out.put("total",total==null?0L:total);
@@ -72,23 +67,12 @@ public class CaseRepository {
 
     public Map<String,Object> detail(TenantContext tenant,UUID id){
         return transactions.read(tenant,()->{
-            var rows=db.queryForList(CASE_SQL+" where c.space=? and c.id=?",tenant.tenant(),id);
-            if(rows.isEmpty())throw DisputeApiException.notFound("记录不存在");
-            var allocations=db.queryForList("""
-                select a.id,a.amount,a.state,d.id as difference_id,d.obligation_key,d.confirmed_amount,d.reason,
-                 d.charge_line_id,d.external_line_id,d.statement_number,d.fee_code,d.original_amount,
-                 d.charge_revision_no as revision,d.tracking_normalized
-                from case_allocation a
-                join confirmed_difference d on d.space=a.space and d.id=a.difference_id
-                where a.space=? and a.case_id=? order by a.created_at
-                """,tenant.tenant(),id);
-            var entries=db.queryForList("""
-                select e.id,e.reference,e.amount,e.reversal_of,e.actor,e.note,e.created_at,
-                 exists(select 1 from refund_entry b where b.space=e.space and b.reversal_of=e.id) as reversed
-                from refund_entry e where e.space=? and e.case_id=? order by e.created_at,e.id
-                """,tenant.tenant(),id);
-            var detail=CaseRows.detail(rows.getFirst(),allocations,entries);
-            detail.put("actions",actions(tenant,rows.getFirst()));
+            var row=queries.detailRow(tenant.tenant(),id);
+            if(row==null)throw DisputeApiException.notFound("记录不存在");
+            var allocations=queries.allocations(tenant.tenant(),id);
+            var entries=queries.entries(tenant.tenant(),id);
+            var detail=CaseRows.detail(row,allocations,entries);
+            detail.put("actions",actions(tenant,row));
             return detail;
         });
     }
@@ -109,11 +93,7 @@ public class CaseRepository {
     private List<Map<String,Object>> annotate(TenantContext tenant,JsonNode rows){
         var lineIds=new ArrayList<UUID>();
         for(var row:rows)lineIds.add(uuid(row,"chargeLineId"));
-        String marks=String.join(",",Collections.nCopies(lineIds.size(),"?"));
-        var args=new ArrayList<Object>();args.add(tenant.tenant());args.addAll(lineIds);
-        var differences=db.queryForList("""
-            select id,charge_line_id,obligation_key,confirmed_amount from confirmed_difference
-            where space=? and charge_line_id in ("""+marks+")",args.toArray());
+        var differences=queries.differencesByLines(tenant.tenant(),lineIds);
         var differenceByKey=new HashMap<String,Map<String,Object>>();
         var differenceIds=new ArrayList<UUID>();
         for(var row:differences){
@@ -122,25 +102,14 @@ public class CaseRepository {
         }
         var usedByDifference=new HashMap<UUID,BigDecimal>();
         if(!differenceIds.isEmpty()){
-            var usedArgs=new ArrayList<Object>();usedArgs.add(tenant.tenant());usedArgs.addAll(differenceIds);
-            db.queryForList("""
-                select difference_id,sum(amount) as used from case_allocation
-                where space=? and state in ('RESERVED','REGISTERED') and difference_id in ("""
-                +String.join(",",Collections.nCopies(differenceIds.size(),"?"))+") group by difference_id",
-                usedArgs.toArray()).forEach(row->usedByDifference.put((UUID)row.get("difference_id"),
-                    CaseRows.bd(row.get("used"))));
+            queries.usedByDifferences(tenant.tenant(),differenceIds).forEach(row->usedByDifference.put((UUID)row.get("difference_id"),
+                CaseRows.bd(row.get("used"))));
         }
         var lineConfirmed=new HashMap<UUID,BigDecimal>();
-        db.queryForList("""
-            select charge_line_id,sum(confirmed_amount) as confirmed from confirmed_difference
-            where space=? and charge_line_id in ("""+marks+") group by charge_line_id",args.toArray())
+        queries.confirmedByLines(tenant.tenant(),lineIds)
             .forEach(row->lineConfirmed.put((UUID)row.get("charge_line_id"),CaseRows.bd(row.get("confirmed"))));
         var lineUsed=new HashMap<UUID,BigDecimal>();
-        db.queryForList("""
-            select d.charge_line_id,sum(a.amount) as used from case_allocation a
-            join confirmed_difference d on d.space=a.space and d.id=a.difference_id
-            where a.space=? and a.state in ('RESERVED','REGISTERED')
-             and d.charge_line_id in ("""+marks+") group by d.charge_line_id",args.toArray())
+        queries.usedByLines(tenant.tenant(),lineIds)
             .forEach(row->lineUsed.put((UUID)row.get("charge_line_id"),CaseRows.bd(row.get("used"))));
 
         var out=new ArrayList<Map<String,Object>>();
@@ -185,11 +154,7 @@ public class CaseRepository {
     }
 
     private Map<String,Object> listItem(Map<String,Object> row){
-        var item=CaseRows.listItem(row);
-        item.put("allocations",db.queryForObject("""
-            select count(*) from case_allocation a where a.space=? and a.case_id=? and a.state!='RELEASED'
-            """,Long.class,row.get("space"),row.get("id")));
-        return item;
+        return CaseRows.listItem(row);
     }
 
     /* ---------- 建案（FIN 准入时序） ---------- */
@@ -649,54 +614,20 @@ public class CaseRepository {
 
     /** 详情页只读投影：按 批次+运单 取唯一案件（LEGACY 与 RELATION 共用），无记录返回 null。 */
     public Map<String,Object> caseRecord(TenantContext tenant,UUID run,String tracking){
-        return transactions.read(tenant,()->{
-            var rows=db.queryForList("select * from dispute_case where space=? and run_id=? and tracking_id=?",
-                tenant.tenant(),run,tracking);
-            return rows.isEmpty()?null:rows.getFirst();
-        });
+        return transactions.read(tenant,()->queries.caseRecord(tenant.tenant(),run,tracking));
     }
 
     /** 详情页“是否已登记”：只看本库登记事实，不用事件或状态推断。 */
     public boolean prior(TenantContext tenant,UUID run,String tracking){
-        return Boolean.TRUE.equals(transactions.read(tenant,()->db.queryForObject("""
-            select exists(select 1 from claim_registration k
-              join dispute_case c on c.space=k.space and c.id=k.case_id
-              where k.space=? and c.run_id=? and c.tracking_id=?)
-            """,Boolean.class,tenant.tenant(),run,tracking)));
+        return Boolean.TRUE.equals(transactions.read(tenant,()->queries.prior(tenant.tenant(),run,tracking)));
     }
 
     /** 队列/工作台叠加所需的案件状态（按运单）：sent 只来自登记或已登记提交。 */
     public List<Map<String,Object>> runCases(TenantContext tenant,UUID run){
-        return transactions.read(tenant,()->db.queryForList("""
-            select c.tracking_id,c.version,c.status,
-              (exists(select 1 from claim_registration k where k.space=c.space and k.case_id=c.id)
-                or c.status='DISPUTE_SENT') as sent
-            from dispute_case c where c.space=? and c.run_id=?
-            """,tenant.tenant(),run));
+        return transactions.read(tenant,()->queries.runCases(tenant.tenant(),run));
     }
 
     /* ---------- helpers ---------- */
-
-    /** 列表与计数共用同一谓词片段；用户输入只作参数，通配符已转义。 */
-    private static String filterSql(CaseSearchQuery filter,List<Object> args){
-        var sql=new StringBuilder();
-        if(filter.status()!=null){sql.append(" and c.status=?");args.add(filter.status());}
-        if(filter.source()!=null){sql.append(" and c.case_source=?");args.add(filter.source());}
-        if(filter.tracking()!=null){
-            sql.append(" and coalesce(c.tracking_snapshot,c.tracking_id) ilike ('%'||?||'%') escape '\\'");
-            args.add(filter.tracking());
-        }
-        if(filter.title()!=null){sql.append(" and c.title ilike ('%'||?||'%') escape '\\'");args.add(filter.title());}
-        if(filter.updatedFrom()!=null){
-            sql.append(" and c.updated_at >= (?::date::timestamp at time zone 'UTC')");
-            args.add(filter.updatedFrom());
-        }
-        if(filter.updatedTo()!=null){
-            sql.append(" and c.updated_at < ((?::date + 1)::timestamp at time zone 'UTC')");
-            args.add(filter.updatedTo());
-        }
-        return sql.toString();
-    }
 
     private Map<String,Object> lockCase(TenantContext tenant,UUID id){
         var rows=db.queryForList(CASE_SQL+" where c.space=? and c.id=? for update of c",tenant.tenant(),id);

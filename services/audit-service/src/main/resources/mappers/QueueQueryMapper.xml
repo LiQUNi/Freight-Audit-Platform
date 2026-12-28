@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.ingestion.mapper.QueueQueryMapper">
+
+  <!-- 与 ChineseLabels.LABELS 完全一致的静态展示映射；expr 仅由本文件 include 传入常量表达式。 -->
+  <sql id="labelCase">case ${expr} when 'CLEAN' then '核验正常' when 'ANOMALY_DETECTED' then '发现异常' when 'AWAITING_INVOICE' then '等待账单' when 'UNRATEABLE_NO_TARIFF_MATCH' then '未匹配到费率' when 'UNMATCHED_SHIPMENT' then '未匹配到运单' when 'PENDING_REVIEW' then '待复核' when 'DISPUTE_SENT' then '已登记提交' when 'STARTING' then '启动中' when 'RUNNING' then '处理中' when 'COMPLETED' then '已完成' when 'FAILED' then '处理失败' when 'EXTRACTING' then '提取中' when 'VALIDATED' then '校验通过' when 'QUARANTINED' then '已隔离' when 'PARCEL' then '中美小包' when 'USD' then '美元' when 'CNY' then '人民币' when 'WEIGHT_INFLATION' then '账单计费重量偏高' when 'BASE_RATE_OVERCHARGE' then '基础运费或燃油费多收' when 'WITHIN_TOLERANCE_ADJUSTMENT' then '容差范围内的金额调整' when 'UNAUTHORIZED_RESIDENTIAL_FEE' then '未授权的住宅派送费' when 'UNAUTHORIZED_ADDRESS_CORRECTION_FEE' then '未授权的地址更正费' when 'UNAUTHORIZED_ACCESSORIAL_OTHER' then '其他未授权附加费' when 'DUPLICATE_BILLING_COLLISION' then '疑似重复计费' when 'SLA_DELIVERY_FAILURE_REFUND' then '超时送达可申请退款' when 'UNKNOWN_SHIPMENT' then '未找到交运记录' when 'DUPLICATE_CHARGE' then '重复收费' when 'SUSPECTED_DUPLICATE' then '疑似重复，待核对原始凭证' when 'CHARGE_ON_CANCELLED_LABEL' then '取消面单后仍收费' when 'UNAUTHORIZED_SURCHARGE' then '未授权的附加费' when 'WEIGHT_MISMATCH' then '计费重量不符' when 'BASE_VARIANCE' then '基础费用差异' when 'REMOTE_VARIANCE' then '偏远费金额不符' when 'WRONG_RATE_VERSION' then '费率版本不符' when 'MISSING_BASE_CHARGE' then '缺少基础运费' when 'raw_wms_package_scans' then '仓库包裹扫描记录' when 'raw_edi_ups_invoices' then 'UPS 电子账单' when 'raw_portal_extracted_invoices' then '门户提取账单' when 'raw_carrier_accessorial_charges' then '承运商附加费' when 'carrier_contract_terms' then '合同条款' when 'carrier_zone_matrix' then '运输分区' when 'carrier_service_levels' then '服务时效' when 'carrier_rate_card' then '合同费率' when 'carrier_fuel_surcharge_index' then '燃油附加费指数' when 'carrier_accessorial_tariff' then '附加费标准' when 'UPS_EDI' then 'UPS 电子账单' when 'PORTAL_PDF_AI' then '门户 PDF 提取' when 'CARRIER_STATEMENT' then '承运商对账单' when 'RESIDENTIAL' then '住宅派送' when 'ADDRESS_CORRECTION' then '地址更正' else ${expr} end</sql>
+
+  <sql id="queueFilters">
+    <if test="filters.q != null">and position(upper(#{filters.q}) in upper(tracking_id))&gt;0</if>
+    <if test="filters.invoice != null">and position(upper(#{filters.invoice}) in upper(queue_invoice))&gt;0</if>
+    <if test="filters.from != null">and queue_date &gt;= #{filters.from}</if>
+    <if test="filters.to != null">and queue_date &lt;= #{filters.to}</if>
+    <if test="filters.channel != null">and queue_channel=#{filters.channel}</if>
+    <if test="filters.urgency != null">and urgency=#{filters.urgency}</if>
+    <if test="filters.status != null">and status=#{filters.status}</if>
+    <if test="filters.state != null">and <include refid="labelCase"><property name="expr" value="review_state"/></include>=#{filters.state}</if>
+    <if test="filters.carrier != null">and queue_carrier=#{filters.carrier}</if>
+    <if test="filters.reason != null">and exists(select 1 from jsonb_array_elements(queue_body->'findings') f where position(#{filters.reason} in <include refid="labelCase"><property name="expr" value="f->>'code'"/></include>)&gt;0)</if>
+    <if test="filters.pending != null">and eligible</if>
+    <if test="filters.proof != null">and (not queue_quality_ok or status like 'UNMATCHED%' or status like 'AWAITING%' or status like 'UNRATEABLE%')</if>
+  </sql>
+
+  <sql id="queueBase">
+    with source as (
+      select s.*,null::int as version,null::varchar as case_state,false as sent
+      from shipment_result s
+      where s.run_id=#{run} and s.space=#{space}
+    ), flags as (
+      select *, (not sent and queue_quality_ok and coalesce(recoverable,0)&gt;0) as eligible,
+        case when sent then '已登记' when queue_date='' then '待核实'
+          when queue_date::date+30 &lt; #{today}::date then '已过期'
+          when queue_date::date+30 &lt;= #{today}::date+7 then '即将到期' else '有效期内' end as urgency
+      from source
+    ), items as (
+      select *, (eligible and currency='USD' and recoverable&gt;=15) as bulk,
+        case when sent then '已登记提交' when case_state is not null then '复核中'
+          when eligible then '待复核' else status end as review_state
+      from flags
+    ) select * from items where true
+    <include refid="queueFilters"/>
+  </sql>
+
+  <select id="runStatus" resultType="java.lang.String">
+    select status from audit_run where id=#{run} and space=#{space}
+  </select>
+
+  <select id="rowsInSnapshot" resultType="java.util.LinkedHashMap">
+    with picked as materialized (select run_id,tracking_id,queue_invoice,urgency,eligible,sent,bulk,version,review_state
+      from (<include refid="queueBase"/>) filtered order by tracking_id
+      <if test="limit != null">limit #{limit} offset #{offset}</if>)
+    select s.queue_body::text as doc,p.run_id,p.tracking_id,p.queue_invoice,p.urgency,p.eligible,p.sent,p.bulk,
+      p.version::text as version,p.review_state
+    from picked p cross join lateral
+     (select queue_body from shipment_result where run_id=p.run_id and tracking_id=p.tracking_id limit 1) s
+    order by p.tracking_id
+  </select>
+
+  <select id="count" resultType="long">
+    select count(*) from (<include refid="queueBase"/>) f
+  </select>
+
+  <select id="summaryTotal" resultType="java.util.LinkedHashMap">
+    select count(*) as total,count(*) filter(where eligible) as pending,count(*) filter(where bulk) as bulk
+    from (<include refid="queueBase"/>) f
+  </select>
+
+  <select id="summaryCurrencies" resultType="java.util.LinkedHashMap">
+    select currency,count(*) as count,coalesce(sum(recoverable) filter(where eligible),0) as pending_amount
+    from (<include refid="queueBase"/>) f group by currency order by currency
+  </select>
+
+  <select id="summaryStates" resultType="java.lang.String">
+    select distinct review_state from (<include refid="queueBase"/>) f order by review_state
+  </select>
+
+  <select id="summaryCarriers" resultType="java.util.LinkedHashMap">
+    select queue_carrier as value,count(*) as count from (<include refid="queueBase"/>) f
+    where queue_carrier&lt;&gt;'' group by queue_carrier order by queue_carrier
+  </select>
+
+  <select id="summaryDates" resultType="java.util.LinkedHashMap">
+    select queue_date as value,count(*) as count from (<include refid="queueBase"/>) f
+    where status&lt;&gt;'CLEAN' and queue_date&lt;&gt;'' group by queue_date order by queue_date
+  </select>
+
+  <select id="summaryReasons" resultType="java.util.LinkedHashMap">
+    select reason,count(*) as count from (select <include refid="labelCase"><property name="expr" value="item->>'code'"/></include> as reason
+    from (<include refid="queueBase"/>) f cross join lateral jsonb_array_elements(queue_body->'findings') item) counts
+    where reason&lt;&gt;'' group by reason order by reason
+  </select>
+
+  <select id="statistics" resultType="java.lang.String">
+    select statistics::text from audit_run where id=#{run} and space=#{space}
+  </select>
+</mapper>

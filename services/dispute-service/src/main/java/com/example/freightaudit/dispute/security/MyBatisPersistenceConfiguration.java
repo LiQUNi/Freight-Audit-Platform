@@ -16,7 +16,7 @@ import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
  * mapper 语句加入既有 Spring 事务与 RLS 变量，不另建连接池或第二数据源。
  */
 @org.springframework.context.annotation.Configuration(proxyBeanMethods=false)
-@MapperScan(basePackages={"com.example.freightaudit.dispute.security.mapper"},sqlSessionTemplateRef="sqlSessionTemplate")
+@MapperScan(basePackages={"com.example.freightaudit.dispute.security.mapper","com.example.freightaudit.dispute.domain.mapper"},sqlSessionTemplateRef="sqlSessionTemplate")
 public class MyBatisPersistenceConfiguration {
     public static final String MAPPER_LOCATIONS="classpath*:mappers/*.xml";
     @Bean public SqlSessionFactory sqlSessionFactory(DataSource dataSource) throws Exception {return sessionFactory(dataSource);}
@@ -35,6 +35,7 @@ public class MyBatisPersistenceConfiguration {
         configuration.setMapUnderscoreToCamelCase(false);
         configuration.setLocalCacheScope(LocalCacheScope.STATEMENT);
         configuration.setCacheEnabled(false);
+        configuration.setCallSettersOnNulls(true);
         configuration.setDefaultStatementTimeout(30);
         configuration.getTypeHandlerRegistry().register(java.util.UUID.class,org.apache.ibatis.type.JdbcType.OTHER,new UuidTypeHandler());
         return configuration;

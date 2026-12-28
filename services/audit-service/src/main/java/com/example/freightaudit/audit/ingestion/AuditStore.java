@@ -10,15 +10,18 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 import com.example.freightaudit.audit.reconciliation.AuditResult;
 import com.example.freightaudit.audit.reconciliation.TrackingId;
+import com.example.freightaudit.audit.ingestion.mapper.AuditQueryMapper;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationRegistry;
+import org.springframework.dao.EmptyResultDataAccessException;
 
 @Repository
 public class AuditStore {
     private final JdbcTemplate jdbc;
     private final ObservationRegistry observations;
-    public AuditStore(JdbcTemplate jdbc,ObservationRegistry observations) {
-        this.jdbc=jdbc;this.observations=observations;
+    private final AuditQueryMapper queries;
+    public AuditStore(JdbcTemplate jdbc,ObservationRegistry observations,AuditQueryMapper queries) {
+        this.jdbc=jdbc;this.observations=observations;this.queries=queries;
     }
     public JdbcTemplate jdbc() { return jdbc; }
     /** 只使用已复核身份（信封复核后的线程绑定）或已登记的后台租户；没有回退来源。 */
@@ -78,10 +81,12 @@ public class AuditStore {
         }
     }
     public JsonNode dataset(UUID id) {
-        return parse(jdbc.queryForObject("select body::text from dataset where id=? and space=?",String.class,id,space()));
+        String body=queries.datasetBody(id,space());
+        if(body==null)throw new EmptyResultDataAccessException(1);
+        return parse(body);
     }
     public List<Map<String,Object>> datasets() {
-        return jdbc.queryForList("select id,name,kind,sha256,created_at,scheduled from dataset where space=? and kind in ('UPS','PARCEL') order by created_at desc",space());
+        return queries.datasets(space());
     }
     public void saveResult(UUID run,AuditResult result) {
         Observation.createNotStarted("audit.persist_result",observations).highCardinalityKeyValue("run.id",run.toString()).observe(()-> {
@@ -102,12 +107,14 @@ public class AuditStore {
         });
     }
     public List<JsonNode> results(UUID run) {
-        return jdbc.query("select body::text from shipment_result where run_id=? order by tracking_id",(rs,row)->parse(rs.getString(1)),run);
+        return queries.resultBodies(run).stream().map(body->parse(body)).toList();
     }
     public JsonNode result(UUID run,String tracking) {
-        return parse(jdbc.queryForObject("select body::text from shipment_result where run_id=? and tracking_id=?",String.class,run,tracking));
+        String body=queries.resultBody(run,tracking);
+        if(body==null)throw new EmptyResultDataAccessException(1);
+        return parse(body);
     }
-    public List<Map<String,Object>> runs() { return jdbc.queryForList("select r.id,r.dataset_id,r.status,r.completed_count,r.created_at,r.error,d.name,d.kind from audit_run r join dataset d on d.id=r.dataset_id where d.space=? and d.kind in ('UPS','PARCEL') order by r.created_at desc",space()); }
+    public List<Map<String,Object>> runs() { return queries.runs(space()); }
     public void recoveryEvent(String action,String run,Object detail) {
         jdbc.update("""
             insert into audit_event(actor,action,resource_id,detail,space)
