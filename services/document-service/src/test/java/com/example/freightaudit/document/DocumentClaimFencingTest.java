@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.example.freightaudit.document.domain.CandidateWriter;
 import com.example.freightaudit.document.domain.DocumentRepository;
 import com.example.freightaudit.document.domain.DocumentTaskWorker;
+import com.example.freightaudit.document.domain.mapper.DocumentQueueMapper;
 import com.example.freightaudit.document.parser.DocumentParser;
 import com.example.freightaudit.document.security.AuthorityClient;
 import com.example.freightaudit.document.security.EnvelopeVerifier;
@@ -42,12 +43,13 @@ class DocumentClaimFencingTest extends DocumentTestSupport {
     @Autowired CandidateWriter candidates;
     @Autowired DocumentParser parser;
     @Autowired AuthorityClient authority;
+    @Autowired DocumentQueueMapper queue;
     @Autowired JdbcTemplate jdbc;
 
     @BeforeEach void resetAuthority(){AuthorityStub.reset(AuthorityStub.Mode.ALLOW);}
 
     private DocumentTaskWorker worker(){
-        return new DocumentTaskWorker(tasks,candidates,parser,authority,jdbc,true,"worker",false);
+        return new DocumentTaskWorker(tasks,candidates,parser,authority,queue,true,"worker",false);
     }
     private TenantContext tenant(String space,String actor,String role,String action) throws Exception{
         var envelope=envelope(actor,space,role,action,EnvelopeVerifier.requestDigest("GET","/internal/documents/tasks"),

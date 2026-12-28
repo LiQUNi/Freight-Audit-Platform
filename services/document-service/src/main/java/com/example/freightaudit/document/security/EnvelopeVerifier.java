@@ -1,6 +1,7 @@
 package com.example.freightaudit.document.security;
 
 import com.example.freightaudit.document.Json;
+import com.example.freightaudit.document.security.mapper.EnvelopeNonceMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -14,7 +15,6 @@ import java.util.Set;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 /**
@@ -34,13 +34,13 @@ public class EnvelopeVerifier {
         "DOCUMENT_CANCEL",Set.of("OWNER","ADMIN","MANAGER","LOGISTICS"),
         "DOCUMENT_EXTRACT",Set.of("OWNER","ADMIN","MANAGER","LOGISTICS","REVIEWER"),
         "CANDIDATE_REVIEW",Set.of("OWNER","ADMIN","MANAGER","LOGISTICS","REVIEWER"));
-    private final JdbcTemplate jdbc;
+    private final EnvelopeNonceMapper nonces;
     private final AuthorityClient authority;
     private final byte[] secret;
     private final String caller;
-    public EnvelopeVerifier(JdbcTemplate jdbc,AuthorityClient authority,@Value("${document.internal.secret:}") String secret,
+    public EnvelopeVerifier(EnvelopeNonceMapper nonces,AuthorityClient authority,@Value("${document.internal.secret:}") String secret,
             @Value("${document.internal.caller:legacy-host}") String caller){
-        this.jdbc=jdbc;this.authority=authority;this.caller=caller;this.secret=secret.getBytes(StandardCharsets.UTF_8);
+        this.nonces=nonces;this.authority=authority;this.caller=caller;this.secret=secret.getBytes(StandardCharsets.UTF_8);
     }
 
     public TenantContext verify(String envelopeJson,String signature,String action,String expectedDigest){
@@ -72,7 +72,7 @@ public class EnvelopeVerifier {
         if(!MessageDigest.isEqual(hmac(canonical).getBytes(StandardCharsets.UTF_8),
                 toHex(signature).getBytes(StandardCharsets.UTF_8)))
             throw DocumentApiException.unauthenticated("信封签名无效");
-        int accepted=jdbc.update("insert into identity_envelope_nonce(nonce,caller_service) values(?,?) on conflict do nothing",nonce,callerService);
+        int accepted=nonces.insert(nonce,callerService);
         if(accepted!=1)throw DocumentApiException.duplicate("信封已使用，拒绝重放");
         // 每次动作向 authority 复核当前身份与角色；拒绝/不可达都关闭，不回退到本地缓存授权。
         var decision=authority.verify(envelopeJson,signature);

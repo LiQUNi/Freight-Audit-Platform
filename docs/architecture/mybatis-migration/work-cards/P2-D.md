@@ -1,0 +1,40 @@
+# 工作卡 P2-D document 任务与交付迁移
+
+- 阶段/批次ID、状态：P2 / P2-D；**PASSED**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「完整授权02，03阶段开发，进行完02阶段后自动继续进行03开发，03完成后停止」。授权含 P2/P3 全部小批次及门禁后逐文件本地提交；push/部署/真实外发/付费模型/用户 8086/8087 与在用库未授权。
+- 分支/base HEAD：`v3/mybatis-migration` / `bf42610`（P2-C 本地提交）。用户保护未提交内容 `docs/v3/ledger.md`(M)、`docs/v3/handoff/mybatis-migration-audit.md`(??) 不覆盖不暂存。
+- 阶段前置：P0/P1/P2-A/P2-B/P2-C PASSED（P2-C document 41 运行 0 失败 1 跳过性能守卫；`bf42610`）。
+- 业务问题/真实入口→调用者→事务/SQL/下游：
+  - `DocumentTaskWorker`（J0871）：后台 `@Scheduled` 轮询 `select * from document_queue()` 领取任务；队列函数为 security definer，只返回 QUEUED 任务；领取/租约/READY/失败/取消仍经 `DocumentRepository`（P2-C 已迁）并在 `TenantScope` 事务内完成；worker 本身无租户上下文，函数返回 `space/created_by/created_role` 后构造 `TenantContext`。
+  - `DocumentEventPublisher`（J0814–J0821）：outbox 发布器调用 `document_outbox_event/pending/delivered/failed` security definer 函数；`publishNow` 即时交付幂等、`flush` 批量重试、失败保留 `last_error` 与 `handoff_status/attempts`；宿主 HTTP 签名/契约不变；不改变定时/事务边界。
+  - `EnvelopeVerifier`（J0886）：服务信封 nonce 防重放 `insert into identity_envelope_nonce ... on conflict do nothing`，返回 0 行拒绝重复请求；保留 HMAC/授权/调用方校验与错误语义。
+- 本批输入/输出、状态/错误/超时/幂等语义：发布器对已发布事件重复 `publishNow` 返回 true 且不重复发送；未知事件返回 false；宿主失败记录 `HOST_<status>:<reasonCode>` 并重试；nonce 重复返回 0 行；worker 队列只读 QUEUED；保留原超时/重试/状态机。
+- 数据 owner/受影响契约版本与消费者：document 拥有 document_outbox/document_task/identity_envelope_nonce；不改 V1–V4 迁移、函数、RLS、授权、内部 API/信封；消费者 legacy-host 不变。
+- 允许文件（显式清单）：
+  - `docs/architecture/mybatis-migration/ledger.md`、`work-cards/P2-D.md`
+  - `services/document-service/src/main/java/com/example/freightaudit/document/domain/mapper/DocumentEventMapper.java` + `resources/mappers/DocumentEventMapper.xml`（新）
+  - `services/document-service/src/main/java/com/example/freightaudit/document/domain/mapper/DocumentQueueMapper.java` + `resources/mappers/DocumentQueueMapper.xml`（新）
+  - `services/document-service/src/main/java/com/example/freightaudit/document/security/mapper/EnvelopeNonceMapper.java` + `resources/mappers/EnvelopeNonceMapper.xml`（新）
+  - `services/document-service/src/main/java/com/example/freightaudit/document/domain/DocumentEventPublisher.java`、`DocumentTaskWorker.java`、`security/EnvelopeVerifier.java`
+  - `services/document-service/src/test/java/com/example/freightaudit/document/DocumentClaimFencingTest.java`（构造参数改 `DocumentQueueMapper`）
+  - `services/document-service/src/test/java/com/example/freightaudit/document/DocumentDeliveryMigrationTest.java`（新，真实 PG 非 owner 运行账号 + 本地 HTTP 宿主）
+- 排除项：不改迁移/函数/RLS/授权；不改 API/信封/动作/超时；不新增调度/队列/重试机制；不迁移 P3/P4。
+- 白名单外必要修复：无。
+- 全局不变量、spec 验收 ID 及映射：P2-02（G01/G03/Q01）：信封 nonce 防重放、发布器幂等与失败重试、任务队列与租约/READY/handoff 协同；P2-03（文档交付）：outbox 与任务状态一致、definer 函数跨空间边界、运行账号无租户上下文不可直读 outbox。
+- AUTH/FIN 决策状态：不改变身份/权限/资金/文档契约；无待用户决定项。
+- 隔离环境：Testcontainers 临时 `postgres:16-alpine` + 本地随机端口 HTTP 宿主（沙箱外）；运行账号非 superuser、非 BYPASSRLS、非表 owner；不触碰既有容器与用户 8086/8087；无真实外发/模型/凭据。
+- 基线/失败反例及原始输入：P2-C 前既有 document 37 测试 + P2-C 新增 3 用例；本地 HTTP 宿主返回 500 `{"reasonCode":"BOOM"}` 作为失败反例。
+- 实施步骤：建三组 Mapper/XML → 替换 worker/publisher/verifier 的 JdbcTemplate → 更新构造调用 → 新增运行账号交付测试 → document 全量回归 → P2 阶段出口根 reactor `clean verify` → 证据/台账/工作卡 → 逐文件提交。
+- 回退：仅替换 SQL 执行层；回退为恢复原 JDBC 语句与构造参数；无 schema/数据变更。
+- 退出条件：P2-02/P2-03 证据齐全；document 全量测试与根 reactor verify 通过；证据与源码一致。
+- 实际执行记录：
+  - 新增 `DocumentEventMapper`（outboxEvent/pending/delivered/failed）、`DocumentQueueMapper`（queue）、`EnvelopeNonceMapper`（insert on conflict do nothing）及 XML。
+  - `DocumentEventPublisher` 去 `JdbcTemplate`，保留 `publishNow`/`flush` 逻辑与错误记录；`DocumentTaskWorker` 队列查询改 `DocumentQueueMapper.queue()`；`EnvelopeVerifier` nonce 改 `EnvelopeNonceMapper.insert`；`DocumentClaimFencingTest` 构造补 `DocumentQueueMapper`。
+  - 测试分母与结果（沙箱外，真实 PG 16）：
+    - `DocumentDeliveryMigrationTest` 2 用例通过：运行账号无上下文直连 outbox 0 行；`document_queue()` 返回 QUEUED 任务字段；`flush` 正常交付 DELIVERED 且重复 flush 不重发；宿主 500 失败记录 `FAILED`/`handoff_attempts=1`/`HOST_500:BOOM`，恢复后重试 DELIVERED、outbox 单份、attempts=2；`publishNow` 成功/幂等/未知 false；nonce 首次 1 再次 0；跨空间任务 404。
+    - `services/document-service` 全量：42 运行 0 失败 1 跳过（`DocumentPersistencePerformanceTest` 性能守卫）；既有 `DocumentClaimFencingTest`、`DocumentHandoffTest`、`DocumentServiceTest`、`DocumentAuthorityTest`、`DocumentSchemaTest`、`RateAttachmentTest`、`SyncExtractionTest` 全部通过。
+  - 证据：`reports/v3-microservices/mybatis-migration/P2-D/20261229T023000Z/`（`document-delivery-parity-test.log`、`document-full-test.log`）。
+  - P2 阶段出口根 reactor `.\mvnw.cmd -B clean verify -Daudit.testcontainers=true`（沙箱外）：BUILD SUCCESS，总耗时 11:35；legacy-host 207 运行 0 失败 8 跳过；document-service 43 运行 0 失败 1 跳过；identity-service 23 运行 0 失败 0 跳过；audit-service 57 运行 0 失败 1 跳过；dispute-service 34 运行 0 失败 1 跳过；gateway 6 运行 0 失败 0 跳过。证据 `reports/v3-microservices/mybatis-migration/P2-exit/20261229T023500Z/root-verify.log`。
+  - 未验项：P3 未开始；性能测试需显式开关（`audit.performance`/`dispute.performance`/`document.performance`），其独立证据见 P2-A/P2-C；未做 push/部署/真实外发/付费模型。
+- Git：本批与 P2 出口证据待逐文件暂存后本地提交（禁止 `git add .`/`-A`；用户保护文件不暂存）。
+- 下一动作：P2 出口根 reactor verify 结果核对 → 提交 → 进入 P3-A。

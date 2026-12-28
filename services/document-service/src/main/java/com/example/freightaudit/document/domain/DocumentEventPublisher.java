@@ -1,6 +1,7 @@
 package com.example.freightaudit.document.domain;
 
 import com.example.freightaudit.document.Json;
+import com.example.freightaudit.document.domain.mapper.DocumentEventMapper;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -20,7 +21,6 @@ import javax.crypto.spec.SecretKeySpec;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -32,16 +32,16 @@ import org.springframework.stereotype.Component;
 @Component
 public class DocumentEventPublisher {
     private static final Logger log=LoggerFactory.getLogger(DocumentEventPublisher.class);
-    private final JdbcTemplate jdbc;
+    private final DocumentEventMapper events;
     private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
     private final String hostUrl;
     private final byte[] secret;
     private final boolean enabled;
-    public DocumentEventPublisher(JdbcTemplate jdbc,@Value("${document.host.url:}") String hostUrl,
+    public DocumentEventPublisher(DocumentEventMapper events,@Value("${document.host.url:}") String hostUrl,
             @Value("${document.internal.secret:}") String secret,
             @Value("${document.handoff.enabled:true}") boolean enabled,
             @Value("${document.bootstrap-only:false}") boolean bootstrap){
-        this.jdbc=jdbc;this.hostUrl=hostUrl==null?"":hostUrl.replaceAll("/+$","");
+        this.events=events;this.hostUrl=hostUrl==null?"":hostUrl.replaceAll("/+$","");
         this.secret=secret.getBytes(StandardCharsets.UTF_8);this.enabled=enabled&&!bootstrap;
     }
     public boolean configured(){return enabled&&!hostUrl.isBlank()&&secret.length>=16;}
@@ -54,21 +54,21 @@ public class DocumentEventPublisher {
     /** 同步提取在提交后立即交付一次：成功则宿主马上可见；失败保留 outbox 由轮询重试。 */
     public boolean publishNow(UUID eventId){
         if(!configured())return false;
-        var rows=jdbc.queryForList("select * from document_outbox_event(?)",eventId);
+        var rows=events.outboxEvent(eventId);
         if(rows.isEmpty())return false;
         var row=rows.getFirst();
         try{
             if(((java.sql.Timestamp)row.get("published_at"))!=null)return true;
             Publish result=publish(eventId,row);
             if(result.delivered()){
-                jdbc.queryForObject("select document_outbox_delivered(?)",Boolean.class,eventId);
+                events.delivered(eventId);
                 return true;
             }
-            jdbc.queryForObject("select document_outbox_failed(?,?)",Boolean.class,eventId,result.error());
+            events.failed(eventId,result.error());
             return false;
         }catch(Exception failure){
             log.warn("交接事件{}即时交付失败：{}",eventId,failure.toString());
-            try{jdbc.queryForObject("select document_outbox_failed(?,?)",Boolean.class,eventId,failure.toString());}
+            try{events.failed(eventId,failure.toString());}
             catch(Exception ignored){}
             return false;
         }
@@ -76,21 +76,21 @@ public class DocumentEventPublisher {
     /** 返回本次成功推进 DELIVERED 的事件数；测试与运维可显式触发。 */
     public int flush(){
         if(!configured())return 0;
-        List<Map<String,Object>> rows=jdbc.queryForList("select * from document_outbox_pending(20)");
+        List<Map<String,Object>> rows=events.pending(20);
         int delivered=0;
         for(var row:rows){
             UUID eventId=(UUID)row.get("event_id");
             try{
                 Publish result=publish(eventId,row);
                 if(result.delivered()){
-                    jdbc.queryForObject("select document_outbox_delivered(?)",Boolean.class,eventId);
+                    events.delivered(eventId);
                     delivered++;
                 }else{
-                    jdbc.queryForObject("select document_outbox_failed(?,?)",Boolean.class,eventId,result.error());
+                    events.failed(eventId,result.error());
                 }
             }catch(Exception failure){
                 log.warn("交接事件{}发布失败：{}",eventId,failure.toString());
-                try{jdbc.queryForObject("select document_outbox_failed(?,?)",Boolean.class,eventId,failure.toString());}
+                try{events.failed(eventId,failure.toString());}
                 catch(Exception ignored){}
             }
         }
