@@ -1,0 +1,31 @@
+# 工作卡 P5-E 跨服务综合验收
+
+- 阶段/批次ID、状态：P5 / P5-E；**PASSED**（2026-12-29，含未验项登记）。
+- 用户授权原文/范围：2026-12-29「完整授权04，05阶段开发，04开发完成后自动进入05阶段开发，05阶段开发完成后停止」。本批为 05 阶段出口综合验收；push/merge/tag/release、真实实例部署、真实外发、付费模型、用户 8086/8087 与在用库操作**未**授权，故未执行（如实登记为未验）。
+- 分支/base HEAD：`v3/mybatis-migration` / `32b81fb`（P5-D 本地提交）。用户保护未提交内容（`docs/v3/ledger.md`、`docs/v3/handoff/*`）未覆盖/未暂存/未清理。
+- 阶段前置：P5-A～D 全部 PASSED（P5-01～P5-03 证据齐全）。
+- 本批范围：不新增业务功能、不改源码；只做 05 阶段出口验证与证据。
+  - 根 reactor 完整离线回归（7 模块）。
+  - 汇总 P5-A～D 的等价/并发/回退证据与未验项。
+- 允许文件（显式清单）：`docs/architecture/mybatis-migration/ledger.md`、`work-cards/P5-E.md`（证据落 `reports/v3-microservices/mybatis-migration/P5-E/**`，不纳入提交）。
+- 排除项：不改 Mapper/仓库/测试、不改迁移、不改 POM、不改既有验收断言。
+- 全局不变量、spec 验收 ID 及映射：P5-01（跨服务准入/不重复占用）、P5-02（禁止自审/版本 CAS/状态机）、P5-03（净额守恒/冲正重开/余额上限）、P5-04（远端超时恢复与退回）；不改金额、币种、租户、RLS、锁序与错误码语义。
+- AUTH/FIN 决策状态：无身份/金额语义变更；无待决项。
+- 隔离环境：Testcontainers `postgres:16-alpine`（沙箱外）；`legacy-host` 以 `-Daudit.testcontainers=true` 强制容器；audit/identity 以进程内 HTTP stub（契约 1.0）替代真实服务；未操作任何用户容器/库；无 RabbitMQ/模型/真实外发。
+- 基线/失败反例（保留）：本批未新增失败；前置批次失败尝试（测试编译、夹具金额占用、视图空值断言、Docker 引擎随父 shell 回收）已在各批工作卡与 `reports/.../P4-F、P5-A～D` 中保留。
+- 实施步骤：`docker desktop start` 与 reactor 同 shell 生存期 → 根 reactor `clean verify` → 提取分母与 BUILD 结果 → 证据/台账 → 逐文件提交 → 停止。
+- 回退：本批不改源码；回退即回到 P5-D 已测源码树（`32b81fb`）。
+- 退出条件：根 reactor BUILD SUCCESS、失败/跳过保留、证据对应被测源码树。
+- 实际执行记录（PASSED，带未验项）：
+  - 命令 `mvnw -B -o clean verify -Daudit.testcontainers=true`，总耗时 12:40 min，`BUILD SUCCESS`。
+  - 分母：legacy-host 207 运行 0 失败 8 跳过；document 43/0/1；identity 23/0/0；audit 89/0/2（性能守卫）；dispute 48/0/1（性能守卫）；gateway 6/0/0；合计 **416 运行 0 失败 0 错误 12 跳过**。
+  - P5 新用例同次通过：`ClaimGuardMigrationTest` 5、`CaseBindingMigrationTest` 5、`CaseStateMachineMigrationTest` 5、`CaseSettlementMigrationTest` 4；既有 `ClaimAdmissionTest` 16、`DisputeBindingRetryTest` 3、`DisputeCaseWorkflowTest` 6、`DisputeAdmissionCompetitionTest` 3、`DisputeSettlementCompetitionTest` 4、`DisputeLegacyRecoveryTest` 3。
+  - 证据：`reports/v3-microservices/mybatis-migration/P5-E/20261229T210500Z/{env.txt,root-clean-verify.log,summary.txt}`。
+  - 未验项（如实登记，不冒充通过）：
+    - 真实 audit→dispute 双服务同栈端到端（需隔离多服务栈 + gateway 身份注入）。
+    - 真实 RabbitMQ 投递/确认与 Spring Batch 孤儿恢复运行期。
+    - 普通账号浏览器链路（未启动服务、未开浏览器）。
+    - 隔离升级/回退演练（P5 无迁移/表结构变更，回退=回到 `32b81fb`）。
+    - 真实 500 票吞吐与并发压测（性能守卫测试默认 profile 跳过；P01/P02/P06 指标沿用 P3-C 证据）。
+- Git：逐文件暂存后本地提交（未 `git add .`/`-A`）；不 push/不部署。
+- 下一动作：按用户授权在 05 阶段完成后**停止**，等待新的阶段授权（06/后续或整改未验项）。

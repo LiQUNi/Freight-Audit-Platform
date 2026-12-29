@@ -9,8 +9,8 @@
 | P2 | 普通查询/身份/文档 | P1 PASSED | PASSED（出口根 verify BUILD SUCCESS，20261229T023500Z） | 见小批次 / 无 |
 | P3 | 收费事实/合同 | P2 PASSED | PASSED（P3-A/B/C 全部通过，出口根 verify BUILD SUCCESS，20261229T033500Z） | 见小批次 / P3-C 提交待补录 |
 | P4 | 复算/调度 | P3 PASSED | PASSED（出口根 verify BUILD SUCCESS，20261229T165000Z） | 见小批次 / P4-E `0351282` |
-| P5 | 资金与准入 | P4 PASSED | IN_PROGRESS | P5-D PASSED（见小批次） / 无 |
-| P6 | 兼容/最终交付 | P5 PASSED | NOT_STARTED | NOT_RUN / 无 |
+| P5 | 资金与准入 | P4 PASSED | PASSED（出口根 verify BUILD SUCCESS，20261229T210500Z；未验项见工作卡） | 见小批次 / P5-D `32b81fb` |
+| P6 | 兼容/最终交付 | P5 PASSED | NOT_STARTED（用户授权止于 05 阶段） | NOT_RUN / 无 |
 
 ## 小批次实际状态
 
@@ -38,7 +38,8 @@
 | P5-A | PASSED | [工作卡](work-cards/P5-A.md)；ClaimGuardMapper 18 + SourceMutationMapper 9 语句迁移准入/源变更；新用例 5 + audit 全量 89 运行 0 失败 2 跳过（含 ClaimAdmissionTest 16/16）；`reports/.../P5-A/20261229T175500Z/` | P5-01 / 已提交 `3f0da28` |
 | P5-B | PASSED | [工作卡](work-cards/P5-B.md)；CaseWrite 6 + ClaimBinding 11 + EventWrite 1 语句迁移建案/绑定/补偿/重试；新用例 5 + dispute 全量 39 运行 0 失败 1 跳过；`reports/.../P5-B/20261229T183500Z/` | P5-01、P5-04 / 已提交 `a7da62c` |
 | P5-C | PASSED | [工作卡](work-cards/P5-C.md)；CaseWrite 增 16 + LegacyCase 7 语句迁移状态机/LEGACY 草稿与登记；新用例 5 + dispute 全量 44 运行 0 失败 1 跳过；`reports/.../P5-C/20261229T193000Z/` | P5-02 / 已提交 `6dd6f56` |
-| P5-D | PASSED | [工作卡](work-cards/P5-D.md)；CaseWrite 再增 19 + RecoveryMapper 11 语句迁移回执/到账/冲正/结案/差额额度/批量导入；新用例 4 + dispute 全量 48 运行 0 失败 1 跳过；`reports/.../P5-D/20261229T201500Z/` | P5-03 / 待提交 |
+| P5-D | PASSED | [工作卡](work-cards/P5-D.md)；CaseWrite 再增 19 + RecoveryMapper 11 语句迁移回执/到账/冲正/结案/差额额度/批量导入；新用例 4 + dispute 全量 48 运行 0 失败 1 跳过；`reports/.../P5-D/20261229T201500Z/` | P5-03 / 已提交 `32b81fb` |
+| P5-E | PASSED（含未验项） | [工作卡](work-cards/P5-E.md)；根 reactor `clean verify -Daudit.testcontainers=true` BUILD SUCCESS，416 运行 0 失败 12 跳过；`reports/.../P5-E/20261229T210500Z/` | P5-01～04 / 待提交 |
 | P5-B | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
 | P5-C | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
 | P5-D | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
@@ -68,8 +69,10 @@
 - P5-A PASSED：`ClaimGuardMapper` 18 + `SourceMutationMapper` 9 语句迁移准入查询/绑定释放与补收冲销调整（行锁、0 行、`returning`、事件同事务保持）；新用例 `ClaimGuardMigrationTest` 5/5 + audit 全量 89 运行 0 失败 2 跳过（`ClaimAdmissionTest` 16/16）；证据 `reports/.../P5-A/20261229T175500Z/`，本地提交 `3f0da28`。
 - P5-B PASSED：`CaseWriteMapper` 6 + `ClaimBindingMapper` 11 + `EventWriteMapper` 1 语句迁移建案/占用/绑定/补偿取消/后台重试（4xx 补偿与 5xx 留待重试语义保持）；新用例 `CaseBindingMigrationTest` 5/5 + dispute 全量 39 运行 0 失败 1 跳过；证据 `reports/.../P5-B/20261229T183500Z/`，本地提交 `a7da62c`。
 - P5-C PASSED：`CaseWriteMapper` 再增 16 + `LegacyCaseMapper` 7 语句迁移审批/退回/登记/取消/关闭与 LEGACY 草稿/指纹；本地行锁、版本 CAS、状态谓词与事件同事务保持；新用例 `CaseStateMachineMigrationTest` 5/5 + dispute 全量 44 运行 0 失败 1 跳过；证据 `reports/.../P5-C/20261229T193000Z/`，本地提交 `6dd6f56`。
-- P5-D PASSED：`CaseWriteMapper` 再增 19 + `RecoveryMapper` 11 语句迁移回执/到账/冲正/结案/差额确认与额度/LEGACY 余额与批量导入（净额一致、唯一约束、整批原子性保持；`CaseRepository` 已无 JDBC 语句）；新用例 `CaseSettlementMigrationTest` 4/4 + dispute 全量 48 运行 0 失败 1 跳过；证据 `reports/.../P5-D/20261229T201500Z/`。
-- 下一动作：P5-E（跨服务综合验收：根 reactor `clean verify` + 台账/交接后停止）。
+- P5-D PASSED：`CaseWriteMapper` 再增 19 + `RecoveryMapper` 11 语句迁移回执/到账/冲正/结案/差额确认与额度/LEGACY 余额与批量导入（净额一致、唯一约束、整批原子性保持；`CaseRepository` 已无 JDBC 语句）；新用例 `CaseSettlementMigrationTest` 4/4 + dispute 全量 48 运行 0 失败 1 跳过；证据 `reports/.../P5-D/20261229T201500Z/`，本地提交 `32b81fb`。
+- P5-E PASSED（含未验项）：根 reactor `clean verify -Daudit.testcontainers=true` BUILD SUCCESS，12:40 min，合计 **416 运行 0 失败 0 错误 12 跳过**（legacy-host 207/8、document 43/1、identity 23/0、audit 89/2、dispute 48/1、gateway 6/0）；证据 `reports/.../P5-E/20261229T210500Z/`。
+- P5 全部完成（PASSED）：P5-A `3f0da28`、P5-B `a7da62c`、P5-C `6dd6f56`、P5-D `32b81fb`、P5-E 出口根 verify。未验项：真实 audit→dispute 双服务同栈端到端、真实 RabbitMQ 投递/确认与 Spring Batch 孤儿恢复、普通账号浏览器链路、隔离升级/回退演练、真实 500 票吞吐与并发压测（性能守卫默认跳过）。
+- 停止点：用户授权「完整授权04，05阶段开发…05阶段开发完成后停止」已执行完毕，**当前按授权停止**，不进入 P6（兼容/最终交付），不做 push/合并/tag/release/部署。等待新的阶段授权或整改上述未验项。
 
 
 ## 历史规划检查（保留）
