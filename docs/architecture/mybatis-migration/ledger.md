@@ -10,7 +10,7 @@
 | P3 | 收费事实/合同 | P2 PASSED | PASSED（P3-A/B/C 全部通过，出口根 verify BUILD SUCCESS，20261229T033500Z） | 见小批次 / P3-C 提交待补录 |
 | P4 | 复算/调度 | P3 PASSED | PASSED（出口根 verify BUILD SUCCESS，20261229T165000Z） | 见小批次 / P4-E `0351282` |
 | P5 | 资金与准入 | P4 PASSED | PASSED（出口根 verify BUILD SUCCESS，20261229T210500Z；未验项见工作卡） | 见小批次 / P5-D `32b81fb` |
-| P6 | 兼容/最终交付 | P5 PASSED | **PASSED（P6-A～P6-F 全部完成，无剩余未验项）**；2026-12-29 用户授权「授权 P6 阶段开发」，同日选择「收口 P6 并交接」，随后授权「隔离实例浏览器复验」补齐 P6-04 浏览器项 | 完成 / P6-A `b8bdc7c`、P6-B `63bf616`、P6-C `c558ce5`、P6-D `cdc857d`、P6-E `c36ea19`、P6-F 本地提交（SHA 下次补录） |
+| P6 | 兼容/最终交付 | P5 PASSED | **PASSED（P6-A～P6-F 全部完成，无剩余未验项）**；2026-12-29 用户授权「授权 P6 阶段开发」，同日选择「收口 P6 并交接」，随后授权「隔离实例浏览器复验」补齐 P6-04 浏览器项 | 完成 / P6-A `b8bdc7c`、P6-B `63bf616`、P6-C `c558ce5`、P6-D `cdc857d`、P6-E `c36ea19`、P6-F `27181e2` |
 
 ## 小批次实际状态
 
@@ -45,7 +45,7 @@
 | P6-C | PASSED | [工作卡](work-cards/P6-C.md)；4 组 Mapper/XML（新增 65 语句，legacy-host 总 402 唯一）迁移 legacy 案件写路径/兼容回款/legacy 函件回退/配额日 epoch；legacy-host 全量 216 运行 0 失败 8 跳过（新增 `LegacyCaseRecoveryQuotaMigrationTest` 3/3）；`reports/.../P6-C/20261229T100737Z/` | P6-01、P6-02 / 待提交（SHA 下次补录） |
 | P6-D | PASSED | [工作卡](work-cards/P6-D.md)；迁移 audit-service 最后 2 条业务 JDBC（`AuditEventMapper.recovery`、`DispatchMapper.supersede`），移除 3 个类 JDBC 依赖与 2 个未使用 import，README 持久层说明更新；全仓业务类 JDBC 命中 0、仅余批准白名单；audit-service 89 运行 0 失败 2 跳过、legacy-host 216 运行 0 失败 8 跳过；`reports/.../P6-D/20261229T101949Z/` | P6-03 / 已提交 `cdc857d` |
 | P6-E | PASSED（含 1 项如实登记未验） | [工作卡](work-cards/P6-E.md)；根 reactor `clean verify` 7/7 SUCCESS，合计 425 运行 0 失败 12 跳过，legacy-host 207→216（+9 新增定向测试）零回归；零残留复扫仅余批准白名单；`reports/.../P6-E/20261229T103208Z/`；**未验**：P6-04 真实普通账号浏览器复验（需启动隔离实例，未授权本批执行，P6 未改 HTTP 契约/页面）；该缺口已由 P6-F 闭合 | P6-04（除浏览器复验）、P6-05 / 已提交 `c36ea19` |
-| P6-F | PASSED（2026-12-29 用户授权「隔离实例浏览器复验」） | [工作卡](work-cards/P6-F.md)；新建隔离 project `freight-audit-v3-p6f`（网关 127.0.0.1:18099，仅本批命名卷）；`Verify-V3Compose.ps1` 9/9 通过；真实 Chromium 普通账号全链 **11/11 通过、0 页面错误、13 张 1366/390 截图、横向溢出 0px**；双企业多租户隔离与费率附件原件保护、只读角色、LEGACY 旧数据集与关系路径全链断言通过；`pg_stat_user_tables` 证明五库真实落库；停容器未删卷；`reports/.../P6-F/20261229T105931Z/`；base HEAD `a0dd0b1` | P6-04 浏览器项 / 已提交（SHA 下次补录） |
+| P6-F | PASSED（2026-12-29 用户授权「隔离实例浏览器复验」） | [工作卡](work-cards/P6-F.md)；新建隔离 project `freight-audit-v3-p6f`（网关 127.0.0.1:18099，仅本批命名卷）；`Verify-V3Compose.ps1` 9/9 通过；真实 Chromium 普通账号全链 **11/11 通过、0 页面错误、13 张 1366/390 截图、横向溢出 0px**；双企业多租户隔离与费率附件原件保护、只读角色、LEGACY 旧数据集与关系路径全链断言通过；`pg_stat_user_tables` 证明五库真实落库；停容器未删卷；`reports/.../P6-F/20261229T105931Z/`；base HEAD `a0dd0b1` | P6-04 浏览器项 / 已提交 `27181e2` |
 
 ## 当前停止点
 
