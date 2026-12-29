@@ -34,6 +34,6 @@
   - 服务日志：6 个运行服务各 22~32 行，` ERROR ` 与 `Exception` 命中均为 0；postgres 日志中 `permission denied for database` 为 Verify 脚本的负向跨库断言，非故障。
   - 资源处置：`docker compose -p freight-audit-v3-p6f ... stop` 停止全部容器；未 `down -v`、未删卷、未清库（3 个 p6f 命名卷保留）。
   - 证据：`reports/v3-microservices/mybatis-migration/P6-F/20261229T105931Z/`（`summary.txt`、`compose-verify.json` sha256 `58e15ee4f9de2a393150a4c2d58dc6d87f553532209dca3fd348de4438b04e9f`、`e2e-delivery.log` sha256 `0e238ca370f4d860e20ef3da9003ee5269689cc46bd7774794a79502cee5f68e`、`db-write-evidence.txt` sha256 `b56476a930982c64016dcbff5f4bba768744268fe3e881263c5ca10ec233faa1`、`browser/` 13 张截图 + `evidence.json`）。
-  - 结论：spec P6-04「真实普通账号浏览器」缺口闭合，P6 无剩余未验项。
+  - 结论：spec P6-04「真实普通账号浏览器」缺口闭合。P6-04 中真实 MQ 运行期、隔离升级/回退演练、500 票吞吐等同批未执行项，按 2026-12-29 用户决定「按现状收口」在台账「未验项收口」表标注 **ACCEPTED**（A1–A6），不视为已验证。
 - Git暂存文件清单、门禁、实际commit或未提交说明：仅暂存 `docs/architecture/mybatis-migration/work-cards/P6-F.md` 与 `docs/architecture/mybatis-migration/ledger.md`（逐文件 `git add --`）；用户保护文件（`docs/v3/ledger.md`、`docs/v3/handoff/*`）未暂存未清理；`reports/`、`work/` 不提交。本地提交 `27181e2`（本行 SHA 由后续文档提交补录，避免自引用）。
 - 下一动作/交接：P6 阶段结束（P6-A～P6-F 全部完成）；push/merge/tag/release、真实实例部署与 P7（仓库无 P7 定义）等待用户单独授权。

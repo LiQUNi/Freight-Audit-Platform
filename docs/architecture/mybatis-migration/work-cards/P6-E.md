@@ -25,7 +25,7 @@
   - 与 P5 阶段出口对照：legacy-host 207→216（+9，正好等于 P6-A 4 + P6-B 2 + P6-C 3 的新增定向测试），document 43/1、identity 23/0、gateway 6/0 分母不变，零回归。
   - 全仓零残留重扫：业务类 JDBC 命中 0，余项全部为批准白名单（`RuntimeDatabaseGuard`、`RuntimeDatabaseProvisioner`、legacy 与 audit/dispute 服务 `TenantDataSource`、四服务 `DatabaseRoleCheck`、MyBatis 工厂配置、8 个 JDBC 类型处理器、`AuditBatchMapper` 注释）。
   - 回退：本批无源码/schema 变更，回退即回到任一前序同源已测 commit（`cdc857d`/`c558ce5`/`63bf616`/`b8bdc7c`），无数据回退动作。
-  - **未验项（如实登记，不标通过）**：spec P6-04 的“真实普通账号浏览器复验”本批未执行——需启动隔离实例，属真实环境动作且用户 8086/8087 实例不可用；P6 未改 HTTP 契约/页面/授权语义，P2/P3/P5 阶段出口的普通账号浏览器证据仍对应同一契约。
+  - **未验项（如实登记，不标通过）**：spec P6-04 的“真实普通账号浏览器复验”本批未执行——需启动隔离实例，属真实环境动作且用户 8086/8087 实例不可用；P6 未改 HTTP 契约/页面/授权语义，P2/P3/P5 阶段出口的普通账号浏览器证据仍对应同一契约。该浏览器项已由 P6-F 闭合；其余跨阶段未验项（真实 MQ/Batch 孤儿恢复、隔离升级/回退、500 票吞吐、性能全量口径、T05 复核、跨服务端到端登记）按 2026-12-29 用户决定在台账「未验项收口」表标注 **ACCEPTED**（A1–A6）。
   - 证据：`reports/v3-microservices/mybatis-migration/P6-E/20261229T103208Z/`（`summary.txt`、`reactor-verify.log` sha256 `de5a410330c234dad644735eb0ecd9440ad35cc6ffe3fb766f2e2b72ef699010`、`surefire-{legacy-host,document,identity,audit,dispute,gateway}/`）。
 - Git暂存文件清单、门禁、实际commit或未提交说明：仅逐文件暂存本工作卡允许文件；用户保护文件未暂存未清理；本地提交见 git log。
 - 下一动作/交接：P6 阶段出口评审；如需真实实例部署/浏览器复验，等待用户单独授权。
