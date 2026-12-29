@@ -43,8 +43,8 @@
 | P6-A | PASSED | [工作卡](work-cards/P6-A.md)；8 组 Mapper/XML（137 语句，全局唯一短名）迁移 legacy 合同/文档任务/费率附件/账单候选/单据/提取/收件箱；legacy-host 全量 211 运行 0 失败 8 跳过（含新增 `LegacyCompatMigrationTest` 4/4）；`reports/.../P6-A/20261229T085252Z/` | P6-01、P6-03 / 已提交 `b8bdc7c` |
 | P6-B | PASSED | [工作卡](work-cards/P6-B.md)；7 组 Mapper/XML（新增 200 语句，legacy-host 总 337 唯一）迁移 legacy 读模型/批次/队列/工作台/复算/调度/outbox/告警；移除 `AuditStore.jdbc()`；legacy-host 全量 213 运行 0 失败 8 跳过（新增 `LegacyReadModelMigrationTest` 2/2）；`reports/.../P6-B/20261229T092743Z/` | P6-01、P6-03 / 已提交 `63bf616` |
 | P6-C | PASSED | [工作卡](work-cards/P6-C.md)；4 组 Mapper/XML（新增 65 语句，legacy-host 总 402 唯一）迁移 legacy 案件写路径/兼容回款/legacy 函件回退/配额日 epoch；legacy-host 全量 216 运行 0 失败 8 跳过（新增 `LegacyCaseRecoveryQuotaMigrationTest` 3/3）；`reports/.../P6-C/20261229T100737Z/` | P6-01、P6-02 / 待提交（SHA 下次补录） |
-| P6-D | PASSED | [工作卡](work-cards/P6-D.md)；迁移 audit-service 最后 2 条业务 JDBC（`AuditEventMapper.recovery`、`DispatchMapper.supersede`），移除 3 个类 JDBC 依赖与 2 个未使用 import，README 持久层说明更新；全仓业务类 JDBC 命中 0、仅余批准白名单；audit-service 89 运行 0 失败 2 跳过、legacy-host 216 运行 0 失败 8 跳过；`reports/.../P6-D/20261229T101949Z/` | P6-03 / 待提交（SHA 下次补录） |
-| P6-E | PASSED（含 1 项如实登记未验） | [工作卡](work-cards/P6-E.md)；根 reactor `clean verify` 7/7 SUCCESS，合计 425 运行 0 失败 12 跳过，legacy-host 207→216（+9 新增定向测试）零回归；零残留复扫仅余批准白名单；`reports/.../P6-E/20261229T103208Z/`；**未验**：P6-04 真实普通账号浏览器复验（需启动隔离实例，未授权本批执行，P6 未改 HTTP 契约/页面） | P6-04（除浏览器复验）、P6-05 / 待提交（SHA 下次补录） |
+| P6-D | PASSED | [工作卡](work-cards/P6-D.md)；迁移 audit-service 最后 2 条业务 JDBC（`AuditEventMapper.recovery`、`DispatchMapper.supersede`），移除 3 个类 JDBC 依赖与 2 个未使用 import，README 持久层说明更新；全仓业务类 JDBC 命中 0、仅余批准白名单；audit-service 89 运行 0 失败 2 跳过、legacy-host 216 运行 0 失败 8 跳过；`reports/.../P6-D/20261229T101949Z/` | P6-03 / 已提交 `cdc857d` |
+| P6-E | PASSED（含 1 项如实登记未验） | [工作卡](work-cards/P6-E.md)；根 reactor `clean verify` 7/7 SUCCESS，合计 425 运行 0 失败 12 跳过，legacy-host 207→216（+9 新增定向测试）零回归；零残留复扫仅余批准白名单；`reports/.../P6-E/20261229T103208Z/`；**未验**：P6-04 真实普通账号浏览器复验（需启动隔离实例，未授权本批执行，P6 未改 HTTP 契约/页面） | P6-04（除浏览器复验）、P6-05 / 已提交 `c36ea19` |
 
 ## 当前停止点
 
