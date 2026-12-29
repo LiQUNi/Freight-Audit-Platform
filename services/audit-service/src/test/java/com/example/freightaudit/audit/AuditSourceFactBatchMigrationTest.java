@@ -72,7 +72,8 @@ class AuditSourceFactBatchMigrationTest {
         var template=new SqlSessionTemplate(MyBatisPersistenceConfiguration.sessionFactory(scoped));
         tx=new TenantTransactions(new DataSourceTransactionManager(scoped),template.getMapper(TenantContextMapper.class));
         relations=new ParcelRelationRepository(new JdbcTemplate(scoped),tx,
-            template.getMapper(RelationQueryMapper.class),template.getMapper(SourceFactMapper.class));
+            template.getMapper(RelationQueryMapper.class),template.getMapper(SourceFactMapper.class),
+            template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class));
     }
     @AfterEach void close(){
         com.example.freightaudit.audit.security.IdentityContext.clear();

@@ -22,10 +22,12 @@ public class ParcelRelationRepository {
     private final TenantTransactions transactions;
     private final com.example.freightaudit.audit.reconciliation.mapper.RelationQueryMapper queries;
     private final com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper facts;
+    private final com.example.freightaudit.audit.reconciliation.mapper.RunMapper runs;
     public ParcelRelationRepository(JdbcTemplate jdbc,TenantTransactions transactions,
             com.example.freightaudit.audit.reconciliation.mapper.RelationQueryMapper queries,
-            com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper facts){
-        this.jdbc=jdbc;this.transactions=transactions;this.queries=queries;this.facts=facts;
+            com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper facts,
+            com.example.freightaudit.audit.reconciliation.mapper.RunMapper runs){
+        this.jdbc=jdbc;this.transactions=transactions;this.queries=queries;this.facts=facts;this.runs=runs;
     }
 
     public <T> T inRead(TenantContext tenant,Supplier<T> action){return transactions.read(tenant,action);}
@@ -424,21 +426,13 @@ public class ParcelRelationRepository {
     /* D：原件写入已移出 audit（document 的 /internal/documents/originals）；此处只保留受控引用 id。 */
     /** An unfinished run for this input: a second confirmation joins it instead of writing in parallel. */
     public UUID activeRun(TenantContext tenant,UUID input){
-        var rows=jdbc.queryForList("""
-            select id from audit_run where space=? and input_revision_id=? and status in ('QUEUED','RUNNING')
-            order by created_at desc limit 1
-            """,UUID.class,tenant.tenant(),input);
-        return rows.isEmpty()?null:rows.getFirst();
+        return runs.activeRun(tenant.tenant(),input);
     }
     public UUID latestRun(TenantContext tenant,UUID input){
-        var rows=jdbc.queryForList("""
-            select id from audit_run where space=? and input_revision_id=? order by created_at desc,id desc limit 1
-            """,UUID.class,tenant.tenant(),input);
-        return rows.isEmpty()?null:rows.getFirst();
+        return runs.latestRun(tenant.tenant(),input);
     }
     public int shipmentCount(TenantContext tenant,UUID input){
-        return jdbc.queryForObject("select count(*) from parcel_shipment_revision where space=? and input_revision_id=?",
-            Integer.class,tenant.tenant(),input);
+        return runs.shipmentCount(tenant.tenant(),input);
     }
     /**
      * Starts a QUEUED run that records the fixed input/contract/implementation digest.
@@ -448,14 +442,8 @@ public class ParcelRelationRepository {
             String implementation,int totalUnits,String kind){
         lockInput(tenant,input);
         UUID id=UUID.randomUUID();
-        var inserted=jdbc.queryForList("""
-                insert into audit_run(id,dataset_id,status,rule_version,as_of_date,initiated_by,space,input_revision_id,
-                 input_digest,implementation_id,total_units,request_actor,request_organization_role,request_kind)
-                values(?,?,'QUEUED',?,?,?,?,?,?,?,?,?,?,?)
-                on conflict(space,input_revision_id) where input_revision_id is not null
-                 and status in ('QUEUED','RUNNING') do nothing returning id
-                """,UUID.class,id,dataset,RULE_VERSION,asOf,actor,tenant.tenant(),input,inputDigest,implementation,totalUnits,
-                tenant.actor(),tenant.organizationRole(),kind);
+        var inserted=runs.insertRun(id,dataset,RULE_VERSION,asOf,actor,tenant.tenant(),input,inputDigest,implementation,
+            totalUnits,tenant.actor(),tenant.organizationRole(),kind);
         if(!inserted.isEmpty())return inserted.getFirst();
         UUID existing=activeRun(tenant,input);
         if(existing==null)throw new ConcurrentModificationException("复算任务状态已变化，请刷新后重试");
@@ -466,8 +454,7 @@ public class ParcelRelationRepository {
     }
     /** Stable input row is locked before any run row (creation and manual resume). */
     public void lockInput(TenantContext tenant,UUID input){
-        jdbc.queryForObject("select id from parcel_input_revision where space=? and id=? for update",
-            UUID.class,tenant.tenant(),input);
+        if(runs.lockInput(tenant.tenant(),input)==null)throw new org.springframework.dao.EmptyResultDataAccessException(1);
     }
     /** Called after the final source insert, within that same import transaction. */
     public void freezeRunInput(TenantContext tenant,UUID run){
@@ -484,16 +471,14 @@ public class ParcelRelationRepository {
                 throw new ConcurrentModificationException("当前已有不同输入依赖的复算任务，请完成或取消后重试");
             return;
         }
-        if(jdbc.update("update audit_run set input_manifest=?::jsonb where space=? and id=? and status='QUEUED' and input_manifest is null",
-                write(candidate),tenant.tenant(),run)!=1)
+        if(runs.freezeManifest(tenant.tenant(),run,write(candidate))!=1)
             throw new ConcurrentModificationException("批次状态已变化，请刷新后重试");
     }
     private com.fasterxml.jackson.databind.JsonNode manifest(TenantContext tenant,UUID input){
-        return parse(jdbc.queryForObject("select audit_reconciliation_manifest(?,?)::text",String.class,tenant.tenant(),input));
+        return parse(runs.manifest(tenant.tenant(),input));
     }
     private void lockManifest(TenantContext tenant,com.fasterxml.jackson.databind.JsonNode manifest){
-        jdbc.queryForObject("select audit_lock_reconciliation_resources(?,?::jsonb)",Object.class,
-            tenant.tenant(),write(manifest.path("resources")));
+        runs.lockManifest(tenant.tenant(),write(manifest.path("resources")));
     }
     public void verifyRunInput(TenantContext tenant,UUID run){
         var current=run(tenant,run);
@@ -506,24 +491,11 @@ public class ParcelRelationRepository {
         if(!expected.equals(manifest(tenant,(UUID)current.get("input_revision_id"))))
             throw new IllegalArgumentException("计算依赖已变化，不能沿用旧检查点；请重新复算");
         // D2：04-B 允许同 run 多次评估快照，因此不建全局唯一索引；正式发布前在此拒绝重复计价。
-        int duplicated=jdbc.queryForObject("""
-            select count(*) from (select charge_revision_id from charge_assessment
-             where space=? and run_id=? and charge_revision_id is not null
-             group by 1 having count(*)>1) duplicates
-            """,Integer.class,tenant.tenant(),run);
-        if(duplicated>0)
+        if(runs.duplicateChargeCount(tenant.tenant(),run)>0)
             throw new IllegalStateException("同一收费行在同次复算中被重复计价，已拒绝发布；请重新复算");
     }
     public Map<String,Object> run(TenantContext tenant,UUID run){
-        var rows=jdbc.queryForList("""
-            select r.id,r.input_revision_id,r.status,r.chunk_offset,r.total_units,r.fencing_token,r.lease_owner,
-             r.lease_expires_at,r.cancel_requested,r.error,r.input_digest,r.implementation_id,r.input_manifest::text,
-             r.request_actor,r.request_organization_role,r.request_kind,r.created_at,
-             r.started_at,r.finished_at,i.dataset_id,i.carrier,i.contract_number,d.sha256 as dataset_sha
-            from audit_run r join parcel_input_revision i on i.space=r.space and i.id=r.input_revision_id
-            join dataset d on d.space=i.space and d.id=i.dataset_id
-            where r.space=? and r.id=?
-            """,tenant.tenant(),run);
+        var rows=runs.run(tenant.tenant(),run);
         return rows.isEmpty()?null:rows.getFirst();
     }
     /** Locks the run row for the chunk transaction; the caller verifies the fencing token. */

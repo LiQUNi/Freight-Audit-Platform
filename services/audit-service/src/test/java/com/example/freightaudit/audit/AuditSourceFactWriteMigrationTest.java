@@ -81,8 +81,10 @@ class AuditSourceFactWriteMigrationTest {
         var jdbc=new JdbcTemplate(scoped);
         var imports=template.getMapper(ImportMapper.class);
         relations=new ParcelRelationRepository(jdbc,tx,template.getMapper(RelationQueryMapper.class),
-            template.getMapper(SourceFactMapper.class));
-        store=new AuditStore(jdbc,ObservationRegistry.create(),template.getMapper(AuditQueryMapper.class),imports);
+            template.getMapper(SourceFactMapper.class),
+            template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class));
+        store=new AuditStore(jdbc,ObservationRegistry.create(),template.getMapper(AuditQueryMapper.class),imports,
+            template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class));
         uploads=new ParcelImportApplicationService(store,imports);
     }
     @AfterEach void close(){

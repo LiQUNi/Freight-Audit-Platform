@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.reconciliation.mapper.DispatchMapper">
+
+  <!-- P4-A：调度请求语句；行锁、容量短锁与 0/1 行语义与原 JDBC 一致。 -->
+
+  <select id="existing" resultType="java.util.LinkedHashMap">
+    select * from reconciliation_dispatch where space=#{space} and run_id=#{run} and state in ('READY','CLAIMED')
+    order by generation desc limit 1 for update
+  </select>
+
+  <select id="transportDead" resultType="java.lang.Boolean">
+    select exists(select 1 from reconciliation_outbox where space=#{space} and dispatch_id=#{dispatch} and status='DEAD')
+  </select>
+
+  <select id="lockCapacity" flushCache="true" useCache="false" resultType="java.lang.Object">
+    select audit_lock_dispatch_capacity(#{space})
+  </select>
+
+  <select id="readyCount" resultType="long">
+    select count(*) from reconciliation_dispatch where space=#{space} and state in ('READY','CLAIMED')
+  </select>
+
+  <!-- generation 由同 run 的历史最大值单调递增；唯一约束 (space,run_id,generation) 兜底。 -->
+  <insert id="insertDispatch" flushCache="true">
+    insert into reconciliation_dispatch(space,id,run_id,generation,actor,organization_role,trigger_kind)
+    select #{space},#{id},#{run},coalesce(max(generation),0)+1,#{actor},#{role},#{kind}
+    from reconciliation_dispatch where space=#{space} and run_id=#{run}
+  </insert>
+
+  <update id="queueRun" flushCache="true">
+    update audit_run set status='QUEUED',lease_owner=null,lease_expires_at=null,error=null,finished_at=null
+    where space=#{space} and id=#{run}
+  </update>
+</mapper>

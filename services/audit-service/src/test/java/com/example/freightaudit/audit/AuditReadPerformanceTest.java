@@ -125,7 +125,8 @@ class AuditReadPerformanceTest {
                 var zh=new ChineseLabels();
                 var clock=Clock.fixed(Instant.parse("2026-10-20T00:00:00Z"),ZoneId.of("Asia/Shanghai"));
                 var store=new AuditStore(jdbc,ObservationRegistry.create(),template.getMapper(AuditQueryMapper.class),
-                    template.getMapper(com.example.freightaudit.audit.ingestion.mapper.ImportMapper.class));
+                    template.getMapper(com.example.freightaudit.audit.ingestion.mapper.ImportMapper.class),
+                    template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class));
                 var queue=new QueueRepository(template.getMapper(QueueQueryMapper.class),tx,zh,clock);
                 var alerts=new AlertRepository(jdbc,new SimpleMeterRegistry(),template.getMapper(AlertQueryMapper.class));
                 var legacyQueue=new AuditQueryMigrationTest.LegacyQueueOracle(jdbc,tx,zh,clock);

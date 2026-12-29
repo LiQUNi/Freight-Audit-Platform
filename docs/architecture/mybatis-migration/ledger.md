@@ -8,7 +8,7 @@
 | P1 | 事务/RLS | P0 PASSED | PASSED（P01–P06 未验，见工作卡） | P1-A/B/C 工作卡；`reports/.../P1-{A,C}/20261229*/`；本地提交 `2c5d92d` |
 | P2 | 普通查询/身份/文档 | P1 PASSED | PASSED（出口根 verify BUILD SUCCESS，20261229T023500Z） | 见小批次 / 无 |
 | P3 | 收费事实/合同 | P2 PASSED | PASSED（P3-A/B/C 全部通过，出口根 verify BUILD SUCCESS，20261229T033500Z） | 见小批次 / P3-C 提交待补录 |
-| P4 | 复算/调度 | P3 PASSED | NOT_STARTED | NOT_RUN / 无 |
+| P4 | 复算/调度 | P3 PASSED | IN_PROGRESS | P4-A PASSED（见小批次） / 无 |
 | P5 | 资金与准入 | P4 PASSED | NOT_STARTED | NOT_RUN / 无 |
 | P6 | 兼容/最终交付 | P5 PASSED | NOT_STARTED | NOT_RUN / 无 |
 
@@ -28,8 +28,8 @@
 | P2-D | PASSED | [工作卡](work-cards/P2-D.md)；document 发布器/队列/信封 nonce 三组 Mapper；document 42 运行 0 失败 1 跳过；交付失败重试/幂等/队列/RLS 通过；`reports/.../P2-D/20261229T023000Z/` | P2-02、P2-03 / 已提交 `85af30b` |
 | P3-A | PASSED | [工作卡](work-cards/P3-A.md)；五组 Mapper/XML 迁移合同/附件/收件箱/账单候选/关系查询；audit 62 运行 0 失败 1 跳过；等价/锁/CAS/RLS/错误语义通过；`reports/.../P3-A/20261229T025500Z/` | P3-01、P3-02 / 已提交 `6ed10f2` |
 | P3-B | PASSED | [工作卡](work-cards/P3-B.md)；SourceFactMapper/ImportMapper 迁移导入/源事实/调整写；audit 64 运行 0 失败 1 跳过；等价/幂等/修订/状态 CAS/RLS 通过；`reports/.../P3-B/20261229T030200Z/` | P3-01、P3-03 / 已提交 `360dec2` |
-| P3-C | PASSED | [工作卡](work-cards/P3-C.md)；集合 SQL/TypeHandler/500 行分块 + P3-04 对账；audit 66 运行 0 失败 2 跳过（性能守卫）；批量/读性能 P01/P02/P06 达标；`reports/.../P3-C/20261229T032500Z/` | P3-03、P3-04 / 待提交 |
-| P4-A | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P3-C | PASSED | [工作卡](work-cards/P3-C.md)；集合 SQL/TypeHandler/500 行分块 + P3-04 对账；audit 66 运行 0 失败 2 跳过（性能守卫）；批量/读性能 P01/P02/P06 达标；`reports/.../P3-C/20261229T032500Z/` | P3-03、P3-04 / 已提交 `06fc417` |
+| P4-A | PASSED | [工作卡](work-cards/P4-A.md)；RunMapper/DispatchMapper 18 语句迁移 run 生命周期/闭包/调度提交；新用例 4 + 受影响回归 20 运行 0 失败；`reports/.../P4-A/20261229T133000Z/` | P4-01 / 待提交 |
 | P4-B | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
 | P4-C | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
 | P4-D | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
@@ -53,7 +53,11 @@
 - P3 全部完成（PASSED）：P3-A `6ed10f2`、P3-B `360dec2`、P3-C 待提交（SHA 于下一次正常文档提交补录）；根 reactor `clean verify -Daudit.testcontainers=true` BUILD SUCCESS，总耗时 11:44（legacy-host 207/8 跳过、document 43/1 跳过、identity 23/0、audit 66/2 跳过、dispute 34/1 跳过、gateway 6/0，合计 379 运行 0 失败 12 跳过）；证据 `reports/.../P3-exit/20261229T033500Z/`；P3-03/P3-04 对账与 P01/P02/P06 性能证据见 `reports/.../P3-C/20261229T032500Z/`。
 - 环境结论：Testcontainers 必须在沙箱外运行（沙箱内无法连接 Docker，是环境限制非代码失败）；实际解析 Testcontainers 2.0.5 / mybatis 3.5.19 / mybatis-spring 4.1.0。
 - 未 push；未操作既有 `audit-v3-03-c-pg`、用户 8086/8087 或在用库；无模型调用与真实外发。
-- 详细工作卡见 P3-C；按用户「03完成后停止」指令，下一动作：等待用户授权 P4（`phases/P4-reconciliation/plan.md`），未授权前不启动 P4。
+- P3-C 提交 SHA 补录：`06fc417`（feat(audit): migrate source fact batch operations to MyBatis (P3-C)）。
+- 2026-12-29 用户授权「完整授权04，05阶段开发，04开发完成后自动进入05阶段开发，05阶段开发完成后停止」；base HEAD `06fc417`，分支 `v3/mybatis-migration`。
+- P4-A PASSED（本批）：RunMapper 12 + DispatchMapper 6 语句迁移 run 生命周期/输入闭包/调度提交；`AuditRunLifecycleMigrationTest` 4/4 + 受影响回归 20 运行 0 失败；证据 `reports/.../P4-A/20261229T133000Z/`。
+- 环境说明：本机 Docker Desktop 引擎需 `docker desktop start` 启动且启动后会短暂退出，测试命令均在启动后立即执行；未操作任何用户容器/库（`docker ps` 为空）。
+- 下一动作：P4-B（claim RETURNING、lockRun、dispatch claim/claimed）。
 
 
 ## 历史规划检查（保留）

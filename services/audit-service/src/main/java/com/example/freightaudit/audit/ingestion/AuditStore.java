@@ -21,9 +21,11 @@ public class AuditStore {
     private final ObservationRegistry observations;
     private final AuditQueryMapper queries;
     private final com.example.freightaudit.audit.ingestion.mapper.ImportMapper imports;
+    private final com.example.freightaudit.audit.reconciliation.mapper.RunMapper runs;
     public AuditStore(JdbcTemplate jdbc,ObservationRegistry observations,AuditQueryMapper queries,
-            com.example.freightaudit.audit.ingestion.mapper.ImportMapper imports) {
-        this.jdbc=jdbc;this.observations=observations;this.queries=queries;this.imports=imports;
+            com.example.freightaudit.audit.ingestion.mapper.ImportMapper imports,
+            com.example.freightaudit.audit.reconciliation.mapper.RunMapper runs) {
+        this.jdbc=jdbc;this.observations=observations;this.queries=queries;this.imports=imports;this.runs=runs;
     }
     public JdbcTemplate jdbc() { return jdbc; }
     /** 只使用已复核身份（信封复核后的线程绑定）或已登记的后台租户；没有回退来源。 */
@@ -40,7 +42,7 @@ public class AuditStore {
     }
     private final ThreadLocal<String> workerSpace=new ThreadLocal<>();
     public void requireRun(UUID run) {
-        jdbc.queryForObject("select r.id from audit_run r join dataset d on d.id=r.dataset_id where r.id=? and d.space=?",UUID.class,run,space());
+        if(runs.requireRun(space(),run)==null)throw new EmptyResultDataAccessException(1);
     }
     public static String hash(byte[] bytes) {
         try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)); }

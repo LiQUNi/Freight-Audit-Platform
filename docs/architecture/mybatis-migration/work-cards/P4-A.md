@@ -1,0 +1,45 @@
+# 工作卡 P4-A 复算查询、任务提交与输入闭包
+
+- 阶段/批次ID、状态：P4 / P4-A；**PASSED**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「完整授权04，05阶段开发，04开发完成后自动进入05阶段开发，05阶段开发完成后停止」。含 P4/P5 各批及门禁后逐文件本地提交；push/merge/tag/release、真实实例部署、真实外发、付费模型、用户 8086/8087 与在用库操作**未**授权。
+- 分支/base HEAD：`v3/mybatis-migration` / `06fc417`（P3-C 本地提交）。用户保护未提交内容 `docs/v3/ledger.md`(M)、`docs/v3/handoff/mybatis-migration-audit.md`(??)、`docs/v3/handoff/docker-storage-recovery-20261229.md`(??) 不覆盖、不暂存、不清理。
+- 阶段前置：P3 PASSED（P3-A `6ed10f2`、P3-B `360dec2`、P3-C `06fc417`，根 reactor `clean verify` BUILD SUCCESS 20261229T033500Z）。P4-01 本批负责，P4-02～06 由 B～F 覆盖。
+- 业务问题/真实入口→调用者→事务/SQL/下游：
+  - `ParcelRelationImportService.confirm/recalculate/resume` → `prepareRun` → `relations.startRun`（`parcel_input_revision` 行锁 + `insert ... on conflict (space,input_revision_id) where status in ('QUEUED','RUNNING') do nothing returning id`）；同 input 并发只允许一个合法 active run，已存在时按 inputDigest/implementation 比对，不一致抛 `ConcurrentModificationException`。
+  - `freezeRunInput` → `audit_reconciliation_manifest` + `audit_lock_reconciliation_resources` 顺序锁（input 行锁 → manifest 资源锁），`update ... where status='QUEUED' and input_manifest is null`（CAS，0 行即状态变化）。
+  - `verifyRunInput` → 重新计算 manifest 与冻结快照比对 + 重复计价检测（`charge_assessment` 同 run 同 charge_revision 计数），供 `claim`/`dispatch.request`/最终发布前调用。
+  - `ReconciliationDispatchRepository.request` → `TenantTransactions.write`（非只读事务）内：`relations.run` → `lockInput` → `lockRun` → active run 冲突计数 → 既有 dispatch `for update` → `audit_lock_dispatch_capacity`（void，短锁 nowait）→ READY/CLAIMED 容量 <1000 → `insert ... select coalesce(max(generation),0)+1` → `update audit_run set status='QUEUED'...` → `relations.event`。`reconciliation_outbox` 行由数据库触发器 `dispatch_outbox` 在同事务自动创建，Java 侧不重复 INSERT。
+  - `AuditStore.requireRun`（J0504）：`audit_run` join `dataset` 校验租户，零行抛 `EmptyResultDataAccessException`（HTTP 404 语义），被 `InternalAuditQueryController`/`InternalAuditRunController` 调用。
+- 本批输入/输出、状态/错误/超时/幂等语义：入参为已复核 `TenantContext`/run/input/dataset UUID；输出与原 JDBC 完全一致（UUID/行数/Map 列名与小写类型）；`startRun` 冲突返回既有 run 或抛 `ConcurrentModificationException`；`freezeRunInput`/`verifyRunInput` 保持锁序（input→resources）与 0/1 行语义；`request` 保持 `lock_timeout='500ms'` 短锁、容量上限 1000、generation 单调与 outbox 触发器同事务。不新增写路径、不改状态机/金额/币种/API 契约。
+- 数据 owner/受影响契约版本与消费者：audit 拥有 `audit_run`、`parcel_input_revision`、`reconciliation_dispatch`、`reconciliation_outbox`、`reconciliation_resource_lock`、`reconciliation_dispatch_capacity`、`audit_event`、`charge_assessment`（只读计数）；不改跨服务契约/信封/DTO。
+- 允许文件（显式清单）：
+  - `docs/architecture/mybatis-migration/ledger.md`、`work-cards/P4-A.md`
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/reconciliation/mapper/RunMapper.java`（新）
+  - `services/audit-service/src/main/resources/mappers/RunMapper.xml`（新）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/reconciliation/mapper/DispatchMapper.java`（新）
+  - `services/audit-service/src/main/resources/mappers/DispatchMapper.xml`（新）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/reconciliation/ParcelRelationRepository.java`（仅 J0587–J0596 区间方法）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/reconciliation/ReconciliationDispatchRepository.java`（仅 `request` 的 J0646–J0653 语句）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/ingestion/AuditStore.java`（仅 `requireRun`）
+  - `services/audit-service/src/test/java/com/example/freightaudit/audit/AuditRunLifecycleMigrationTest.java`（新，真实 PG 非 owner 运行账号）
+  - 因构造参数新增而机械更新的既有测试（仅改注入 Mapper，不改断言）：`AuditRunAuthorityTest`、`AuditSourceFactMigrationTest`、`AuditSourceFactWriteMigrationTest`、`AuditSourceFactBatchMigrationTest`、`AuditSourceFactBatchPerformanceTest`、`AuditQueryMigrationTest`、`AuditReadPerformanceTest`
+- 排除项：不改 claim/commitChunk/completeRun/cancel/fail/recover/finish/outbox 语句（B～E）；不改迁移/表结构/触发器/RLS/角色授权；不改信封/Session/CSRF；不改 API 路径与错误码；不改 legacy-host。
+- 白名单外必要修复：`ParcelRelationRepository`/`ReconciliationDispatchRepository`/`AuditStore` 构造参数新增 Mapper，导致 7 个既有测试的实例化语句必须同步补 Mapper（失败断言不存在，属编译必要最小修复；未改任何断言或样本）。
+- 全局不变量、spec 验收 ID 及映射：P4-01（R06/R08）：同 input 并发提交唯一合法 active run、源 facts/manifest 与锁序不变、dispatch INSERT 与 outbox 触发器同事务、旧发布值可见。P4-02～06 由后续批覆盖。
+- AUTH/FIN 决策状态：不改变身份/权限/资金/准入语义；无待用户决定项。
+- 隔离环境：Testcontainers 临时 `postgres:16-alpine`（沙箱外运行，结束自动删除）；运行账号非 owner/nosuperuser/nobypassrls；不操作既有容器、用户 8086/8087 或在用库；无模型调用、无真实外发、未读真实凭据。
+- 基线/失败反例及原始输入：原 JDBC 语句保留为测试 oracle；反例含同 input 二次 `startRun` 返回同一 run（不同 digest 则并发异常）、`freezeRunInput` 二次调用幂等/不同 manifest 拒绝、dispatch 同 run 重复 request 返回既有 READY id、已有 QUEUED run 时 `request` 抛并发异常、跨租户 RLS 零行。
+- 实施步骤：RunMapper/DispatchMapper 语句 → 三个类改调 Mapper → 等价/并发/RLS 测试 → audit 定向测试 → P4-A 证据/台账/工作卡 → 逐文件提交。
+- 回退：仅替换 SQL 执行层；回退为恢复原 JDBC 语句；无 schema/数据变更。
+- 退出条件：P4-01 证据齐全；定向测试与受影响回归通过；证据与源码一致；未达则记录并修复/停工。
+- 实际执行记录（2026-12-29，PASSED）：
+  - `RunMapper`/`RunMapper.xml`：`requireRun/activeRun/latestRun/shipmentCount/conflictingActiveRuns/insertRun/lockInput/manifest/lockManifest/freezeManifest/duplicateChargeCount/run` 12 条语句；`insertRun` 用 `<select ... returning id>` 保留 `on conflict do nothing` + 单语句返回；`run` 以 `input_manifest::text` 输出与原 JDBC Map 同列名/类型。
+  - `DispatchMapper`/`DispatchMapper.xml`：`existing(…for update)/transportDead/lockCapacity/readyCount/insertDispatch/queueRun` 6 条；`insertDispatch` 为 `insert ... select coalesce(max(generation),0)+1`，outbox 仍由数据库触发器同事务创建（Java 不重复写）。
+  - 三个类改调 Mapper：`ParcelRelationRepository`（J0587–J0596 与 `verifyRunInput`/`manifest`/`lockManifest`）、`ReconciliationDispatchRepository.request`（J0646–J0653）、`AuditStore.requireRun`（J0504，零行转 `EmptyResultDataAccessException`）。
+  - 测试分母与结果（沙箱外，真实 PG 16，非 owner/nosuperuser/nobypassrls 运行账号）：
+    - `AuditRunLifecycleMigrationTest` 4/4 通过（4.6s）：同摘要重复提交复用 active run、不同摘要 `ConcurrentModificationException`、唯一 active run 计数=1；冻结幂等（第二次不改清单）、manifest version=1、同 charge_revision 重复计价被 `verifyRunInput` 拒绝；dispatch 请求幂等 + generation=1 + outbox 1 行 + `RECONCILIATION_DISPATCH_REQUESTED` 事件；`DEAD` 后非法 `trigger_kind` 整事务回滚（dispatch 行数不变、outbox 不增加）；跨租户 `requireRun`/`lockInput`/`lockRun` 零行与 404，缺身份抛 `AccessDeniedException`。
+    - 受影响回归 24 运行 0 失败 0 跳过：`AuditRunAuthorityTest` 4、`AuditSourceFactMigrationTest` 5、`AuditSourceFactWriteMigrationTest` 2、`AuditSourceFactBatchMigrationTest` 1、`AuditQueryMigrationTest` 4、`AuditPersistenceWiringTest` 4、本批新用例 4。
+    - 证据 `reports/v3-microservices/mybatis-migration/P4-A/20261229T133000Z/{env.txt,p4a-targeted-tests.log}`。
+  - 未验项：容量 1000 上限与 `P0207` 短锁冲突路径未单独构造（函数未改、由既有 04 验证覆盖）；性能基线属 P4-06（P4-F）；未跑浏览器/隔离升级。
+- Git：已逐文件暂存并本地提交（禁止 `git add .`/`-A`；用户保护文件未暂存）。
+- 下一动作：实施本批语句与测试。

@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.reconciliation.mapper.RunMapper">
+
+  <!-- P4-A：run 生命周期读/建/闭包；列名与排序与原 JDBC 语句一致，jsonb 以 ::text 输出。 -->
+
+  <select id="requireRun" resultType="java.util.UUID">
+    select r.id from audit_run r join dataset d on d.id=r.dataset_id where r.id=#{run} and d.space=#{space}
+  </select>
+
+  <select id="activeRun" resultType="java.util.UUID">
+    select id from audit_run where space=#{space} and input_revision_id=#{input} and status in ('QUEUED','RUNNING')
+    order by created_at desc limit 1
+  </select>
+
+  <select id="latestRun" resultType="java.util.UUID">
+    select id from audit_run where space=#{space} and input_revision_id=#{input}
+    order by created_at desc,id desc limit 1
+  </select>
+
+  <select id="shipmentCount" resultType="int">
+    select count(*) from parcel_shipment_revision where space=#{space} and input_revision_id=#{input}
+  </select>
+
+  <select id="conflictingActiveRuns" resultType="int">
+    select count(*) from audit_run where space=#{space} and input_revision_id=#{input} and id&lt;&gt;#{run}
+     and status in ('QUEUED','RUNNING')
+  </select>
+
+  <!-- 单语句 on conflict 保持唯一 active run 语义；0 行表示既有 run 需按摘要比对。 -->
+  <select id="insertRun" flushCache="true" useCache="false" resultType="java.util.UUID">
+    insert into audit_run(id,dataset_id,status,rule_version,as_of_date,initiated_by,space,input_revision_id,
+     input_digest,implementation_id,total_units,request_actor,request_organization_role,request_kind)
+    values(#{id},#{dataset},'QUEUED',#{ruleVersion},#{asOf},#{actor},#{space},#{input},#{inputDigest},
+     #{implementation},#{totalUnits},#{requestActor},#{requestRole},#{requestKind})
+    on conflict(space,input_revision_id) where input_revision_id is not null
+     and status in ('QUEUED','RUNNING') do nothing returning id
+  </select>
+
+  <select id="lockInput" resultType="java.util.UUID">
+    select id from parcel_input_revision where space=#{space} and id=#{input} for update
+  </select>
+
+  <select id="manifest" resultType="java.lang.String">
+    select audit_reconciliation_manifest(#{space},#{input})::text
+  </select>
+
+  <!-- 依赖资源短锁（函数内部 lock_timeout=500ms、按资源键排序、for update nowait）。 -->
+  <select id="lockManifest" flushCache="true" useCache="false" resultType="java.lang.Object">
+    select audit_lock_reconciliation_resources(#{space},#{resources}::jsonb)
+  </select>
+
+  <update id="freezeManifest" flushCache="true">
+    update audit_run set input_manifest=#{manifest}::jsonb
+    where space=#{space} and id=#{run} and status='QUEUED' and input_manifest is null
+  </update>
+
+  <select id="duplicateChargeCount" resultType="int">
+    select count(*) from (select charge_revision_id from charge_assessment
+     where space=#{space} and run_id=#{run} and charge_revision_id is not null
+     group by 1 having count(*)&gt;1) duplicates
+  </select>
+
+  <select id="run" resultType="java.util.LinkedHashMap">
+    select r.id,r.input_revision_id,r.status,r.chunk_offset,r.total_units,r.fencing_token,r.lease_owner,
+     r.lease_expires_at,r.cancel_requested,r.error,r.input_digest,r.implementation_id,r.input_manifest::text,
+     r.request_actor,r.request_organization_role,r.request_kind,r.created_at,
+     r.started_at,r.finished_at,i.dataset_id,i.carrier,i.contract_number,d.sha256 as dataset_sha
+    from audit_run r join parcel_input_revision i on i.space=r.space and i.id=r.input_revision_id
+    join dataset d on d.space=i.space and d.id=i.dataset_id
+    where r.space=#{space} and r.id=#{run}
+  </select>
+</mapper>
