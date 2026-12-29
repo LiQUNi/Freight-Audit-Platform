@@ -48,6 +48,8 @@ abstract class DisputeTestSupport {
     static final Map<String,Guard> GUARDS=new ConcurrentHashMap<>();
     static volatile boolean auditDown=false;
     static volatile boolean bindDown=false;
+    /** 非空时 /bind 直接返回该状态码，用于验证业务拒绝（4xx）触发的建案补偿路径。 */
+    static volatile Integer bindFailStatus=null;
     static HttpServer stub;
     static int stubPort;
 
@@ -90,7 +92,7 @@ abstract class DisputeTestSupport {
 
     static void reset(){
         ASSESSMENTS.clear();RESULTS.clear();ELIGIBLE.clear();GUARDS.clear();
-        auditDown=false;bindDown=false;
+        auditDown=false;bindDown=false;bindFailStatus=null;
     }
 
     private static void handle(HttpExchange exchange) throws IOException{
@@ -162,6 +164,7 @@ abstract class DisputeTestSupport {
 
     private static void bind(HttpExchange exchange,String path,String body) throws IOException{
         if(bindDown){fail(exchange,503,"AUDIT_UNAVAILABLE","audit 不可达");return;}
+        if(bindFailStatus!=null){fail(exchange,bindFailStatus,"CLAIM_HELD","强制绑定业务拒绝");return;}
         String claimKey=path.substring("/internal/audit/claims/".length(),path.length()-"/bind".length());
         JsonNode request=Json.parse(body);
         var guard=byClaim(claimKey);

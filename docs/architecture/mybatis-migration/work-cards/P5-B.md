@@ -1,0 +1,42 @@
+# 工作卡 P5-B dispute 建案与绑定重试
+
+- 阶段/批次ID、状态：P5 / P5-B；**PASSED**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「完整授权04，05阶段开发，04开发完成后自动进入05阶段开发，05阶段开发完成后停止」。含门禁后逐文件本地提交；push/merge/tag/release、真实实例部署、真实外发、付费模型、用户 8086/8087 与在用库操作**未**授权。
+- 分支/base HEAD：`v3/mybatis-migration` / `3f0da28`（P5-A 本地提交）。用户保护未提交内容（`docs/v3/ledger.md`、`docs/v3/handoff/*`）不覆盖/不暂存/不清理。
+- 阶段前置：P5-A PASSED（audit 准入/源变更 Mapper 等价，audit 全量 89 运行 0 失败）。
+- 业务问题/真实入口→调用者→事务/SQL/下游：
+  - `InternalDisputeController` → `CaseRepository.create`：audit 快照 → acquire（远端锁收费行/源版本）→ 本地同事务写 `dispute_case`(DRAFT,RELATION,RUNTIME)、`case_allocation`(RESERVED)、`claim_binding`(PENDING_BIND)+`binding_work`、`CASE_CREATED` 事件 → bind；503 留 `PENDING_BIND` 由后台重试，业务拒绝走补偿取消。
+  - `CaseRepository.compensateBindFailure`：`dispute_case`→CANCELLED（DRAFT 条件）、`case_allocation`→RELEASED（RESERVED 条件）、绑定→RELEASE_PENDING、`CASE_CANCELLED`(compensation) 事件，随后尽量释放远端许可。
+  - `CaseRepository.requireAdmission`（送审前 BOUND 校验）与 `status` 读。
+  - `ClaimBindingRepository`：byAttempt/byClaim/byCase/insert(PENDING_BIND+work)/markBound/markReleasePending/markReleased/clearWork/pending/spacesWithPending/event。
+  - `BindingRetryWorker.retrySpace`：逐空间 PENDING_BIND→BOUND、RELEASE_PENDING→RELEASED，第 5xx 整空间推迟，最后清理空待办。
+- 本批输入/输出、状态/错误/超时/幂等语义：
+  - 同 `attemptKey` 重发返回同一案件（`existing=true`、`binding=BOUND`）；案件取消后重放生成新 attemptKey（`a:{assessment}:{uuid}`）。
+  - 绑定 4xx → 补偿取消并抛出原错误；5xx → 返回 `binding=PENDING_BIND` 不伪造成功；释放失败保留 RELEASE_PENDING。
+  - `binding_work` 只在仍有 PENDING_BIND/RELEASE_PENDING 时保留；`spacesWithPending` 仍是全局枚举（无租户上下文，仅空间标识）。
+  - 事件 actor/space、金额/币种与 `snapshot_hash` 语义不变。
+- 数据 owner/受影响契约版本与消费者：dispute 拥有 `dispute_case`、`case_allocation`、`claim_binding`、`binding_work`、`dispute_event`；不改 audit 契约、不改 HTTP 路径/错误码。
+- 允许文件（显式清单）：
+  - `docs/architecture/mybatis-migration/ledger.md`、`work-cards/P5-B.md`
+  - 新增 `domain/mapper/CaseWriteMapper.java`、`resources/mappers/CaseWriteMapper.xml`（6 语句，P5-C/D 继续扩展）
+  - 新增 `domain/mapper/ClaimBindingMapper.java`、`resources/mappers/ClaimBindingMapper.xml`（11 语句）
+  - 新增 `domain/mapper/EventWriteMapper.java`、`resources/mappers/EventWriteMapper.xml`（`dispute_event` 写入唯一 owner，P5-B～D 共用）
+  - `domain/CaseRepository.java`（建案/补偿/准入读/status/event 改调 Mapper；其余语句留待 P5-C/D）
+  - `domain/ClaimBindingRepository.java`（去掉 JdbcTemplate）、`domain/BindingRetryWorker.java`（去掉 JdbcTemplate）
+  - 测试：新增 `CaseBindingMigrationTest`；机械补构造参数 `CaseQueryMigrationTest`、`DisputeReadPerformanceTest`；`DisputeTestSupport` 增加 `bindFailStatus` 开关（默认 null 不改变既有行为，用于覆盖 4xx 补偿路径）
+- 排除项：不改迁移/表结构、不改 audit 契约、不改状态机（P5-C）与金额/冲正（P5-D）语句、不改绑定协议与重试间隔。
+- 白名单外必要修复：`DisputeTestSupport` 新增可选 `bindFailStatus`（原测试无 4xx 绑定失败覆盖，补偿路径不能验证）；两个直连构造 `CaseRepository` 的测试补 Mapper 参数（未改断言）。
+- 全局不变量、spec 验收 ID 及映射：P5-01（F01–F03 跨服务准入、重试不重复案件、PENDING 不能正式准入）、P5-04（远端超时恢复路径）；资金与状态机语义不变。
+- AUTH/FIN 决策状态：不改身份/金额语义；无待决项。
+- 隔离环境：Testcontainers `postgres:16-alpine`；identity/audit 用进程内 HTTP stub（契约 1.0），金额与案件事实落真实库；无真实外发/模型/用户实例操作。
+- 基线/失败反例：原 JDBC 语句为 oracle；反例含同 attempt 重发不重复建案/占用、取消后重放新 key、绑定 4xx 补偿（案件 CANCELLED + 占用 RELEASED + 准入释放）、5xx 留 PENDING_BIND 后台收敛、待办清理、准入缺失时送审 409。
+- 实施步骤：Mapper 语句 → 三处仓库/Worker 改调 → P5-B 定向测试 → dispute 全量回归 → 证据/台账 → 逐文件提交。
+- 回退：仅替换执行通道；无 schema/数据变更，回退即回到 `3f0da28` 已测源码树。
+- 退出条件：P5-01/P5-04 相关证据齐全；定向 + dispute 全量回归通过。
+- 实际执行记录（PASSED）：
+  - 定向分母：`CaseBindingMigrationTest` 5/5（9.51s，attempt2；attempt1 因测试内未同步释放占用导致“可建案金额为 0”，已修正测试夹具为模拟真实取消释放）。
+  - dispute 全量回归：**39 运行 0 失败 1 跳过**（性能守卫），含 `DisputeBindingRetryTest` 3/3、`DisputeCaseWorkflowTest` 6/6、`DisputeAdmissionCompetitionTest` 3/3、`DisputeSettlementCompetitionTest` 4/4、`DisputePersistenceWiringTest` 4/4、`DisputeLegacyRecoveryTest` 3/3；BUILD SUCCESS。
+  - 证据：`reports/v3-microservices/mybatis-migration/P5-B/20261229T183500Z/{env.txt,p5b-targeted.log,p5b-targeted-2.log,p5b-dispute-suite.log}`。
+  - 未验项：真实 audit 服务（非 stub）跨服务链路、真实 RabbitMQ、浏览器链路、隔离升级/回退、真实并发压测（属 P5-E/后续阶段）。
+- Git：逐文件暂存后本地提交（未 `git add .`/`-A`）。
+- 下一动作：P5-C（案件状态机与 LegacyCase 迁移）。

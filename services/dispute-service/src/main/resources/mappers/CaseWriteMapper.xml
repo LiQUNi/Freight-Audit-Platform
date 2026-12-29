@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.dispute.domain.mapper.CaseWriteMapper">
+
+  <!-- P5-B：建案与绑定失败补偿；状态/金额/占用条件逐字保留。 -->
+  <insert id="insertCase" flushCache="true">
+    insert into dispute_case(id,status,version,space,case_source,currency,claim_amount,title,created_by,
+     tracking_snapshot,updated_at,evidence_digest,origin)
+    values(#{id}, 'DRAFT',0,#{space}, 'RELATION',#{currency},#{amount},#{title},#{actor},
+     #{tracking},now(),#{digest}, 'RUNTIME')
+  </insert>
+
+  <insert id="insertAllocation" flushCache="true">
+    insert into case_allocation(id,space,case_id,difference_id,amount,state) values(#{id},#{space},#{caseId},#{differenceId},#{amount},'RESERVED')
+  </insert>
+
+  <update id="cancelDraft" flushCache="true">
+    update dispute_case set status='CANCELLED',returned_reason=#{reason},version=version+1,updated_at=now()
+    where space=#{space} and id=#{caseId} and status='DRAFT'
+  </update>
+
+  <update id="releaseReservedAllocations" flushCache="true">
+    update case_allocation set state='RELEASED' where space=#{space} and case_id=#{caseId} and state='RESERVED'
+  </update>
+
+  <select id="caseStatus" resultType="java.lang.String">
+    select status from dispute_case where space=#{space} and id=#{caseId}
+  </select>
+
+  <select id="admissionBindings" resultType="java.util.LinkedHashMap">
+    select claim_key,source_version from claim_binding
+    where space=#{space} and case_id=#{caseId} and state&lt;&gt;'RELEASED' order by created_at
+  </select>
+</mapper>

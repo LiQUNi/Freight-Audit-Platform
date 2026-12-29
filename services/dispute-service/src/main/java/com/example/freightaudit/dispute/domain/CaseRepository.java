@@ -3,6 +3,8 @@ package com.example.freightaudit.dispute.domain;
 import com.example.freightaudit.dispute.Json;
 import com.example.freightaudit.dispute.auditremote.AuditAuthorityClient;
 import com.example.freightaudit.dispute.domain.mapper.CaseQueryMapper;
+import com.example.freightaudit.dispute.domain.mapper.CaseWriteMapper;
+import com.example.freightaudit.dispute.domain.mapper.EventWriteMapper;
 import com.example.freightaudit.dispute.security.AccessDeniedException;
 import com.example.freightaudit.dispute.security.DisputeApiException;
 import com.example.freightaudit.dispute.security.TenantContext;
@@ -25,9 +27,12 @@ public class CaseRepository {
     private final AuditAuthorityClient audit;
     private final ClaimBindingRepository bindings;
     private final CaseQueryMapper queries;
+    private final CaseWriteMapper writes;
+    private final EventWriteMapper events;
     public CaseRepository(JdbcTemplate db,TenantTransactions transactions,AuditAuthorityClient audit,
-            ClaimBindingRepository bindings,CaseQueryMapper queries){
+            ClaimBindingRepository bindings,CaseQueryMapper queries,CaseWriteMapper writes,EventWriteMapper events){
         this.db=db;this.transactions=transactions;this.audit=audit;this.bindings=bindings;this.queries=queries;
+        this.writes=writes;this.events=events;
     }
 
     /* ---------- 读模型 ---------- */
@@ -216,14 +221,9 @@ public class CaseRepository {
             if(requested.compareTo(limit)>0)
                 throw new IllegalArgumentException("建案金额超过剩余可分配差额（最多 "+limit.toPlainString()+" 元）");
             UUID id=UUID.randomUUID(),allocation=UUID.randomUUID();
-            db.update("""
-                insert into dispute_case(id,status,version,space,case_source,currency,claim_amount,title,created_by,
-                 tracking_snapshot,updated_at,evidence_digest,origin)
-                values(?, 'DRAFT',0,?, 'RELATION',?,?,?,?,?,now(),?, 'RUNTIME')
-                """,id,tenant.tenant(),currency,requested,cleanTitle,tenant.actor(),
+            writes.insertCase(id,tenant.tenant(),currency,requested,cleanTitle,tenant.actor(),
                 source.path("trackingNormalized").asText(""),snapshotHash);
-            db.update("insert into case_allocation(id,space,case_id,difference_id,amount,state) values(?,?,?,?,?,'RESERVED')",
-                allocation,tenant.tenant(),id,differenceId,requested);
+            writes.insertAllocation(allocation,tenant.tenant(),id,differenceId,requested);
             bindings.insert(tenant,claimKey,attemptKeyFinal,id,allocation,guardVersion,guardToken);
             event(tenant,"CASE_CREATED",id.toString(),Map.of("assessment",assessmentId.toString(),
                 "difference",differenceId.toString(),"amount",requested.toPlainString(),"currency",currency,
@@ -253,12 +253,8 @@ public class CaseRepository {
 
     private void compensateBindFailure(TenantContext tenant,UUID caseId,String claimKey,String reason){
         transactions.write(tenant,()->{
-            db.update("""
-                update dispute_case set status='CANCELLED',returned_reason=?,version=version+1,updated_at=now()
-                where space=? and id=? and status='DRAFT'
-                """,reason,tenant.tenant(),caseId);
-            db.update("update case_allocation set state='RELEASED' where space=? and case_id=? and state='RESERVED'",
-                tenant.tenant(),caseId);
+            writes.cancelDraft(tenant.tenant(),caseId,reason);
+            writes.releaseReservedAllocations(tenant.tenant(),caseId);
             bindings.markReleasePending(tenant,claimKey,"建案绑定失败，释放准入");
             event(tenant,"CASE_CANCELLED",caseId.toString(),Map.of("reason",reason,"compensation",true));
             return null;
@@ -329,10 +325,7 @@ public class CaseRepository {
 
     /** 迁移前的 RELATION 案件没有本地 claim_binding，沿用原审批语义；运行期案件必须 BOUND。 */
     private void requireAdmission(TenantContext tenant,UUID caseId){
-        var rows=db.queryForList("""
-            select claim_key,source_version from claim_binding
-            where space=? and case_id=? and state<>'RELEASED' order by created_at
-            """,tenant.tenant(),caseId);
+        var rows=writes.admissionBindings(tenant.tenant(),caseId);
         if(rows.isEmpty())throw DisputeApiException.conflict("缺少索赔准入绑定，请取消后重新建案");
         for(var row:rows){
             var guard=audit.query(tenant,String.valueOf(row.get("claim_key")));
@@ -693,8 +686,7 @@ public class CaseRepository {
             BigDecimal.class,tenant.tenant(),id));
     }
     private String status(TenantContext tenant,UUID id){
-        var rows=db.queryForList("select status from dispute_case where space=? and id=?",String.class,tenant.tenant(),id);
-        return rows.isEmpty()?null:rows.getFirst();
+        return writes.caseStatus(tenant.tenant(),id);
     }
     private static void requireRelation(Map<String,Object> row){
         if(!"RELATION".equals(row.get("case_source")))
@@ -760,8 +752,7 @@ public class CaseRepository {
         if(value.precision()>18)throw new IllegalArgumentException(label+"过大");
     }
     private void event(TenantContext tenant,String action,String id,Object detail){
-        db.update("insert into dispute_event(actor,action,resource_id,detail,space) values(?,?,?,?::jsonb,?)",
-            tenant.actor(),action,id,Json.write(detail),tenant.tenant());
+        events.insert(tenant.tenant(),tenant.actor(),action,id,Json.write(detail));
     }
     /** 来源证据摘要：规范化字段后 SHA-256，用于迁移对账与核查快照未被改写。 */
     static String snapshotHash(JsonNode source){
