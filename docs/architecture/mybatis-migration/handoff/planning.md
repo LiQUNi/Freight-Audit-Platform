@@ -12,3 +12,15 @@
 
 
 - 文档核查：21/21 阶段文件、29/29 批次、923/923 J ID，plan 与 06 重复/缺失/不一致均 0；本地 Markdown 链接无缺失；git diff --check 通过。只证明文档一致性，不证明运行时正确性。
+
+## P0–P6 实施交接（2026-12-29 收口）
+
+- 用户授权：2026-12-29「授权 P6 阶段开发」（含门禁后逐文件本地提交）；同日用户选择「收口 P6 并交接」。**未**授权 push/merge/tag/release、真实实例部署、真实外发、付费模型、用户 8086/8087 与在用库操作。
+- 分支/HEAD：`v3/mybatis-migration`；P6 本地提交 P6-A `b8bdc7c`、P6-B `63bf616`、P6-C `c558ce5`、P6-D `cdc857d`、P6-E 见下一次文档提交补录。base 为 P5 出口 commit。
+- 交付结果：全部 923 个 J ID 归属批次的业务读写已由各服务自有 MyBatis Mapper 承担；legacy-host Mapper 402 条语句短名全局唯一；audit-service 258 条（240 唯一，15 个跨命名空间同名属 P2–P5 既有约定，本批未加重名）。业务类 JDBC 命中 0，仅余白名单（`RuntimeDatabaseGuard`、`RuntimeDatabaseProvisioner`、legacy+audit+dispute 的 `TenantDataSource`、四服务 `DatabaseRoleCheck`、MyBatis 工厂配置与 8 个 JDBC 类型处理器、`AuditBatchMapper` 注释）。
+- 回归：根 reactor `.\mvnw.cmd -B -o clean verify "-Daudit.testcontainers=true"` → 7/7 SUCCESS，合计 425 运行 / 0 失败 / 0 错误 / 12 跳过（legacy-host 216/8、document 43/1、identity 23/0、audit 89/2、dispute 48/1、gateway 6/0）；相对 P5 出口仅 legacy-host +9（P6 新增定向测试），零回归。证据 `reports/v3-microservices/mybatis-migration/P6-E/20261229T103208Z/`（reports/work 不入 Git）。
+- 未验项（如实登记，不标通过）：spec P6-04 的「真实普通账号浏览器复验」未执行——需启动隔离实例，属真实环境动作；P6 未改 HTTP 契约/页面/授权语义，P2/P3/P5 出口的普通账号浏览器证据对应同一契约。
+- 关键语义保持：金额 BigDecimal/两位小数、差额临时占用与核销余额、分权禁止自审、版本 CAS、`for update`/`skip locked`/`returning`、500 票分块与 checkpoint 原子提交、租约/fencing、RLS 与同租户复合关联、RabbitMQ outbox 幂等、Redis 配额 fail-closed 均未放宽；无表结构/迁移/RLS/函数/HTTP 契约变更。
+- Git 与保护文件：仅逐文件 stage 本批允许文件；`docs/v3/ledger.md`（用户修改）与 `docs/v3/handoff/*`（未跟踪）全程未暂存、未清理、未覆盖。
+- 回退：P6 无 schema/数据变更，可回退到任一前序同源已测 commit；回退后需按该 commit 的证据重跑受影响模块。
+- 下一动作：等待用户就“真实实例/浏览器复验”“是否 push/合并”“是否新建后续阶段（仓库无 P7，roadmap 仅 P0–P6）”给出明确授权。

@@ -1,0 +1,31 @@
+# 工作卡 P6-E 整体回归、性能、回退与交接
+
+- 阶段/批次ID、状态：P6 / P6-E；**IN_PROGRESS**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「授权 P6 阶段开发」。含门禁后逐文件本地提交；push/merge/tag/release、真实实例部署、真实外发、付费模型、用户 8086/8087 与在用库操作**未**授权。
+- 分支/base HEAD：`v3/mybatis-migration` / `cdc857d`（P6-D 本地提交）。用户保护未提交内容（`docs/v3/ledger.md`、`docs/v3/handoff/*`）不覆盖/不暂存/不清理。
+- 阶段前置：P6-A/B/C/D PASSED（legacy-host 216/8 跳过；audit-service 89/2 跳过）。
+- 业务问题/真实入口→调用者→事务/SQL/下游：本批不新增业务改动，只做交付门禁：根 reactor 全模块离线回归（含真实 PG/Rabbit/Redis Testcontainers）、同源性能门槛测试、回退路径核对（本地 commit 可回退到前一同源已测构建）、台账/交接与 Git 检查。
+- 本批输入/输出、状态/错误/超时/幂等语义：不改任何业务语义；只产出回归结果、证据与文档。
+- 数据 owner、受影响契约版本与消费者：无变化。
+- 允许文件（显式清单）：
+  - `docs/architecture/mybatis-migration/ledger.md`、`work-cards/P6-E.md`、`handoff/**`（mybatis-migration 自己的交接目录，若存在）
+  - 仅在回归失败时的必要最小修复（先记录失败断言→调用链→必要性→最小范围→补测）
+- 排除项：不改表结构/迁移/RLS/函数/角色授权；不改 HTTP 契约；不改测试断言；不启动用户 8086/8087 实例；不做真实外发/付费模型/远端推送。
+- 白名单外必要修复：无预期。
+- 全局不变量、spec 验收 ID 及映射：P6-04（全量交付：T/G/R/F/Q/P 全组离线回归、真实组件、故障、隔离升级/回退、同源性能，保留分母与失败）、P6-05（交接与 Git：文件与证据 hash、READY_TO_COMMIT/本地 commit/SHA 检查）。
+- AUTH/FIN 决策状态：无授权/金额语义变化；无待决项。
+- 隔离环境：根 reactor `clean verify` + Testcontainers（postgres:16-alpine / redis:7 / RabbitMQ，随模块既有夹具）；不操作用户容器/库。
+- 基线/失败反例：P3/P4/P5 阶段出口的分母（legacy-host 207/8、document 43/1、identity 23/0、audit、dispute、gateway 6/0）作为对照；P6 后 legacy-host 已增至 216、audit 89。
+- 实施步骤：根 reactor `.\mvnw.cmd -B -o clean verify "-Daudit.testcontainers=true"` → 汇总各模块分母/失败/跳过 → 与阶段出口对照 → 证据（日志+各模块 surefire）→ 台账/交接 → 逐文件提交。
+- 回退：本批无源码变更；回退路径为回到 `cdc857d`（P6-D）或任一前序已测 commit，schema 未变更故无数据回退动作。
+- 退出条件：P6-04/P6-05 证据齐全；全模块 0 失败；未执行项如实登记。
+- 实际执行记录、tested源/构建/证据hash（执行后填写）：
+  - 2026-12-29 根 reactor `.\mvnw.cmd -B -o clean verify "-Daudit.testcontainers=true"` → **BUILD SUCCESS（7/7 模块 SUCCESS）**。
+  - 分母：legacy-host 216/0/0/8、document-service 43/0/0/1、identity-service 23/0/0/0、audit-service 89/0/0/2、dispute-service 48/0/0/1、gateway 6/0/0/0；合计 **run=425、fail=0、err=0、skip=12**。
+  - 与 P5 阶段出口对照：legacy-host 207→216（+9，正好等于 P6-A 4 + P6-B 2 + P6-C 3 的新增定向测试），document 43/1、identity 23/0、gateway 6/0 分母不变，零回归。
+  - 全仓零残留重扫：业务类 JDBC 命中 0，余项全部为批准白名单（`RuntimeDatabaseGuard`、`RuntimeDatabaseProvisioner`、legacy 与 audit/dispute 服务 `TenantDataSource`、四服务 `DatabaseRoleCheck`、MyBatis 工厂配置、8 个 JDBC 类型处理器、`AuditBatchMapper` 注释）。
+  - 回退：本批无源码/schema 变更，回退即回到任一前序同源已测 commit（`cdc857d`/`c558ce5`/`63bf616`/`b8bdc7c`），无数据回退动作。
+  - **未验项（如实登记，不标通过）**：spec P6-04 的“真实普通账号浏览器复验”本批未执行——需启动隔离实例，属真实环境动作且用户 8086/8087 实例不可用；P6 未改 HTTP 契约/页面/授权语义，P2/P3/P5 阶段出口的普通账号浏览器证据仍对应同一契约。
+  - 证据：`reports/v3-microservices/mybatis-migration/P6-E/20261229T103208Z/`（`summary.txt`、`reactor-verify.log` sha256 `de5a410330c234dad644735eb0ecd9440ad35cc6ffe3fb766f2e2b72ef699010`、`surefire-{legacy-host,document,identity,audit,dispute,gateway}/`）。
+- Git暂存文件清单、门禁、实际commit或未提交说明：仅逐文件暂存本工作卡允许文件；用户保护文件未暂存未清理；本地提交见 git log。
+- 下一动作/交接：P6 阶段出口评审；如需真实实例部署/浏览器复验，等待用户单独授权。
