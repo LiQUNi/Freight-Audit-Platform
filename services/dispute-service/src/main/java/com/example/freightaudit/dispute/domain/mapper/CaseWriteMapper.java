@@ -67,4 +67,58 @@ public interface CaseWriteMapper {
 
     int closeCase(@Param("space") String space,@Param("caseId") UUID caseId,@Param("version") long version,
             @Param("reason") String reason);
+
+    /* ---------- P5-D 回执、到账、冲正与差额 ---------- */
+
+    List<Map<String,Object>> decisionByCase(@Param("space") String space,@Param("caseId") UUID caseId);
+
+    int insertDecision(@Param("space") String space,@Param("caseId") UUID caseId,
+            @Param("reference") String reference,@Param("accepted") java.math.BigDecimal accepted,
+            @Param("rejected") java.math.BigDecimal rejected,@Param("reason") String reason,
+            @Param("actor") String actor);
+
+    int markInProgress(@Param("space") String space,@Param("caseId") UUID caseId);
+
+    List<Map<String,Object>> entryByReference(@Param("space") String space,@Param("reference") String reference);
+
+    int insertEntry(@Param("id") UUID id,@Param("space") String space,@Param("caseId") UUID caseId,
+            @Param("reference") String reference,@Param("amount") java.math.BigDecimal amount,
+            @Param("reversalOf") UUID reversalOf,@Param("actor") String actor,@Param("note") String note);
+
+    java.math.BigDecimal paidSum(@Param("space") String space,@Param("caseId") UUID caseId);
+
+    List<Map<String,Object>> lockEntry(@Param("space") String space,@Param("caseId") UUID caseId,
+            @Param("entryId") UUID entryId);
+
+    int reversalCount(@Param("space") String space,@Param("entryId") UUID entryId);
+
+    int reopenForReversal(@Param("space") String space,@Param("caseId") UUID caseId,@Param("reason") String reason);
+
+    Map<String,Object> lockDifference(@Param("space") String space,@Param("differenceId") UUID differenceId);
+
+    List<Map<String,Object>> differenceForObligation(@Param("space") String space,@Param("line") UUID line,
+            @Param("obligation") String obligation);
+
+    int differenceCountForLine(@Param("space") String space,@Param("line") UUID line);
+
+    int insertDifference(@Param("id") UUID id,@Param("space") String space,@Param("line") UUID line,
+            @Param("obligation") String obligation,@Param("currency") String currency,
+            @Param("difference") java.math.BigDecimal difference,@Param("reason") String reason,
+            @Param("assessmentId") UUID assessmentId,@Param("actor") String actor,
+            @Param("chargeRevisionId") UUID chargeRevisionId,@Param("revision") Integer revision,
+            @Param("feeCode") String feeCode,@Param("originalAmount") java.math.BigDecimal originalAmount,
+            @Param("statementNumber") String statementNumber,@Param("externalLineId") String externalLineId,
+            @Param("shipmentId") UUID shipmentId,@Param("trackingNormalized") String trackingNormalized,
+            @Param("identityStatus") String identityStatus,@Param("sourceVersion") long sourceVersion,
+            @Param("snapshotHash") String snapshotHash);
+
+    java.math.BigDecimal differenceAmount(@Param("space") String space,@Param("differenceId") UUID differenceId);
+
+    java.math.BigDecimal differenceUsed(@Param("space") String space,@Param("differenceId") UUID differenceId,
+            @Param("exclude") UUID exclude);
+
+    java.math.BigDecimal lineConfirmed(@Param("space") String space,@Param("line") UUID line);
+
+    java.math.BigDecimal lineUsed(@Param("space") String space,@Param("line") UUID line,
+            @Param("exclude") UUID exclude);
 }

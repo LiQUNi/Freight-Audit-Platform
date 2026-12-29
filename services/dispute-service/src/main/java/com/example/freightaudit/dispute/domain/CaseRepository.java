@@ -12,7 +12,6 @@ import com.example.freightaudit.dispute.security.TenantTransactions;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.math.BigDecimal;
 import java.util.*;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 /**
@@ -22,16 +21,15 @@ import org.springframework.stereotype.Repository;
  */
 @Repository
 public class CaseRepository {
-    private final JdbcTemplate db;
     private final TenantTransactions transactions;
     private final AuditAuthorityClient audit;
     private final ClaimBindingRepository bindings;
     private final CaseQueryMapper queries;
     private final CaseWriteMapper writes;
     private final EventWriteMapper events;
-    public CaseRepository(JdbcTemplate db,TenantTransactions transactions,AuditAuthorityClient audit,
+    public CaseRepository(TenantTransactions transactions,AuditAuthorityClient audit,
             ClaimBindingRepository bindings,CaseQueryMapper queries,CaseWriteMapper writes,EventWriteMapper events){
-        this.db=db;this.transactions=transactions;this.audit=audit;this.bindings=bindings;this.queries=queries;
+        this.transactions=transactions;this.audit=audit;this.bindings=bindings;this.queries=queries;
         this.writes=writes;this.events=events;
     }
 
@@ -413,8 +411,7 @@ public class CaseRepository {
         validateMoney(accepted,"认可金额");
         return transactions.write(tenant,()->{
             var row=lockCase(tenant,id);
-            var prior=db.queryForList("select reference,accepted,rejected,reason from carrier_decision where space=? and case_id=?",
-                tenant.tenant(),id);
+            var prior=writes.decisionByCase(tenant.tenant(),id);
             if(!prior.isEmpty()){
                 var p=prior.getFirst();
                 if(reference.equals(p.get("reference"))&&accepted.compareTo(CaseRows.bd(p.get("accepted")))==0
@@ -427,14 +424,8 @@ public class CaseRepository {
             BigDecimal claim=CaseRows.bd(row.get("claim"));
             if(accepted.compareTo(claim)>0)throw new IllegalArgumentException("认可金额不能超过申诉金额");
             BigDecimal rejected=claim.subtract(accepted);
-            db.update("""
-                insert into carrier_decision(case_id,space,reference,accepted,rejected,reason,actor)
-                values(?,?,?,?,?,?,?)
-                """,id,tenant.tenant(),cleanReference,accepted,rejected,cleanNote,tenant.actor());
-            changed(db.update("""
-                update dispute_case set status='IN_PROGRESS',version=version+1,updated_at=now()
-                where space=? and id=? and status in ('REGISTERED','DISPUTE_SENT')
-                """,tenant.tenant(),id));
+            writes.insertDecision(tenant.tenant(),id,cleanReference,accepted,rejected,cleanNote,tenant.actor());
+            changed(writes.markInProgress(tenant.tenant(),id));
             event(tenant,"DECISION",id.toString(),Map.of("accepted",accepted.toPlainString(),
                 "rejected",rejected.toPlainString(),"currency",row.get("currency")));
             return Map.of("ok",true);
@@ -451,12 +442,10 @@ public class CaseRepository {
             var row=lockCase(tenant,id);
             if(!"IN_PROGRESS".equals(row.get("status")))
                 throw new IllegalArgumentException("只有处理中案件可以登记到账；已结案请先冲正重开");
-            var decision=db.queryForList("select accepted from carrier_decision where space=? and case_id=?",
-                tenant.tenant(),id);
+            var decision=writes.decisionByCase(tenant.tenant(),id);
             if(decision.isEmpty())throw new IllegalArgumentException("需先记录最终回执");
             BigDecimal accepted=CaseRows.bd(decision.getFirst().get("accepted"));
-            var prior=db.queryForList("select case_id,amount,reversal_of,note from refund_entry where space=? and reference=?",
-                tenant.tenant(),reference);
+            var prior=writes.entryByReference(tenant.tenant(),reference);
             if(!prior.isEmpty()){
                 var p=prior.getFirst();
                 if(id.equals(p.get("case_id"))&&p.get("reversal_of")==null
@@ -467,10 +456,7 @@ public class CaseRepository {
             BigDecimal paid=paid(tenant,id);
             if(paid.add(amount).compareTo(accepted)>0)
                 throw new IllegalArgumentException("本次到账超过认可金额的待核销余额");
-            db.update("""
-                insert into refund_entry(id,space,case_id,reference,amount,reversal_of,actor,note)
-                values(?,?,?,?,?,null,?,?)
-                """,UUID.randomUUID(),tenant.tenant(),id,cleanReference,amount,tenant.actor(),cleanNote);
+            writes.insertEntry(UUID.randomUUID(),tenant.tenant(),id,cleanReference,amount,null,tenant.actor(),cleanNote);
             event(tenant,"REFUND",id.toString(),Map.of("reference",cleanReference,"amount",amount.toPlainString(),
                 "currency",row.get("currency")));
             return Map.of("ok",true);
@@ -487,8 +473,7 @@ public class CaseRepository {
             var row=lockCase(tenant,id);
             if(!Set.of("IN_PROGRESS","CLOSED").contains(row.get("status")))
                 throw new IllegalArgumentException("只有处理中或已结案案件可以冲正");
-            var prior=db.queryForList("select case_id,amount,reversal_of,note from refund_entry where space=? and reference=?",
-                tenant.tenant(),reference);
+            var prior=writes.entryByReference(tenant.tenant(),reference);
             if(!prior.isEmpty()){
                 var p=prior.getFirst();
                 if(id.equals(p.get("case_id"))&&entryId.equals(p.get("reversal_of"))
@@ -496,29 +481,21 @@ public class CaseRepository {
                     return Map.of("duplicate",true);
                 throw new ConcurrentModificationException("流水已使用，不能分配两次");
             }
-            var entries=db.queryForList("select id,amount from refund_entry where space=? and case_id=? and id=? for update",
-                tenant.tenant(),id,entryId);
+            var entries=writes.lockEntry(tenant.tenant(),id,entryId);
             if(entries.isEmpty())throw DisputeApiException.notFound("原到账流水不存在");
             var entry=entries.getFirst();
             BigDecimal original=CaseRows.bd(entry.get("amount"));
             if(original.signum()<=0)throw new IllegalArgumentException("只能冲正正数到账流水");
             if(amount.compareTo(original)>0)throw new IllegalArgumentException("冲正金额不能超过原到账金额");
-            int reversed=db.queryForObject("select count(*) from refund_entry where space=? and reversal_of=?",
-                Integer.class,tenant.tenant(),entryId);
+            int reversed=writes.reversalCount(tenant.tenant(),entryId);
             if(reversed>0)throw new ConcurrentModificationException("该到账流水已经冲正");
             BigDecimal paid=paid(tenant,id);
             if(paid.subtract(amount).signum()<0)throw new IllegalArgumentException("冲正后净到账不能为负数");
             boolean reopen="CLOSED".equals(row.get("status"));
-            db.update("""
-                insert into refund_entry(id,space,case_id,reference,amount,reversal_of,actor,note)
-                values(?,?,?,?,?,?,?,?)
-                """,UUID.randomUUID(),tenant.tenant(),id,cleanReference,amount.negate(),entryId,tenant.actor(),cleanNote);
+            writes.insertEntry(UUID.randomUUID(),tenant.tenant(),id,cleanReference,amount.negate(),entryId,
+                tenant.actor(),cleanNote);
             if(reopen){
-                changed(db.update("""
-                    update dispute_case set status='IN_PROGRESS',reopened_at=now(),reopen_reason=?,
-                     closed_at=null,close_reason=null,version=version+1,updated_at=now()
-                    where space=? and id=? and status='CLOSED'
-                    """,cleanNote,tenant.tenant(),id));
+                changed(writes.reopenForReversal(tenant.tenant(),id,cleanNote));
                 event(tenant,"CASE_REOPENED",id.toString(),Map.of("reason",cleanNote,"reversal",entryId.toString()));
             }
             event(tenant,"REVERSAL",id.toString(),Map.of("entry",entryId.toString(),"reference",cleanReference,
@@ -534,8 +511,7 @@ public class CaseRepository {
             if(!"IN_PROGRESS".equals(row.get("status")))
                 throw new IllegalArgumentException("只有处理中案件可以结案");
             requireVersion(row,version);
-            var decision=db.queryForList("select accepted from carrier_decision where space=? and case_id=?",
-                tenant.tenant(),id);
+            var decision=writes.decisionByCase(tenant.tenant(),id);
             if(decision.isEmpty())throw new IllegalArgumentException("没有最终回执不能结案");
             BigDecimal accepted=CaseRows.bd(decision.getFirst().get("accepted"));
             BigDecimal paid=paid(tenant,id);
@@ -574,32 +550,25 @@ public class CaseRepository {
         return row;
     }
     private Map<String,Object> lockDifference(TenantContext tenant,UUID id){
-        return db.queryForMap("select * from confirmed_difference where space=? and id=? for update",tenant.tenant(),id);
+        var row=writes.lockDifference(tenant.tenant(),id);
+        if(row==null)throw new org.springframework.dao.EmptyResultDataAccessException(1);
+        return row;
     }
     private UUID confirmedDifference(TenantContext tenant,UUID line,String obligation,UUID assessmentId,
             BigDecimal difference,String currency,String reason,JsonNode source,String snapshotHash){
-        var rows=db.queryForList("""
-            select id,currency,confirmed_amount from confirmed_difference
-            where space=? and charge_line_id=? and obligation_key=? for update
-            """,tenant.tenant(),line,obligation);
+        var rows=writes.differenceForObligation(tenant.tenant(),line,obligation);
         if(!rows.isEmpty()){
             var row=rows.getFirst();
             if(!Objects.equals(currency,row.get("currency")))
                 throw new IllegalArgumentException("确认差额币种与当前收费不一致");
             return (UUID)row.get("id");
         }
-        int other=db.queryForObject("select count(*) from confirmed_difference where space=? and charge_line_id=?",
-            Integer.class,tenant.tenant(),line);
+        int other=writes.differenceCountForLine(tenant.tenant(),line);
         if(other>0)throw new IllegalArgumentException("该收费已按其他异常类别确认差额，同一笔金额不能重复建案");
         UUID id=UUID.randomUUID();
-        db.update("""
-            insert into confirmed_difference(id,space,charge_line_id,obligation_key,currency,confirmed_amount,version,
-             reason,assessment_id,confirmed_by,charge_revision_id,charge_revision_no,fee_code,original_amount,
-             statement_number,external_line_id,shipment_id,tracking_normalized,identity_status,source_version,
-             snapshot_hash,origin)
-            values(?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'RUNTIME')
-            """,id,tenant.tenant(),line,obligation,currency,difference,reason,assessmentId,tenant.actor(),
-            uuidOrNull(source,"chargeRevisionId"),source.path("revision").isNumber()?source.path("revision").asInt():null,
+        writes.insertDifference(id,tenant.tenant(),line,obligation,currency,difference,reason,assessmentId,
+            tenant.actor(),uuidOrNull(source,"chargeRevisionId"),
+            source.path("revision").isNumber()?source.path("revision").asInt():null,
             source.path("feeCode").asText(""),
             source.hasNonNull("originalAmount")?new BigDecimal(source.path("originalAmount").asText()):null,
             source.path("statementNumber").asText(""),source.path("externalLineId").asText(""),
@@ -608,28 +577,16 @@ public class CaseRepository {
         return id;
     }
     private BigDecimal allocationLimit(TenantContext tenant,UUID line,UUID differenceId,UUID exclude){
-        var difference=db.queryForMap("select confirmed_amount from confirmed_difference where space=? and id=?",
-            tenant.tenant(),differenceId);
-        BigDecimal differenceUsed=CaseRows.bd(db.queryForObject("""
-            select coalesce(sum(amount),0) from case_allocation
-            where space=? and difference_id=? and state in ('RESERVED','REGISTERED') and (?::uuid is null or id<>?::uuid)
-            """,BigDecimal.class,tenant.tenant(),differenceId,exclude,exclude));
-        BigDecimal lineConfirmed=CaseRows.bd(db.queryForObject("""
-            select coalesce(sum(confirmed_amount),0) from confirmed_difference where space=? and charge_line_id=?
-            """,BigDecimal.class,tenant.tenant(),line));
-        BigDecimal lineUsed=CaseRows.bd(db.queryForObject("""
-            select coalesce(sum(ca.amount),0) from case_allocation ca
-            join confirmed_difference d on d.space=ca.space and d.id=ca.difference_id
-            where ca.space=? and d.charge_line_id=? and ca.state in ('RESERVED','REGISTERED')
-             and (?::uuid is null or ca.id<>?::uuid)
-            """,BigDecimal.class,tenant.tenant(),line,exclude,exclude));
-        BigDecimal perDifference=CaseRows.bd(difference.get("confirmed_amount")).subtract(differenceUsed);
+        BigDecimal differenceAmount=writes.differenceAmount(tenant.tenant(),differenceId);
+        BigDecimal differenceUsed=CaseRows.bd(writes.differenceUsed(tenant.tenant(),differenceId,exclude));
+        BigDecimal lineConfirmed=CaseRows.bd(writes.lineConfirmed(tenant.tenant(),line));
+        BigDecimal lineUsed=CaseRows.bd(writes.lineUsed(tenant.tenant(),line,exclude));
+        BigDecimal perDifference=CaseRows.bd(differenceAmount).subtract(differenceUsed);
         BigDecimal perLine=lineConfirmed.subtract(lineUsed);
         return (perDifference.compareTo(perLine)<0?perDifference:perLine).max(BigDecimal.ZERO);
     }
     private BigDecimal paid(TenantContext tenant,UUID id){
-        return CaseRows.bd(db.queryForObject("select coalesce(sum(amount),0) from refund_entry where space=? and case_id=?",
-            BigDecimal.class,tenant.tenant(),id));
+        return CaseRows.bd(writes.paidSum(tenant.tenant(),id));
     }
     private String status(TenantContext tenant,UUID id){
         return writes.caseStatus(tenant.tenant(),id);

@@ -79,7 +79,7 @@ class CaseQueryMigrationTest {
                 return eligibility;
             }
         };
-        repository=new CaseRepository(jdbc,tx,auditStub,null,template.getMapper(CaseQueryMapper.class),
+        repository=new CaseRepository(tx,auditStub,null,template.getMapper(CaseQueryMapper.class),
             template.getMapper(com.example.freightaudit.dispute.domain.mapper.CaseWriteMapper.class),
             template.getMapper(com.example.freightaudit.dispute.domain.mapper.EventWriteMapper.class));
         oracle=new Oracle(jdbc,tx);

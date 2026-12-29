@@ -98,7 +98,7 @@ class DisputeReadPerformanceTest {
                         return Json.MAPPER.createObjectNode().set("rows",Json.MAPPER.createArrayNode());
                     }
                 };
-                var repository=new CaseRepository(jdbc,tx,stub,null,template.getMapper(CaseQueryMapper.class),
+                var repository=new CaseRepository(tx,stub,null,template.getMapper(CaseQueryMapper.class),
                     template.getMapper(com.example.freightaudit.dispute.domain.mapper.CaseWriteMapper.class),
                     template.getMapper(com.example.freightaudit.dispute.domain.mapper.EventWriteMapper.class));
                 var oracle=new CaseQueryMigrationTest.Oracle(jdbc,tx);

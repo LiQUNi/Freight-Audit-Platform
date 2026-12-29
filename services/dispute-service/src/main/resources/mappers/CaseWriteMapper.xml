@@ -122,4 +122,90 @@
     update dispute_case set status='CLOSED',closed_at=now(),close_reason=#{reason},version=version+1,updated_at=now()
     where space=#{space} and id=#{caseId} and version=#{version} and status='IN_PROGRESS'
   </update>
+
+  <!-- P5-D：最终回执、到账/冲正、差额确认；行锁、幂等与金额守恒条件逐字保留。 -->
+  <select id="decisionByCase" resultType="java.util.LinkedHashMap">
+    select reference,accepted,rejected,reason from carrier_decision where space=#{space} and case_id=#{caseId}
+  </select>
+
+  <insert id="insertDecision" flushCache="true">
+    insert into carrier_decision(case_id,space,reference,accepted,rejected,reason,actor)
+    values(#{caseId},#{space},#{reference},#{accepted},#{rejected},#{reason},#{actor})
+  </insert>
+
+  <update id="markInProgress" flushCache="true">
+    update dispute_case set status='IN_PROGRESS',version=version+1,updated_at=now()
+    where space=#{space} and id=#{caseId} and status in ('REGISTERED','DISPUTE_SENT')
+  </update>
+
+  <select id="entryByReference" resultType="java.util.LinkedHashMap">
+    select case_id,amount,reversal_of,note from refund_entry where space=#{space} and reference=#{reference}
+  </select>
+
+  <insert id="insertEntry" flushCache="true">
+    insert into refund_entry(id,space,case_id,reference,amount,reversal_of,actor,note)
+    values(#{id},#{space},#{caseId},#{reference},#{amount},#{reversalOf},#{actor},#{note})
+  </insert>
+
+  <select id="paidSum" resultType="java.math.BigDecimal">
+    select coalesce(sum(amount),0) from refund_entry where space=#{space} and case_id=#{caseId}
+  </select>
+
+  <select id="lockEntry" resultType="java.util.LinkedHashMap">
+    select id,amount from refund_entry where space=#{space} and case_id=#{caseId} and id=#{entryId} for update
+  </select>
+
+  <select id="reversalCount" resultType="java.lang.Integer">
+    select count(*) from refund_entry where space=#{space} and reversal_of=#{entryId}
+  </select>
+
+  <update id="reopenForReversal" flushCache="true">
+    update dispute_case set status='IN_PROGRESS',reopened_at=now(),reopen_reason=#{reason},
+     closed_at=null,close_reason=null,version=version+1,updated_at=now()
+    where space=#{space} and id=#{caseId} and status='CLOSED'
+  </update>
+
+  <select id="lockDifference" resultType="java.util.LinkedHashMap">
+    select * from confirmed_difference where space=#{space} and id=#{differenceId} for update
+  </select>
+
+  <select id="differenceForObligation" resultType="java.util.LinkedHashMap">
+    select id,currency,confirmed_amount from confirmed_difference
+    where space=#{space} and charge_line_id=#{line} and obligation_key=#{obligation} for update
+  </select>
+
+  <select id="differenceCountForLine" resultType="java.lang.Integer">
+    select count(*) from confirmed_difference where space=#{space} and charge_line_id=#{line}
+  </select>
+
+  <insert id="insertDifference" flushCache="true">
+    insert into confirmed_difference(id,space,charge_line_id,obligation_key,currency,confirmed_amount,version,
+     reason,assessment_id,confirmed_by,charge_revision_id,charge_revision_no,fee_code,original_amount,
+     statement_number,external_line_id,shipment_id,tracking_normalized,identity_status,source_version,
+     snapshot_hash,origin)
+    values(#{id},#{space},#{line},#{obligation},#{currency},#{difference},0,#{reason},#{assessmentId},#{actor},
+     #{chargeRevisionId},#{revision},#{feeCode},#{originalAmount},#{statementNumber},#{externalLineId},
+     #{shipmentId},#{trackingNormalized},#{identityStatus},#{sourceVersion},#{snapshotHash},'RUNTIME')
+  </insert>
+
+  <select id="differenceAmount" resultType="java.math.BigDecimal">
+    select confirmed_amount from confirmed_difference where space=#{space} and id=#{differenceId}
+  </select>
+
+  <select id="differenceUsed" resultType="java.math.BigDecimal">
+    select coalesce(sum(amount),0) from case_allocation
+    where space=#{space} and difference_id=#{differenceId} and state in ('RESERVED','REGISTERED')
+     and (#{exclude}::uuid is null or id&lt;&gt;#{exclude}::uuid)
+  </select>
+
+  <select id="lineConfirmed" resultType="java.math.BigDecimal">
+    select coalesce(sum(confirmed_amount),0) from confirmed_difference where space=#{space} and charge_line_id=#{line}
+  </select>
+
+  <select id="lineUsed" resultType="java.math.BigDecimal">
+    select coalesce(sum(ca.amount),0) from case_allocation ca
+    join confirmed_difference d on d.space=ca.space and d.id=ca.difference_id
+    where ca.space=#{space} and d.charge_line_id=#{line} and ca.state in ('RESERVED','REGISTERED')
+     and (#{exclude}::uuid is null or ca.id&lt;&gt;#{exclude}::uuid)
+  </select>
 </mapper>
