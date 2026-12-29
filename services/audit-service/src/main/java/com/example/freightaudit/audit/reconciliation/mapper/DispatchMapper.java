@@ -23,4 +23,12 @@ public interface DispatchMapper {
             @Param("actor") String actor,@Param("role") String role,@Param("kind") String kind);
 
     int queueRun(@Param("space") String space,@Param("run") UUID run);
+
+    /* ---------- 领取（P4-B，J0654–J0655） ---------- */
+
+    /** 全局/租户调度占用的短事务互斥领取；函数内部 advisory lock 与 skip locked。 */
+    Map<String,Object> claim(@Param("owner") String owner);
+
+    /** 领取者复核：仅在自己仍持有未过期 claim 时返回 run 与输入。 */
+    Map<String,Object> claimed(@Param("space") String space,@Param("id") UUID id,@Param("owner") String owner);
 }

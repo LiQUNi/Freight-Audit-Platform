@@ -500,12 +500,9 @@ public class ParcelRelationRepository {
     }
     /** Locks the run row for the chunk transaction; the caller verifies the fencing token. */
     public Map<String,Object> lockRun(TenantContext tenant,UUID run){
-        return jdbc.queryForMap("""
-            select id,status,cancel_requested,fencing_token,chunk_offset,total_units,input_digest,
-             lease_owner,lease_expires_at,lease_expires_at>clock_timestamp() as lease_valid,
-             input_manifest->>'digest' as manifest_digest
-            from audit_run where space=? and id=? for update
-            """,tenant.tenant(),run);
+        var row=runs.lockRun(tenant.tenant(),run);
+        if(row==null)throw new org.springframework.dao.EmptyResultDataAccessException(1);
+        return row;
     }
     /**
      * Claims execution for one generation. A stale generation's lease cannot be renewed:
@@ -524,30 +521,20 @@ public class ParcelRelationRepository {
             throw new ConcurrentModificationException("该输入已有其他复算任务，请完成或取消后重试");
         if(Set.of("COMPLETED","CANCELLED").contains(current.get("status")))return null;
         verifyRunInput(tenant,run);
-        var rows=jdbc.query("""
-            update audit_run set status='RUNNING',fencing_token=fencing_token+1,lease_owner=?,
-             lease_expires_at=clock_timestamp()+(?*interval '1 second'),started_at=coalesce(started_at,now()),error=null,
-             request_actor=?,request_organization_role=?,request_kind=coalesce(?,request_kind),finished_at=null
-            where space=? and id=? and input_revision_id is not null
-             and (status in ('QUEUED','INTERRUPTED','FAILED')
-               or (status='RUNNING' and (lease_expires_at is null or lease_expires_at<clock_timestamp())))
-            returning fencing_token,chunk_offset,total_units,input_manifest->>'digest' as manifest_digest,request_kind
-            """,(rows2,index)->{
-                var values=new LinkedHashMap<String,Object>();
-                values.put("token",rows2.getLong("fencing_token"));
-                values.put("offset",rows2.getInt("chunk_offset"));
-                values.put("total",rows2.getInt("total_units"));
-                values.put("manifestDigest",rows2.getString("manifest_digest"));
-                values.put("requestKind",rows2.getString("request_kind"));
-                return values;
-            },owner,leaseSeconds,tenant.actor(),tenant.organizationRole(),requestedKind,tenant.tenant(),run);
+        var rows=runs.claim(tenant.tenant(),run,owner,leaseSeconds,tenant.actor(),tenant.organizationRole(),requestedKind);
         if(rows.isEmpty())return null;
         // Keep the dispatch claim horizon aligned with the configured run lease, not a fixed 600s.
-        jdbc.queryForObject("select audit_align_reconciliation_dispatch_claim(?,?)",Boolean.class,run,leaseSeconds);
+        runs.alignDispatchClaim(run,leaseSeconds);
         var claimed=rows.getFirst();
+        var values=new LinkedHashMap<String,Object>();
+        values.put("token",((Number)claimed.get("fencing_token")).longValue());
+        values.put("offset",((Number)claimed.get("chunk_offset")).intValue());
+        values.put("total",((Number)claimed.get("total_units")).intValue());
+        values.put("manifestDigest",claimed.get("manifest_digest"));
+        values.put("requestKind",claimed.get("request_kind"));
         event(tenant,"PARCEL_RELATION_EXECUTION_CLAIMED",run.toString(),Map.of(
-            "owner",owner,"token",claimed.get("token"),"kind",claimed.get("requestKind")));
-        return claimed;
+            "owner",owner,"token",values.get("token"),"kind",values.get("requestKind")));
+        return values;
         });
     }
     public int commitChunk(TenantContext tenant,UUID run,long token,String owner,int offset,int completed,int leaseSeconds){

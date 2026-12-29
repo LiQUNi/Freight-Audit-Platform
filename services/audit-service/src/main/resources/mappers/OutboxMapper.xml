@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.reconciliation.mapper.OutboxMapper">
+
+  <!-- P4-B：按消息内的 dispatch 定向领取；仍由数据库函数保证互斥、退避与租约。 -->
+  <select id="claimDispatch" flushCache="true" useCache="false" resultType="java.util.LinkedHashMap">
+    select * from audit_claim_reconciliation_dispatch_for(#{owner},#{dispatch})
+  </select>
+</mapper>

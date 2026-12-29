@@ -9,7 +9,11 @@ import org.springframework.stereotype.Repository;
 public class ReconciliationOutboxRepository {
     private final JdbcTemplate jdbc;
     private final TenantTransactions tx;
-    public ReconciliationOutboxRepository(JdbcTemplate jdbc,TenantTransactions tx){this.jdbc=jdbc;this.tx=tx;}
+    private final com.example.freightaudit.audit.reconciliation.mapper.OutboxMapper outboxes;
+    public ReconciliationOutboxRepository(JdbcTemplate jdbc,TenantTransactions tx,
+            com.example.freightaudit.audit.reconciliation.mapper.OutboxMapper outboxes){
+        this.jdbc=jdbc;this.tx=tx;this.outboxes=outboxes;
+    }
     public record Pending(String space,ReconciliationMessage message){}
     public Pending claim(String owner){
         var ids=jdbc.queryForList("select * from audit_claim_reconciliation_outbox(?)",owner);
@@ -37,8 +41,7 @@ public class ReconciliationOutboxRepository {
         return rows.isEmpty()?null:(String)rows.getFirst().get("space");
     }
     public Map<String,Object> claimDispatch(UUID id,String owner){
-        var rows=jdbc.queryForList("select * from audit_claim_reconciliation_dispatch_for(?,?)",owner,id);
-        return rows.isEmpty()?null:rows.getFirst();
+        return outboxes.claimDispatch(owner,id);
     }
     /** Capacity and execution retries persist the next wakeup before acknowledging delivery. */
     public void deferIfReady(String space,ReconciliationMessage m){

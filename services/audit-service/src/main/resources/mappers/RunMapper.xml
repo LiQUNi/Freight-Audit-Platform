@@ -70,4 +70,26 @@
     join dataset d on d.space=i.space and d.id=i.dataset_id
     where r.space=#{space} and r.id=#{run}
   </select>
+
+  <!-- P4-B：租约/交接。行锁与单语句 returning 保持原 JDBC 的 CAS 语义。 -->
+  <select id="lockRun" resultType="java.util.LinkedHashMap">
+    select id,status,cancel_requested,fencing_token,chunk_offset,total_units,input_digest,
+     lease_owner,lease_expires_at,lease_expires_at&gt;clock_timestamp() as lease_valid,
+     input_manifest-&gt;&gt;'digest' as manifest_digest
+    from audit_run where space=#{space} and id=#{run} for update
+  </select>
+
+  <select id="claim" flushCache="true" useCache="false" resultType="java.util.LinkedHashMap">
+    update audit_run set status='RUNNING',fencing_token=fencing_token+1,lease_owner=#{owner},
+     lease_expires_at=clock_timestamp()+(#{leaseSeconds}*interval '1 second'),started_at=coalesce(started_at,now()),error=null,
+     request_actor=#{actor},request_organization_role=#{role},request_kind=coalesce(#{kind,jdbcType=VARCHAR},request_kind),finished_at=null
+    where space=#{space} and id=#{run} and input_revision_id is not null
+     and (status in ('QUEUED','INTERRUPTED','FAILED')
+       or (status='RUNNING' and (lease_expires_at is null or lease_expires_at&lt;clock_timestamp())))
+    returning fencing_token,chunk_offset,total_units,input_manifest-&gt;&gt;'digest' as manifest_digest,request_kind
+  </select>
+
+  <select id="alignDispatchClaim" resultType="java.lang.Boolean">
+    select audit_align_reconciliation_dispatch_claim(#{run},#{leaseSeconds})
+  </select>
 </mapper>

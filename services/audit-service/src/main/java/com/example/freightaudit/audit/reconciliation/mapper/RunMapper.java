@@ -44,4 +44,17 @@ public interface RunMapper {
     int duplicateChargeCount(@Param("space") String space,@Param("run") UUID run);
 
     List<Map<String,Object>> run(@Param("space") String space,@Param("run") UUID run);
+
+    /* ---------- 领取与交接（P4-B，J0597–J0599） ---------- */
+
+    /** 行锁读取 run 的租约/fencing 列；零行由调用者抛 EmptyResultDataAccessException。 */
+    Map<String,Object> lockRun(@Param("space") String space,@Param("run") UUID run);
+
+    /** 单语句 `update ... returning` 领取执行权：旧 token/owner/过期租约都不满足条件即 0 行。 */
+    List<Map<String,Object>> claim(@Param("space") String space,@Param("run") UUID run,@Param("owner") String owner,
+            @Param("leaseSeconds") int leaseSeconds,@Param("actor") String actor,@Param("role") String role,
+            @Param("kind") String kind);
+
+    /** 领取成功后把调度 claim 视野与本次 run 租约对齐（数据库函数，租户内校验）。 */
+    Boolean alignDispatchClaim(@Param("run") UUID run,@Param("leaseSeconds") int leaseSeconds);
 }

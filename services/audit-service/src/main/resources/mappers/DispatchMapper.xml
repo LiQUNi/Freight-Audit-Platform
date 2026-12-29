@@ -32,4 +32,16 @@
     update audit_run set status='QUEUED',lease_owner=null,lease_expires_at=null,error=null,finished_at=null
     where space=#{space} and id=#{run}
   </update>
+
+  <!-- P4-B：领取保持数据库函数内的互斥/退避逻辑，MyBatis 只替换执行通道。 -->
+  <select id="claim" flushCache="true" useCache="false" resultType="java.util.LinkedHashMap">
+    select * from audit_claim_reconciliation_dispatch(#{owner})
+  </select>
+
+  <select id="claimed" resultType="java.util.LinkedHashMap">
+    select d.*,r.input_revision_id from reconciliation_dispatch d join audit_run r
+     on r.space=d.space and r.id=d.run_id
+    where d.space=#{space} and d.id=#{id} and d.state='CLAIMED' and d.claim_owner=#{owner}
+     and d.claim_until&gt;clock_timestamp()
+  </select>
 </mapper>

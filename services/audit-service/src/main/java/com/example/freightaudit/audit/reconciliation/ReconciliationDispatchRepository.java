@@ -56,19 +56,10 @@ public class ReconciliationDispatchRepository {
         });
     }
     public Map<String,Object> claim(String owner){
-        var rows=jdbc.queryForList("select * from audit_claim_reconciliation_dispatch(?)",owner);
-        return rows.isEmpty()?null:rows.getFirst();
+        return dispatches.claim(owner);
     }
     public Map<String,Object> claimed(String space,UUID id,String owner){
-        return tx.recovery(space,()->{
-            var rows=jdbc.queryForList("""
-                select d.*,r.input_revision_id from reconciliation_dispatch d join audit_run r
-                 on r.space=d.space and r.id=d.run_id
-                where d.space=? and d.id=? and d.state='CLAIMED' and d.claim_owner=?
-                 and d.claim_until>clock_timestamp()
-                """,space,id,owner);
-            return rows.isEmpty()?null:rows.getFirst();
-        });
+        return tx.recovery(space,()->dispatches.claimed(space,id,owner));
     }
     public String finish(String space,UUID id,String owner,boolean transientFailure){
         return finish(space,id,owner,transientFailure,"EXECUTION_REJECTED","复算调度失败或权限已失效，请检查后手工继续");
