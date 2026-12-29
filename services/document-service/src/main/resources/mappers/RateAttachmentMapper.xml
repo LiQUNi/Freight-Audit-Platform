@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.document.domain.mapper.RateAttachmentMapper">
+
+  <resultMap id="binaryStreamMap" type="com.example.freightaudit.document.domain.mapper.BinaryStream">
+    <result property="value" column="value" typeHandler="com.example.freightaudit.document.domain.mapper.BinaryStreamTypeHandler"/>
+  </resultMap>
+
+  <select id="sourceIds" resultType="java.util.UUID">
+    select id from source_document where space=#{space} and kind='RATE_ATTACHMENT' and sha256=#{sha256} and content is not null
+  </select>
+
+  <insert id="insertSourceDocumentBytes">
+    insert into source_document(id,space,kind,sha256,media_type,filename,byte_size,uploaded_by,content)
+    values(#{id},#{space},'RATE_ATTACHMENT',#{sha256},#{mediaType},#{filename},#{byteSize},#{actor},#{bytes})
+  </insert>
+
+  <insert id="insertAttachment">
+    insert into tariff_rate_attachment(id,space,source_document_id,sha256,filename,byte_size,uploaded_by)
+    values(#{id},#{space},#{sourceId},#{sha256},#{filename},#{byteSize},#{actor})
+  </insert>
+
+  <insert id="insertRows">
+    insert into tariff_rate_row(space,attachment_id,sheet_index,row_no,cells)
+    select space,attachment_id,sheet_index,row_no,cells
+    from jsonb_to_recordset(#{rows}::jsonb)
+     as x(space varchar(100),attachment_id uuid,sheet_index int,row_no int,cells jsonb)
+  </insert>
+
+  <update id="finishAttachment">
+    update tariff_rate_attachment set sheets=#{sheets}::jsonb,row_count=#{rows},diagnostic=''
+    where space=#{space} and id=#{id} and diagnostic='INCOMPLETE'
+  </update>
+
+  <update id="failAttachment">
+    update tariff_rate_attachment set diagnostic=#{diagnostic}
+    where space=#{space} and id=#{id} and diagnostic='INCOMPLETE'
+  </update>
+
+  <select id="summaryRow" resultType="java.util.LinkedHashMap">
+    select id,source_document_id,sha256,filename,byte_size,sheets::text as sheets,row_count,diagnostic,
+     uploaded_by,created_at
+    from tariff_rate_attachment where space=#{space} and id=#{id}
+  </select>
+
+  <select id="header" resultType="java.util.LinkedHashMap">
+    select sheets::text as sheets,row_count,diagnostic from tariff_rate_attachment where space=#{space} and id=#{id}
+  </select>
+
+  <select id="countRows" resultType="int">
+    select count(*) from tariff_rate_row where space=#{space} and attachment_id=#{attachment} and sheet_index=#{sheet}
+  </select>
+
+  <select id="rowsPage" resultType="java.util.LinkedHashMap">
+    select row_no,cells::text as cells from tariff_rate_row
+    where space=#{space} and attachment_id=#{attachment} and sheet_index=#{sheet}
+    order by row_no limit #{limit} offset #{offset}
+  </select>
+
+  <select id="source" resultType="java.util.LinkedHashMap">
+    select d.id,d.filename,d.media_type,d.byte_size from tariff_rate_attachment a
+    join source_document d on d.space=a.space and d.id=a.source_document_id
+    where a.space=#{space} and a.id=#{attachment}
+  </select>
+
+  <select id="streamSourceContent" resultMap="binaryStreamMap">
+    select d.content as value from tariff_rate_attachment a
+    join source_document d on d.space=a.space and d.id=a.source_document_id
+    where a.space=#{space} and a.id=#{attachment} and d.content is not null
+  </select>
+
+  <insert id="insertEvent">
+    insert into audit_event(actor,action,resource_id,detail,space)
+    values(#{actor},#{action},#{resourceId},#{detail}::jsonb,#{space})
+  </insert>
+</mapper>

@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.reconciliation.mapper.OutboxMapper">
+
+  <!-- P4-B：按消息内的 dispatch 定向领取；仍由数据库函数保证互斥、退避与租约。 -->
+  <select id="claimDispatch" flushCache="true" useCache="false" resultType="java.util.LinkedHashMap">
+    select * from audit_claim_reconciliation_dispatch_for(#{owner},#{dispatch})
+  </select>
+
+  <!-- P4-E：Outbox 发布；退避/租约条件与失败码保持原 JDBC 语义。 -->
+  <select id="claim" flushCache="true" useCache="false" resultType="java.util.LinkedHashMap">
+    select * from audit_claim_reconciliation_outbox(#{owner})
+  </select>
+
+  <select id="sending" resultType="java.util.LinkedHashMap">
+    select * from reconciliation_outbox where space=#{space} and event_id=#{event} and status='SENDING'
+     and lease_owner=#{owner} and lease_until&gt;clock_timestamp()
+  </select>
+
+  <update id="published" flushCache="true">
+    update reconciliation_outbox set status=case when #{confirmed} then 'SENT' else 'PENDING' end,
+     sent_at=case when #{confirmed} then clock_timestamp() else sent_at end,
+     publish_count=publish_count+case when #{confirmed} then 1 else 0 end,
+     next_attempt_at=clock_timestamp()+make_interval(secs=&gt;least(60,power(2,least(attempts-1,6)))::int),
+     attempts=case when #{confirmed} then 0 else attempts end,lease_owner=null,lease_until=null,
+     last_error_code=#{failure,jdbcType=VARCHAR}
+    where space=#{space} and event_id=#{event} and status='SENDING' and lease_owner=#{owner}
+     and lease_until&gt;clock_timestamp()
+  </update>
+
+  <select id="messageSpace" resultType="java.lang.String">
+    select space from audit_message_dispatch(#{event},#{dispatch},#{run},#{generation})
+  </select>
+
+  <update id="deferIfReady" flushCache="true">
+    update reconciliation_outbox o set status='PENDING',lease_owner=null,lease_until=null,
+     next_attempt_at=greatest(clock_timestamp()+interval '5 seconds',d.available_at),last_error_code='EXECUTION_DEFERRED'
+    from reconciliation_dispatch d where d.space=o.space and d.id=o.dispatch_id
+     and o.space=#{space} and o.event_id=#{event} and d.state='READY' and o.status&lt;&gt;'DEAD'
+     and not exists(select 1 from reconciliation_dispatch n where n.space=d.space and n.run_id=d.run_id and n.generation&gt;d.generation)
+  </update>
+
+  <select id="reconcile" flushCache="true" useCache="false" resultType="java.lang.Object">
+    select audit_reconcile_reconciliation_outbox(#{backlog,jdbcType=BOOLEAN})
+  </select>
+
+  <select id="metrics" resultType="java.lang.String">
+    select audit_reconciliation_metrics()::text
+  </select>
+</mapper>

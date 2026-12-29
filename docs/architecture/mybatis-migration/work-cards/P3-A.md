@@ -1,0 +1,47 @@
+# 工作卡 P3-A 合同、附件、收件箱与候选投影迁移
+
+- 阶段/批次ID、状态：P3 / P3-A；**PASSED**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「完整授权02，03阶段开发，进行完02阶段后自动继续进行03开发，03完成后停止」。授权含 P2/P3 全部小批次及门禁后逐文件本地提交；push/merge/tag/release、真实实例部署、真实外发、付费模型、用户 8086/8087 与在用库操作**未**授权。
+- 分支/base HEAD：`v3/mybatis-migration` / `85af30b`（P2-D 本地提交）。用户保护未提交内容 `docs/v3/ledger.md`(M)、`docs/v3/handoff/mybatis-migration-audit.md`(??) 不覆盖、不暂存、不清理。
+- 阶段前置：P0/P1/P2 PASSED（P2 出口根 reactor `clean verify` BUILD SUCCESS，证据 `reports/v3-microservices/mybatis-migration/P2-exit/20261229T023500Z/`）。
+- 业务问题/真实入口→调用者→事务/SQL/下游：
+  - 合同 `ContractRepository`（J0440–J0456）：入口 `InternalAuditContractController` → `TariffApplicationService`；`draft/revise/submit/approve/returnToDraft/publish/withdraw/review` 在 `TenantTransactions.write` 内；`list/search` 已由 `ContractVersionQueryMapper`（P1/P2）承担；`lock` 为 `select * ... for update`（行锁 + 状态 CAS），`publish` 先 `pg_advisory_xact_lock(hashtextextended(space,0))` 再行锁、重叠生效区间检查、证据与附件费率一致性守卫；`audit_event` 与状态变更同事务。
+  - 附件规则与存储 `TariffAttachmentRules`（J0457–J0458）/`TariffAttachmentStore`（J0459–J0468）：入口 `InternalAuditAttachmentController`；归属/映射写入在 `write` 内，`requireEditable` 行锁后校验状态，`tariff_rate_mapping` 由数据库触发器守卫；`requireConsistent` 被合同复核/发布调用。
+  - 文档事件收件箱 `DocumentEventInbox`（J0470–J0476）：入口 `InternalAuditDocumentController`（`/internal/document-events`、`/internal/audit/document-events`）与候选可见性查询；`receive` 在 `TenantTransactions.recovery(space,...)` 内先验签再 `on conflict do nothing` 幂等写入 `audit_document_event_inbox`，冲突按摘要区分 409；投影 `tariff_candidate_ref`/`bill_review`。
+  - 账单候选 `BillCandidateRepository`（J0528–J0540）：入口 `InternalAuditQueryController`、`BillCandidateImportService`、`BillStatementImportService`；`list/detail/byTask/bySource/sourceDocument` 只读，`statementCandidate/replaceLines/confirmed` 在调用方写事务内，`header(lock)` 行锁 + 状态校验。
+  - 关系输入/合同查询 `ParcelRelationRepository`（J0541–J0547）：`contracts/published/inputs/input/usedContracts/usedContractIds`，由 `InternalAuditRelationController` 与 `ParcelRelationImportService` 在 `inRead`/写事务内调用；其余方法（源事实/批量）留 P3-B/C。
+- 本批输入/输出、状态/错误/超时/幂等语义：输入为既有已验证租户上下文与参数；输出与原 JDBC 行/键序/类型/NULL/排序一致；保留 `EmptyResultDataAccessException`（404）零行语义、`ConcurrentModificationException`（409 CAS）、`IllegalArgumentException`（400 状态/校验）、`AccessDeniedException`（403）、`AuditApiException`（409/400/401/503）原错误映射；保留 `for update` 行锁、`pg_advisory_xact_lock`、`on conflict do nothing/update`、状态机与证据/费率一致性守卫；无新增写路径、无缓存、无新事务边界。
+- 数据 owner/受影响契约版本与消费者：audit 拥有 `tariff_version`/`tariff_version_attachment`/`tariff_rate_mapping`/`tariff_field_review`/`tariff_candidate_ref`/`audit_document_event_inbox`/`bill_review`/`bill_review_line`/`audit_event`/`parcel_input_revision`/`parcel_shipment_revision`；不改跨服务契约、信封、DTO 形状。
+- 允许文件（显式清单）：
+  - `docs/architecture/mybatis-migration/ledger.md`、`work-cards/P3-A.md`
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/security/MyBatisPersistenceConfiguration.java`（仅 MapperScan 包）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/contract/mapper/ContractWriteMapper.java` + `resources/mappers/ContractWriteMapper.xml`（新）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/contract/mapper/TariffAttachmentMapper.java` + `resources/mappers/TariffAttachmentMapper.xml`（新）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/reconciliation/mapper/BillCandidateMapper.java` + `resources/mappers/BillCandidateMapper.xml`（新）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/reconciliation/mapper/RelationQueryMapper.java` + `resources/mappers/RelationQueryMapper.xml`（新）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/document/mapper/DocumentInboxMapper.java` + `resources/mappers/DocumentInboxMapper.xml`（新）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/contract/ContractRepository.java`（J0440–J0456）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/contract/TariffAttachmentRules.java`（J0457–J0458）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/contract/TariffAttachmentStore.java`（J0459–J0468）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/document/DocumentEventInbox.java`（J0470–J0476）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/reconciliation/BillCandidateRepository.java`（J0528–J0540）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/reconciliation/ParcelRelationRepository.java`（仅 J0541–J0547）
+  - `services/audit-service/src/test/java/com/example/freightaudit/audit/ingestion/AuditRunAuthorityTest.java`（仅构造 `ParcelRelationRepository` 增 mapper 参数）
+  - `services/audit-service/src/test/java/com/example/freightaudit/audit/AuditSourceFactMigrationTest.java`（新，真实 PG 非 owner 运行账号等价/RLS/锁/错误语义）
+- 排除项：不改迁移/表结构/触发器/RLS/角色授权；不改信封/Session/CSRF；不改 API 路径与错误码；不改 P3-B/C 的源事实/批量/调整写路径；不改 legacy-host。
+- 白名单外必要修复：无预期；若发现必需修复，先记录失败断言→调用链→必要性→最小范围→补测。
+- 全局不变量、spec 验收 ID 及映射：P3-01（G04：源事实身份——本批仅迁合同/附件/候选投影读与合同状态机，不改变收费身份与金额）；P3-02（G03/G04：候选、合同草稿/生效状态、费率附件/证据、inbox 去重；锁与 version/CAS 不变，非法状态拒绝）。P3-03/P3-04 由 P3-B/C 承担。
+- AUTH/FIN 决策状态：不改变身份/权限/资金/准入语义；无待用户决定项。
+- 隔离环境：Testcontainers 临时 `postgres:16-alpine`（沙箱外运行，结束自动删除）；运行账号非 owner/nosuperuser/nobypassrls；不操作既有 `audit-v3-03-c-pg`、用户 8086/8087 或在用库；无模型调用、无真实外发、未读真实凭据。
+- 基线/失败反例及原始输入：迁移前原 JDBC 语句保留在测试内作为 oracle；失败反例包括候选缺失/FAILED（404）、重复复核（409）、重叠生效区间发布失败、已确认账单改写被拒、已发布合同映射改写 403、inbox 同 ID 不同载荷 409、事件投影校验失败回滚、零行 `input`/`header`/`version`/`status` 404。
+- 实施步骤：建五组 Mapper/XML + 扩 MapperScan → 替换六处调用者的 JdbcTemplate → 更新构造调用 → 新增运行账号等价/RLS/锁/错误测试 → audit 全量回归 → 证据/台账/工作卡 → 逐文件提交 → 进入 P3-B。
+- 回退：仅替换 SQL 执行层；回退为恢复原 JDBC 语句与构造参数；无 schema/数据变更。
+- 退出条件：P3-02 证据齐全；audit 全量测试通过；证据与源码一致；未达则记录并修复/停工。
+- 实际执行记录：
+  - 新增五组 Mapper/XML：`contract.mapper.ContractWriteMapper`（15 条：lock/candidateId/insertDraft/insertRevision/markRevised/submit/approve/returnToDraft/lockTenant/publish/withdraw/countEvidence/reviewDetails/insertReview/versionForReview/event）、`contract.mapper.TariffAttachmentMapper`（12 条）、`reconciliation.mapper.BillCandidateMapper`（13 条，`lines` 以 Map 行映射为 `Line` 保持 `source_page` 可空与原 RowMapper 类型）、`reconciliation.mapper.RelationQueryMapper`（7 条）、`document.mapper.DocumentInboxMapper`（8 条）。`MyBatisPersistenceConfiguration` MapperScan 增 `reconciliation.mapper`、`document.mapper`。
+  - 调用者替换：`ContractRepository`（J0440–J0456，移除 JdbcTemplate）、`TariffAttachmentRules.requireConsistent`（J0457–J0458）、`TariffAttachmentStore`（J0459–J0468）、`DocumentEventInbox`（J0470–J0476）、`BillCandidateRepository`（J0528–J0540）、`ParcelRelationRepository` 的 `contracts/published/inputs/input/usedContracts/usedContractIds`（J0541–J0547）；`AuditRunAuthorityTest` 仅构造补 `RelationQueryMapper`。保留 `for update` 行锁、`pg_advisory_xact_lock`、状态 CAS、`on conflict`、`terms::text`（lock/version 行供 JSON 解析与 `?::jsonb` 参数）、`source_document_id` 以 `coalesce(::text,'')` 区分零行与 NULL 列（MyBatis 全 NULL 行会折叠为 null）、零行 `EmptyResultDataAccessException(1)`、`DataAccessException` 约束翻译与原错误映射。
+  - 测试分母与结果（沙箱外，真实 PG 16，运行账号非 owner/nosuperuser/nobypassrls）：`AuditSourceFactMigrationTest` 5/5 通过，覆盖合同状态机/锁/CAS/证据复核/重叠发布/撤回/角色与跨租户、附件归属/去重/映射覆盖与清除/多附件冲突/发布后只读/零行、inbox 幂等/同 ID 不同载荷 409/跨空间 DUPLICATE_EVENT/签名 401/BILL 投影与失败回滚、账单候选 list/byTask/bySource/header 锁/detail/lines 类型/NULL/替换/确认 CAS/跨租户、关系查询与原 JDBC oracle 逐项等价（日期/terms/计数/空值）与零行/跨租户。`services/audit-service` 全量：62 运行 0 失败 1 跳过（`AuditReadPerformanceTest` 性能守卫）；既有 `AuditContractApiTest`、`AuditAttachmentApiTest`、`AuditDocumentEventTest`、`AuditRunAuthorityTest`、`ClaimAdmissionTest`、`AuditPersistenceWiringTest`、`AuditMyBatisMappingContractTest` 全部通过。
+  - 证据：`reports/v3-microservices/mybatis-migration/P3-A/20261229T025500Z/audit-full-test.log`。
+  - 未验项：P3-03/P3-04 的批量源事实/闭包/性能 P01/P02/P06 属 P3-B/C；本批未改迁移/RLS/触发器/API 契约；未 push/部署/真实外发/付费模型。
+- Git：本批与证据待逐文件暂存后本地提交（禁止 `git add .`/`-A`；用户保护文件 `docs/v3/ledger.md`、`docs/v3/handoff/mybatis-migration-audit.md` 不暂存）。
+- 下一动作：逐文件提交 P3-A → 进入 P3-B 导入/源事实/调整查询写。

@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.reconciliation.mapper.DispatchMapper">
+
+  <!-- P4-A：调度请求语句；行锁、容量短锁与 0/1 行语义与原 JDBC 一致。 -->
+
+  <select id="existing" resultType="java.util.LinkedHashMap">
+    select * from reconciliation_dispatch where space=#{space} and run_id=#{run} and state in ('READY','CLAIMED')
+    order by generation desc limit 1 for update
+  </select>
+
+  <select id="transportDead" resultType="java.lang.Boolean">
+    select exists(select 1 from reconciliation_outbox where space=#{space} and dispatch_id=#{dispatch} and status='DEAD')
+  </select>
+
+  <select id="lockCapacity" flushCache="true" useCache="false" resultType="java.lang.Object">
+    select audit_lock_dispatch_capacity(#{space})
+  </select>
+
+  <select id="readyCount" resultType="long">
+    select count(*) from reconciliation_dispatch where space=#{space} and state in ('READY','CLAIMED')
+  </select>
+
+  <!-- generation 由同 run 的历史最大值单调递增；唯一约束 (space,run_id,generation) 兜底。 -->
+  <insert id="insertDispatch" flushCache="true">
+    insert into reconciliation_dispatch(space,id,run_id,generation,actor,organization_role,trigger_kind)
+    select #{space},#{id},#{run},coalesce(max(generation),0)+1,#{actor},#{role},#{kind}
+    from reconciliation_dispatch where space=#{space} and run_id=#{run}
+  </insert>
+
+  <update id="queueRun" flushCache="true">
+    update audit_run set status='QUEUED',lease_owner=null,lease_expires_at=null,error=null,finished_at=null
+    where space=#{space} and id=#{run}
+  </update>
+
+  <!-- P6-D：旧代次调度作废；0 行表示该代次已被其他执行者处理。 -->
+  <update id="supersede" flushCache="true">
+    update reconciliation_dispatch set state='DEAD',last_error_code='SUPERSEDED',updated_at=now()
+    where space=#{space} and id=#{id}
+  </update>
+
+  <!-- P4-B：领取保持数据库函数内的互斥/退避逻辑，MyBatis 只替换执行通道。 -->
+  <select id="claim" flushCache="true" useCache="false" resultType="java.util.LinkedHashMap">
+    select * from audit_claim_reconciliation_dispatch(#{owner})
+  </select>
+
+  <select id="claimed" resultType="java.util.LinkedHashMap">
+    select d.*,r.input_revision_id from reconciliation_dispatch d join audit_run r
+     on r.space=d.space and r.id=d.run_id
+    where d.space=#{space} and d.id=#{id} and d.state='CLAIMED' and d.claim_owner=#{owner}
+     and d.claim_until&gt;clock_timestamp()
+  </select>
+
+  <!-- P4-E：结束收口；行锁顺序 input → run → dispatch 保持不变。 -->
+  <select id="targets" resultType="java.util.LinkedHashMap">
+    select r.id,r.input_revision_id from reconciliation_dispatch d join audit_run r on r.space=d.space and r.id=d.run_id
+    where d.space=#{space} and d.id=#{id} and d.state='CLAIMED' and d.claim_owner=#{owner}
+  </select>
+
+  <select id="lockInputRevision" resultType="java.util.UUID">
+    select id from parcel_input_revision where space=#{space} and id=#{input} for update
+  </select>
+
+  <select id="lockRunRow" resultType="java.util.UUID">
+    select id from audit_run where space=#{space} and id=#{run} for update
+  </select>
+
+  <select id="lockClaimed" resultType="java.util.LinkedHashMap">
+    select * from reconciliation_dispatch where space=#{space} and id=#{id} and state='CLAIMED'
+     and claim_owner=#{owner} for update
+  </select>
+
+  <select id="runState" resultType="java.util.LinkedHashMap">
+    select status,input_revision_id,lease_expires_at&gt;clock_timestamp() as live from audit_run where space=#{space} and id=#{run}
+  </select>
+
+  <update id="markDispatch" flushCache="true">
+    update reconciliation_dispatch set state=#{target},claim_owner=null,claim_until=null,
+     available_at=clock_timestamp()+interval '5 seconds',updated_at=now(),last_error_code=#{errorCode,jdbcType=VARCHAR}
+    where space=#{space} and id=#{id} and state='CLAIMED' and claim_owner=#{owner}
+  </update>
+
+  <update id="retryRun" flushCache="true">
+    update audit_run set status='QUEUED',lease_owner=null,lease_expires_at=null
+    where space=#{space} and id=#{run} and status not in ('COMPLETED','CANCELLED')
+     and (status&lt;&gt;'RUNNING' or lease_expires_at&lt;=clock_timestamp())
+  </update>
+
+  <update id="failRun" flushCache="true">
+    update audit_run set status='FAILED',error=coalesce(error,#{diagnostic}),
+     finished_at=now(),lease_owner=null,lease_expires_at=null
+    where space=#{space} and id=#{run} and status not in ('COMPLETED','CANCELLED')
+     and (status&lt;&gt;'RUNNING' or lease_expires_at&lt;=clock_timestamp())
+  </update>
+
+  <insert id="raiseRunAlert" flushCache="true">
+    insert into audit_alert(space,business_type,business_id,code,severity,message,detail)
+    values(#{space},'RECONCILIATION',#{business},'RUN_DISPATCH_FAILED','WARNING','复算调度未完成，请检查任务详情后重试',#{detail}::jsonb)
+    on conflict(space,business_type,business_id,code) where state&lt;&gt;'RESOLVED'
+    do update set occurrences=audit_alert.occurrences+1,last_seen_at=now(),detail=excluded.detail
+  </insert>
+</mapper>

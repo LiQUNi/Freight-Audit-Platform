@@ -39,9 +39,10 @@ class ContractReadModelParityTest {
                 try (var runtime = pool(pg, "s01_contract_runtime", password); var scoped = new TenantDataSource(runtime)) {
                     var jdbc = new JdbcTemplate(scoped);
                     var access = new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
-                    var transactions = new TenantTransactions(new DataSourceTransactionManager(scoped), jdbc, access);
+                    var transactions = new TenantTransactions(new DataSourceTransactionManager(scoped), TestMappers.tenants(scoped), access);
                     var mapper = TestMappers.contracts(scoped);
-                    var repository = new ContractRepository(jdbc, transactions, mapper,new com.example.freightaudit.contract.CandidateEvidence(jdbc,transactions,null,null,false));
+                    var m = TestMappers.legacy(scoped);
+                    var repository = new ContractRepository(m.contractWrites(),m.rateAttachments(), transactions, mapper,new com.example.freightaudit.contract.CandidateEvidence(m.candidateEvidence(),transactions,null,null,false),null);
                     login("shop");
                     var tenant = access.current();
 

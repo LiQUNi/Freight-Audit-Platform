@@ -1,7 +1,7 @@
 package com.example.freightaudit.dispute.security;
 
+import com.example.freightaudit.dispute.security.mapper.TenantContextMapper;
 import java.util.function.Supplier;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -10,8 +10,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Component
 public class TenantScope {
     private final PlatformTransactionManager manager;
-    private final JdbcTemplate jdbc;
-    public TenantScope(PlatformTransactionManager manager,JdbcTemplate jdbc){this.manager=manager;this.jdbc=jdbc;}
+    private final TenantContextMapper scope;
+    public TenantScope(PlatformTransactionManager manager,TenantContextMapper scope){this.manager=manager;this.scope=scope;}
     public <T> T read(TenantContext context,Supplier<T> action){return execute(context,true,action);}
     public <T> T write(TenantContext context,Supplier<T> action){return execute(context,false,action);}
     private <T> T execute(TenantContext context,boolean readOnly,Supplier<T> action){
@@ -20,8 +20,7 @@ public class TenantScope {
         var transaction=new TransactionTemplate(manager);
         transaction.setReadOnly(readOnly);
         return transaction.execute(status->{
-            jdbc.queryForObject("select set_config('audit.tenant',?,true),set_config('audit.actor',?,true)",
-                (rs,index)->rs.getString(1),context.space(),context.actor());
+            scope.bindScope(context.space(),context.actor());
             return action.get();
         });
     }

@@ -9,6 +9,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.testcontainers.containers.PostgreSQLContainer;
 import com.zaxxer.hikari.*;
+import com.example.freightaudit.TestMappers;
 
 class ReconciliationDispatchSchemaTest {
     @Test void twoSchedulersShareTwoGlobalSlotsAndOneSlotPerTenant() throws Exception {
@@ -74,7 +75,7 @@ class ReconciliationDispatchSchemaTest {
                     var jdbc=new JdbcTemplate(new TenantDataSource(runtime));
                     var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
                     var tenant=access.worker(space,actor,null);
-                    var tx=new TenantTransactions(new DataSourceTransactionManager(jdbc.getDataSource()),jdbc,access);
+                    var tx=new TenantTransactions(new DataSourceTransactionManager(jdbc.getDataSource()),TestMappers.tenants(jdbc.getDataSource()),access);
                     assertEquals(true,admin.queryForObject("select relforcerowsecurity from pg_class where oid='reconciliation_dispatch'::regclass",Boolean.class));
                     assertThrows(IllegalStateException.class,()->tx.write(tenant,()->{
                         jdbc.update("update dataset set name='uncommitted' where id=?",data);

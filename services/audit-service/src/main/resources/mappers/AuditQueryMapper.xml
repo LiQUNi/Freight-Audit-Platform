@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.ingestion.mapper.AuditQueryMapper">
+
+  <!-- 读模型列/排序与原 JDBC 语句一致；jsonb 以 ::text 输出为 String，避免驱动 PGobject 差异。 -->
+  <select id="datasetBody" resultType="java.lang.String">
+    select body::text from dataset where id=#{id} and space=#{space}
+  </select>
+
+  <select id="datasets" resultType="java.util.LinkedHashMap">
+    select id,name,kind,sha256,created_at,scheduled from dataset
+    where space=#{space} and kind in ('UPS','PARCEL') order by created_at desc
+  </select>
+
+  <select id="resultBodies" resultType="java.lang.String">
+    select body::text from shipment_result where run_id=#{run} order by tracking_id
+  </select>
+
+  <select id="resultBody" resultType="java.lang.String">
+    select body::text from shipment_result where run_id=#{run} and tracking_id=#{tracking}
+  </select>
+
+  <select id="runs" resultType="java.util.LinkedHashMap">
+    select r.id,r.dataset_id,r.status,r.completed_count,r.created_at,r.error,d.name,d.kind
+    from audit_run r join dataset d on d.id=r.dataset_id
+    where d.space=#{space} and d.kind in ('UPS','PARCEL') order by r.created_at desc
+  </select>
+
+  <select id="resultPage" resultType="java.lang.String">
+    with page as materialized (select tracking_id from shipment_result where run_id=#{run}
+    <if test="search != null and search != ''">and position(#{search} in tracking_id)&gt;0</if>
+    order by tracking_id limit #{size} offset #{from})
+    select s.queue_body::text from page p cross join lateral
+     (select queue_body from shipment_result where run_id=#{run} and tracking_id=p.tracking_id limit 1) s
+    order by p.tracking_id
+  </select>
+
+  <select id="completedCount" resultType="long">
+    select completed_count from audit_run where id=#{run}
+  </select>
+
+  <select id="countMatchingResults" resultType="long">
+    select count(*) from shipment_result where run_id=#{run} and position(#{search} in tracking_id)&gt;0
+  </select>
+
+  <select id="runStatus" resultType="java.lang.String">
+    select status from audit_run where id=#{run}
+  </select>
+</mapper>

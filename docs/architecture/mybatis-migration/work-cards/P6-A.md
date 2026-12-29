@@ -1,0 +1,46 @@
+# 工作卡 P6-A legacy 合同/文档/身份兼容
+
+- 阶段/批次ID、状态：P6 / P6-A；**IN_PROGRESS**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「授权 P6 阶段开发」。含门禁后逐文件本地提交；push/merge/tag/release、真实实例部署、真实外发、付费模型、用户 8086/8087 与在用库操作**未**授权。
+- 分支/base HEAD：`v3/mybatis-migration` / `0422b0d`（P5-E 本地提交）。用户保护未提交内容（`docs/v3/ledger.md`、`docs/v3/handoff/*`）不覆盖/不暂存/不清理。
+- 阶段前置：P5 PASSED（根 reactor `clean verify` BUILD SUCCESS，416 运行 0 失败 12 跳过）。
+- 业务问题/真实入口→调用者→事务/SQL/下游：
+  - `InternalDocumentEvents` → `DocumentEventInbox.receive/delivered/sourceCandidate`：验签→inbox 幂等（eventId 冲突/摘要比对）→候选投影与交付可见性；远程模式（`audit.remote.enabled`）仅转发不写本地。
+  - 合同页/块证据：`CandidateEvidence.pages/blocks`（本地读 / 远程 document 代理）。
+  - `ContractRepository`：草稿/更正/送审/复核/退回/发布/撤回/字段复核/候选抽取（PDF/DOCX/IMAGE 页与块 bytea）/页块下载/事件；`for update` 行锁、advisory lock、状态 CAS、证据与费率门槛同事务。
+  - `DocumentTaskRepository`：上传收据/图片组/配额/入队/领取租约/进度/就绪/失败/取消/恢复/源文件字节与任务上下文；`audit_document_backlog()`、`audit_source_document_bytes()`、`audit_cancel_document_task()`、`audit_document_queue()`、`audit_recover_document_tasks()` 函数保持原语义。
+  - `DocumentTaskWorker`：后台队列领取/恢复/失败告警状态同步（`document_task` 查询）。
+  - `RateAttachmentGate` + `TariffRateAttachmentRepository`：附件原始文件/行批量写入/解析完成/映射确认与清除/费率一致门槛/事件。
+  - `SourceDocuments`：单据列表/按 id/提取/候选读取与原件字节下载。
+  - `InvoiceExtractionService`：提取行创建/成功与失败回写/锁行入库/已有入库事件查询。
+  - `BillCandidateRepository`：账单候选/页/明细行/确认 CAS/源文件映射/事件。
+- 本批输入/输出、状态/错误/超时/幂等语义：所有公开方法签名、返回 Map 键名与类型、异常类型（`EmptyResultDataAccessException`、`IllegalArgumentException`、`ConcurrentModificationException`、`InternalCallException`、`DataAccessException` 回滚）、行数/CAS、`on conflict do nothing`、`returning` 与 JSONB 文本口径保持不变；事务边界仍由 `TenantTransactions` 与 `@Transactional` 管理。
+- 数据 owner、受影响契约版本与消费者：legacy-host 过渡宿主自有表（`document_event_inbox`、`tariff_candidate*`、`tariff_version*`、`tariff_field_review`、`tariff_rate_*`、`source_document`、`document_task*`、`extraction`、`bill_candidate*`、`audit_event`、`audit_document_*` 函数）；不改表结构/迁移/RLS/触发器/HTTP 契约。
+- 允许文件（显式清单）：
+  - `docs/architecture/mybatis-migration/ledger.md`、`work-cards/P6-A.md`
+  - 新增 Mapper 接口：`legacy-host/src/main/java/com/example/freightaudit/authority/mapper/DocumentInboxMapper.java`、`contract/mapper/{ContractWriteMapper,CandidateEvidenceMapper,DocumentTaskMapper,RateAttachmentMapper}.java`、`ingestion/mapper/{SourceDocumentMapper,ExtractionMapper}.java`、`reconciliation/mapper/BillCandidateMapper.java`
+  - 新增 Mapper XML：`legacy-host/src/main/resources/mappers/{DocumentInboxMapper,ContractWriteMapper,CandidateEvidenceMapper,DocumentTaskMapper,RateAttachmentMapper,SourceDocumentMapper,ExtractionMapper,BillCandidateMapper}.xml`
+  - 修改：`legacy-host/src/main/java/com/example/freightaudit/security/MyBatisPersistenceConfiguration.java`（`@MapperScan` 增加 `authority.mapper`、`ingestion.mapper`、`reconciliation.mapper`）
+  - 修改业务类（去掉 `JdbcTemplate` 直接访问）：`authority/DocumentEventInbox.java`、`contract/{CandidateEvidence,ContractRepository,DocumentTaskRepository,DocumentTaskWorker,RateAttachmentGate,TariffRateAttachmentRepository}.java`、`ingestion/{SourceDocuments,InvoiceExtractionService}.java`、`reconciliation/BillCandidateRepository.java`
+  - 测试接线（仅构造参数/辅助方法，不改断言）：`legacy-host/src/test/java/com/example/freightaudit/TestMappers.java`、`DocumentTaskTest.java`、`ContractRepositoryTest.java`、`ContractWorkflowTest.java`、`ContractEvidenceTest.java`、`ContractReadModelParityTest.java`、`MixedPersistencePerformanceTest.java`、`BillStatementImportTest.java`、`TariffRateAttachmentTest.java`、`RemoteRateAttachmentFacadeTest.java`、`authority/DocumentEventInboxTest.java`
+  - 新增定向测试：`legacy-host/src/test/java/com/example/freightaudit/LegacyCompatMigrationTest.java`
+- 排除项：不改表结构/迁移/RLS/触发器/角色授权、不改 HTTP 路径/信封/错误码、不改金额与合同条款口径、不改既有测试断言、不迁移 P6-B/C 范围的类（`AuditStore`、`AuditApplicationService`、`AuditBatch`、`ParcelRelationRepository`、`Queue*`、`WorkspaceRepository`、`AlertRepository`、`CaseRepository`、`DisputeService`、`RecoveryRepository`、`SharedModelQuota`）。
+- 白名单外必要修复：既有测试直接 `new` 这些仓库并传 `JdbcTemplate`；迁移后构造器改为注入 Mapper，需同步测试接线（不改断言，失败断言→构造器签名→必要性→最小范围→定向+受影响回归）。`InvoiceExtractionService` 保留 3 参构造兼容只做 `verify` 的模型测试。
+- 全局不变量、spec 验收 ID 及映射：P6-01（legacy 等价：默认远端/禁用路径、owner/RLS、幂等与锁语义不变）、P6-03（J0001–J0005、J0018–J0119、J0211–J0216、J0230–J0234、J0246–J0263 有 Mapper statement）。
+- AUTH/FIN 决策状态：不改授权/金额语义；租户来自已验证 context；无待决项。
+- 隔离环境：Testcontainers `postgres:16-alpine`（沙箱外）；不操作任何用户容器/库；无 RabbitMQ/模型/真实外发。
+- 基线/失败反例：原 JDBC 语句为 oracle；保留既有 `DocumentEventInboxTest`、`ContractRepositoryTest`、`ContractWorkflowTest`、`ContractEvidenceTest`、`ContractReadModelParityTest`、`DocumentTaskTest`、`TariffRateAttachmentTest`、`RemoteRateAttachmentFacadeTest`、`BillStatementImportTest` 断言；新增定向测试覆盖 bytea 往返、页/块映射、任务租约/取消/恢复函数、附件批量行/映射门槛、事件同事务回滚、RLS 跨租户不可见。
+- 实施步骤：写 Mapper/XML → 业务类改调 Mapper（保持 SQL/异常/锁/CAS）→ 测试接线 → 定向测试 → legacy-host 全量 → 证据/台账 → 逐文件提交。
+- 回退：仅替换执行通道，无 schema/数据变更，回退即回到 `0422b0d` 已测源码树。
+- 退出条件：P6-01 证据齐全；定向 + legacy-host 全量回归通过。
+- 实际执行记录、tested源/构建/证据hash（执行后填写）：
+  - 2026-12-29 完成实现：新增 8 组 Mapper 接口 + XML（`DocumentInboxMapper`、`ContractWriteMapper`、`CandidateEvidenceMapper`、`DocumentTaskMapper`、`RateAttachmentMapper`、`SourceDocumentMapper`、`ExtractionMapper`、`BillCandidateMapper`），`MyBatisPersistenceConfiguration` `@MapperScan` 增加 `authority.mapper`、`ingestion.mapper`、`reconciliation.mapper`。
+  - 10 个业务类改为 Mapper 注入（保留事务/锁/CAS/幂等/异常/RLS 语义；二进制改用 `byte[]` 参数与 Map 结果提取，事件与业务同事务）；静态扫描 `JdbcTemplate|.jdbc()|jdbc.|prepareStatement|createStatement|getConnection|ResultSet|PreparedStatement` 在这 10 类零命中。
+  - 兼容说明：MyBatis `Configuration.mappedStatements` 的 StrictMap 会登记语句短名，跨命名空间重名会生成 `Ambiguity` 并破坏既有 `CaseReadModelParityTest`；本批所有新语句 id/接口方法按域前缀（`inbox`/`contract`/`evidence`/`task`/`rate`/`document`/`extraction`/`bill`）全局唯一，legacy-host 全部 Mapper 短名无重复（总 137 语句）。
+  - 测试接线：`TestMappers.legacy(DataSource)` 新增；11 个既有测试仅改构造器参数（未改断言）；`InvoiceExtractionService` 保留 3 参构造用于只调用 `verify` 的模型测试。
+  - 定向：`LegacyCompatMigrationTest` 4/4 PASS（任务图片组/bytea/取消/恢复/队列函数/原件字节/RLS、费率 506 行跨 500 批量/分页/映射门槛、账单候选明细替换/确认 CAS/RLS、合同候选页 bytea/事件/RLS）；`CaseReadModelParityTest` 1/1、`DocumentTaskTest` 6/6、`ContractRepositoryTest` 1/1 PASS。
+  - 全量：`.\mvnw.cmd -B -o -pl legacy-host test "-Daudit.testcontainers=true"` → Tests run: 211, Failures: 0, Errors: 0, Skipped: 8; BUILD SUCCESS。
+  - base HEAD `0422b0d`；tested source diff hash：`见 evidence summary.txt`；证据 `reports/v3-microservices/mybatis-migration/P6-A/20261229T085252Z/`（`legacy-host-test.log`、`LegacyCompatMigrationTest.txt`、`summary.txt`）。
+  - 环境：Testcontainers `postgres:16-alpine`（沙箱外），keepalive 容器已删除；未操作 8086/8087 或在用库；无模型/真实外发。
+- Git暂存文件清单、门禁、实际commit或未提交说明：仅逐文件暂存本工作卡允许文件（docs/architecture/mybatis-migration/ledger.md、work-cards/P6-A.md、上述 Mapper/XML/10 业务类/测试接线/新测试）；用户保护文件 `docs/v3/ledger.md`、`docs/v3/handoff/*` 未暂存未清理；本地提交见 git log（SHA 由下一次正常文档提交补录）。
+- 下一动作/交接：P6-B legacy 读模型与复算（`ParcelRelationRepository`、`ReconciliationDispatchRepository`、`AuditStore`、`WorkspaceRepository`、`QueueRepository` 等）。

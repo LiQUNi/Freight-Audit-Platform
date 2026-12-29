@@ -12,7 +12,6 @@ import org.slf4j.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -24,7 +23,6 @@ public class DocumentTaskWorker {
     private final CandidateHandoff handoff;
     private final DocumentParser parser;
     private final IdentityAccess identity;
-    private final JdbcTemplate jdbc;
     private final com.example.freightaudit.security.AlertRepository alerts;
     private final boolean enabled;
     private final String instance=UUID.randomUUID().toString();
@@ -35,18 +33,17 @@ public class DocumentTaskWorker {
     private final AtomicReference<UUID> running=new AtomicReference<>();
     private final AtomicReference<Thread> runningThread=new AtomicReference<>();
     public DocumentTaskWorker(DocumentTaskRepository tasks,CandidateHandoff handoff,DocumentParser parser,
-            IdentityAccess identity,JdbcTemplate jdbc,
-            com.example.freightaudit.security.AlertRepository alerts,
+            IdentityAccess identity,com.example.freightaudit.security.AlertRepository alerts,
             boolean enabled){
-        this(tasks,handoff,parser,identity,jdbc,alerts,enabled,"all");
+        this(tasks,handoff,parser,identity,alerts,enabled,"all");
     }
     @org.springframework.beans.factory.annotation.Autowired
     public DocumentTaskWorker(DocumentTaskRepository tasks,CandidateHandoff handoff,DocumentParser parser,
-            IdentityAccess identity,JdbcTemplate jdbc,
+            IdentityAccess identity,
             com.example.freightaudit.security.AlertRepository alerts,
             @Value("${audit.document.worker.enabled:true}") boolean enabled,
             @Value("${audit.role:all}") String role){
-        this.tasks=tasks;this.handoff=handoff;this.parser=parser;this.identity=identity;this.jdbc=jdbc;
+        this.tasks=tasks;this.handoff=handoff;this.parser=parser;this.identity=identity;
         this.alerts=alerts;
         this.enabled=enabled&&com.example.freightaudit.security.AuditRole.runsWebComponents(role);
     }
@@ -76,7 +73,7 @@ public class DocumentTaskWorker {
         if(!busy.compareAndSet(false,true))return false;
         try{
             if(running.get()!=null)return false;
-            var rows=jdbc.queryForList("select * from audit_document_queue()");
+            var rows=tasks.queued();
             for(var row:rows){
                 UUID id=(UUID)row.get("id");
                 TenantContext tenant;
@@ -95,7 +92,7 @@ public class DocumentTaskWorker {
         }finally{busy.set(false);}
     }
     public void recover(boolean force){
-        int recovered=jdbc.queryForObject("select audit_recover_document_tasks(?)",Integer.class,force);
+        int recovered=tasks.recover(force);
         if(recovered>0)log.info("恢复{}个未完成的文档任务",recovered);
     }
     public UUID runningTask(){return running.get();}
@@ -191,8 +188,7 @@ public class DocumentTaskWorker {
         if(alerts==null)return;
         try{
             com.example.freightaudit.security.TenantDataSource.inWorker(tenant.tenant(),()->{
-                var rows=jdbc.queryForList("select status,diagnostic,kind,filename from document_task where space=? and id=?",
-                    tenant.tenant(),id);
+                var rows=tasks.alertState(tenant.tenant(),id);
                 if(rows.isEmpty())return null;
                 var task=rows.getFirst();
                 String status=String.valueOf(task.get("status"));

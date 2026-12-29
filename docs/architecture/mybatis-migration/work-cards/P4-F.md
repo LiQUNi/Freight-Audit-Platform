@@ -1,0 +1,32 @@
+# 工作卡 P4-F 阶段综合验收（复算/调度）
+
+- 阶段/批次ID、状态：P4 / P4-F；**PASSED**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「完整授权04，05阶段开发，04开发完成后自动进入05阶段开发，05阶段开发完成后停止」。含门禁后逐文件本地提交；push/merge/tag/release、真实实例部署、真实外发、付费模型、用户 8086/8087 与在用库操作**未**授权。
+- 分支/base HEAD：`v3/mybatis-migration` / `0351282`（P4-E 本地提交）。用户保护未提交内容（`docs/v3/ledger.md`、`docs/v3/handoff/*`）不覆盖/不暂存/不清理。
+- 阶段前置：P4-A～E PASSED（P4-01～P4-06 证据齐全）。
+- 本批范围：不新增业务功能、不改源码；只做阶段出口验证与证据。
+  - 根 reactor 完整离线回归（7 模块）。
+  - 汇总 P4-A～E 的等价/并发/回退证据与未验项。
+- 允许文件（显式清单）：`docs/architecture/mybatis-migration/ledger.md`、`work-cards/P4-F.md`（证据落 `reports/v3-microservices/mybatis-migration/P4-F/**`，不纳入提交）。
+- 排除项：不改 Mapper/仓库/测试、不改迁移、不改 POM、不改既有验收断言。
+- 全局不变量、spec 验收 ID 及映射：P4-01～P4-06 回归覆盖（run 生命周期/闭包、领取租约、结果与 checkpoint 原子提交、终态/恢复、outbox/告警）；不改金额、租户、RLS、锁序与错误码语义。
+- AUTH/FIN 决策状态：本批无身份/金额语义变更；无待决项。
+- 隔离环境：Testcontainers `postgres:16-alpine`（沙箱外）；`legacy-host` 以 `-Daudit.testcontainers=true` 强制容器，不使用 `127.0.0.1:55435` 本地实例；未操作任何用户容器/库；无 RabbitMQ 真实投递、无模型调用、无真实外发。
+- 基线/失败反例（保留）：
+  - 尝试 1 `P4-F/20261229T154000Z`：legacy-host 走 `55435` 本地实例（未运行），`ApplicationFlowTest` 上下文创建失败 33 错误。
+  - 尝试 2 `20261229T161500Z`、尝试 3 `20261229T162500Z`：Docker Desktop 引擎随父 shell 退出被回收，86 个 Testcontainers 用例报 `Could not find a valid Docker environment`。
+  - 最终做法：`docker desktop start` 与 reactor 放在同一 shell 进程生存期内，并保留 `p4f-keepalive` 容器，避免引擎空闲/回收。
+- 实施步骤：启动引擎并确认 `docker ps` 可用 → 同一 shell 执行根 reactor `clean verify` → 提取分母与 BUILD 结果 → 证据/台账 → 逐文件提交。
+- 回退：本批不改源码；回退即回到 P4-E 已测源码树（`0351282`）。
+- 退出条件：根 reactor BUILD SUCCESS、失败/跳过保留、证据对应被测源码树。
+- 实际执行记录（PASSED）：
+  - 命令 `mvnw -B -o clean verify -Daudit.testcontainers=true`，总耗时 12:50 min，`BUILD SUCCESS`。
+  - 分母：legacy-host 207 运行 0 失败 8 跳过；document 43/0/1；identity 23/0/0；audit 84/0/2（性能守卫）；dispute 34/0/1；gateway 6/0/0；合计 **397 运行 0 失败 0 错误 12 跳过**。
+  - 证据：`reports/v3-microservices/mybatis-migration/P4-F/20261229T165000Z/{env.txt,root-clean-verify.log,summary.txt,keepalive.txt}`。
+  - 未验项（如实登记，不冒充通过）：
+    - 真实 RabbitMQ 投递/确认与 Spring Batch 孤儿恢复运行期（需隔离 MQ 与调度环境，本批未执行）。
+    - 普通账号浏览器链路（未启动服务、未开浏览器）。
+    - 隔离升级/回退演练（本阶段无迁移/表结构变更，回退=回到 P4-E 已测源码树）。
+    - 真实 500 票吞吐回归（性能守卫测试在默认 profile 跳过；P01/P02/P06 指标沿用 P3-C 证据）。
+- Git：逐文件暂存后本地提交（未 `git add .`/`-A`）。
+- 下一动作：进入 P5-A（audit 准入与源事实变动）。

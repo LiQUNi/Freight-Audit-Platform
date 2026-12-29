@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.security.mapper.TenantContextMapper">
+
+  <!-- 事务级（true）绑定；结果无业务意义，禁止缓存并对本地缓存做写清空。 -->
+  <select id="bindScope" affectData="true" flushCache="true" useCache="false" resultType="java.util.LinkedHashMap">
+    select set_config('audit.tenant',#{tenant},true) as tenant,
+           set_config('audit.actor',#{actor},true) as actor
+  </select>
+
+  <select id="bindTimeouts" affectData="true" flushCache="true" useCache="false" resultType="java.util.LinkedHashMap">
+    select set_config('statement_timeout',#{millis},true) as statement_timeout,
+           set_config('idle_in_transaction_session_timeout',#{millis},true) as idle_timeout
+  </select>
+</mapper>

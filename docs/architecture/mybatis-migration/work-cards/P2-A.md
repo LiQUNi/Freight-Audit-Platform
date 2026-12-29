@@ -1,0 +1,57 @@
+# 工作卡 P2-A 普通业务查询迁移（audit 读 + dispute 案件读）
+
+- 阶段/批次ID、状态：P2 / P2-A；**PASSED**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「完整授权02，03阶段开发，进行完02阶段后自动继续进行03开发，03完成后停止」。授权含 P2、P3 全部小批次及门禁后逐文件本地提交；push/merge/tag/release、真实实例部署、真实外发、付费模型、用户 8086/8087 与在用库操作**未**授权。
+- 分支/base HEAD：`v3/mybatis-migration` / `2c5d92debe5d23974e4a6fe44b1792f1054324e2`。工作区用户保护未提交内容：`docs/v3/ledger.md`(M)、`docs/v3/handoff/mybatis-migration-audit.md`(??)，本批不覆盖、不暂存、不清理。
+- 阶段前置：P0 PASSED、P1 PASSED（P1 出口完整 verify 349 运行 / 0 失败 / 8 跳过，见 `reports/v3-microservices/mybatis-migration/P1-C/20261229T013500Z/mvn-verify.log`）。
+- 业务问题/真实入口→调用者→事务/SQL/下游：
+  - audit `AuditStore.dataset/datasets/results/result/runs`：入口 `InternalAuditQueryController` 的 `/internal/audit/datasets`、`/datasets/{id}`、`/runs`、`/runs/{id}/results`、`/runs/{id}/results/{tracking}`；读方法本身无锁、无副作用、无写；RLS 由 `TenantDataSource` 连接代理按已验证身份绑定，未开启显式事务，与 JDBC 基线一致。
+  - audit `QueueRepository.query/rowsInSnapshot/page/summary/rows/legacy`：入口 `POST /internal/audit/runs/{id}/queue`（page/summary/rows/legacy）；全部在 `TenantTransactions.readSnapshot`（REPEATABLE_READ 只读事务）内；先校验 run 状态 `COMPLETED`，再按白名单动态拼筛选 SQL，分页/总数/图表/导出共用同一谓词；`queue_body`/`findings` 为生成列与 JSONB 表达式，`reasonLabel` 为 `ChineseLabels.LABELS` 静态 CASE 映射。
+  - audit `AlertRepository.list/summary/trace`：本服务内为只读查询方法（无 HTTP 入口，仍按归属迁移）；`list` 按状态与上限（1..200）排序，`summary` 为聚合，`trace` 同时查 `audit_event` 与 `audit_alert`；写方法（raise/resolve/acknowledge/businessOf/event，J0674–J0680、J0685–J0686）留 P4-E。
+  - audit `InternalAuditQueryController.resultsPage/requirePublished`：入口 `GET /internal/audit/runs/{id}/results/page` 及 results/result 的发布门槛；先 `store.requireRun`（P4-A，保留 JDBC），再校验 `COMPLETED`；分页 SQL 与总数 SQL 同口径。
+  - dispute `CaseRepository.cases/search/detail/annotate/listItem/caseRecord/prior/runCases`：入口 `InternalDisputeCaseController` 的 `/internal/dispute/cases`、`/cases/search`、`/cases/{id}`、`/cases/by-shipment`、`/cases/prior`、`/cases/run-summary`、`/cases/eligible`；`transactions.read/readSnapshot`（REPEATABLE_READ）内；`CASE_SQL` 只读本地 `dispute_case`/`carrier_decision`/`refund_entry`，不 JOIN audit 表；`annotate` 以 `IN` 列表查询本地差额与占用；`listItem` 原逐行查询 `case_allocation` 计数（N+1），本批按 P2-04 合并进主查询列。
+- 本批输入/输出、状态/错误/超时/幂等语义：输入为既有已验证租户上下文与筛选参数；输出与原 JDBC 行/键序/类型/NULL/分页 total/排序一致；保留显式 `space=?`/`c.space=?` 租户条件、筛选白名单、120 字与日期/分页校验、`EmptyResultDataAccessException`（404）、`IllegalStateException`（409）原错误映射；无新增写、无缓存、无新事务边界。
+- 数据 owner/受影响契约版本与消费者：audit 拥有 dataset/audit_run/shipment_result/audit_alert/audit_event；dispute 拥有 dispute_case/confirmed_difference/case_allocation/carrier_decision/refund_entry/claim_registration；不改跨服务契约版本与 DTO 输出形状。
+- 允许文件（显式清单）：
+  - `docs/architecture/mybatis-migration/ledger.md`、`work-cards/P2-A.md`
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/security/MyBatisPersistenceConfiguration.java`（仅 MapperScan 包）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/ingestion/mapper/AuditQueryMapper.java`（新）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/ingestion/mapper/QueueQueryMapper.java`（新）
+  - `services/audit-service/src/main/resources/mappers/AuditQueryMapper.xml`（新）
+  - `services/audit-service/src/main/resources/mappers/QueueQueryMapper.xml`（新）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/security/mapper/AlertQueryMapper.java`（新）
+  - `services/audit-service/src/main/resources/mappers/AlertQueryMapper.xml`（新）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/ingestion/AuditStore.java`（仅 J0507–J0508、J0511–J0513 读方法）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/ingestion/QueueRepository.java`（J0517–J0527）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/security/AlertRepository.java`（仅 J0681–J0684 读方法）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/web/InternalAuditQueryController.java`（仅 J0692–J0695）
+  - `services/audit-service/src/test/java/com/example/freightaudit/audit/ingestion/AuditRunAuthorityTest.java`（仅构造 `AlertRepository` 增 mapper 参数）
+  - `services/audit-service/src/test/java/com/example/freightaudit/audit/AuditQueryMigrationTest.java`（新，读模型等价/RLS/错误语义）
+  - `services/audit-service/src/test/java/com/example/freightaudit/audit/AuditReadPerformanceTest.java`（新，P01/P02/P04/P05）
+  - `services/dispute-service/src/main/java/com/example/freightaudit/dispute/security/MyBatisPersistenceConfiguration.java`（仅 MapperScan 包）
+  - `services/dispute-service/src/main/java/com/example/freightaudit/dispute/domain/mapper/CaseQueryMapper.java`（新）
+  - `services/dispute-service/src/main/resources/mappers/CaseQueryMapper.xml`（新）
+  - `services/dispute-service/src/main/java/com/example/freightaudit/dispute/domain/CaseRepository.java`（仅 J0700–J0710、J0744–J0746 读方法）
+  - `services/dispute-service/src/test/java/com/example/freightaudit/dispute/CaseQueryMigrationTest.java`（新，等价/RLS/错误/N+1）
+  - `services/dispute-service/src/test/java/com/example/freightaudit/dispute/DisputeReadPerformanceTest.java`（新，P01/P02/P04/P05）
+- 排除项：不改迁移/表结构/RLS/角色授权；不改 Session/CSRF/信封；不改写方法、行锁、金额/占用逻辑；不改 legacy-host；不改 P2-B/C/D 归属的 identity/document SQL。
+- 白名单外必要修复：无预期；若发现必需修复，先记录失败断言→调用链→必要性→最小范围→补测。
+- 全局不变量、spec 验收 ID 及映射：P2-01（G01/T03/T08：筛选/空列表/NULL/分页/排序白名单/行数语义/租户条件/错误映射）、P2-04（P01/P02/P04/P05：等价筛选分页、无新增 N+1、SQL 执行次数与协议往返不劣化、连接持有 p95 ≤1.10x、延迟 p95 ≤1.10x / p99 ≤1.15x）。P2-02/P2-03 由 P2-B/C/D 承担。
+- AUTH/FIN 决策状态：不改变身份/资金/准入语义；无待用户决定项。
+- 隔离环境：Testcontainers 临时 `postgres:16-alpine`（沙箱外运行，结束自动删除）；运行账号非 owner/nosuperuser/nobypassrls；不操作既有 `audit-v3-03-c-pg`、用户 8086/8087 或在用库；无模型调用、无真实外发、未读真实凭据。
+- 基线/失败反例及原始输入：迁移前原 JDBC 读方法即基线；等价测试保留原 JDBC SQL 作为测试内 oracle；性能测试同库同 seed 交替执行原 JDBC 与新 Mapper，每路径 ≥2000 样本 nearest-rank 分位，原始样本落盘 `reports/v3-microservices/mybatis-migration/P2-A/<时间戳>/`。
+- 实施步骤：先加 Mapper/XML 与 MapperScan → 最小替换调用者（保持事务/校验/错误映射）→ 补等价/RLS 测试 → 补性能与协议 trace 测试 → 定向回归 → 更新台账/证据 → 后续阶段出口完整 verify。
+- 回退：本批只替换读路径，回退为恢复对应 JDBC 读语句并移除新 Mapper 调用；无 schema/数据变更，无在途任务切换。
+- 退出条件：P2-01/P2-04 证据齐全且断言通过；定向测试与受影响回归通过；证据与源码一致；未达则记录并修复/停工。
+- 实际执行记录：
+  - 实际新增 Mapper/XML：audit `ingestion.mapper.AuditQueryMapper`（9 条）、`ingestion.mapper.QueueQueryMapper`（10 条，含 `labelCase` 静态映射与 `<if>` 白名单动态 SQL）、`security.mapper.AlertQueryMapper`（4 条）；dispute `domain.mapper.CaseQueryMapper`（13 条）。`MyBatisPersistenceConfiguration`（audit/dispute）仅扩 MapperScan 包并新增 `callSettersOnNulls=true`（保证 Map 结果保留 NULL 列键，与原 `queryForList` 一致；由等价测试发现并修复）。
+  - 读路径替换：`AuditStore` 5 个读方法、`QueueRepository` 全部 11 条读查询（保留状态/筛选/日期/分页校验顺序与异常类型）、`AlertRepository` 3 个读方法（jsonb `detail` 保持原 PGobject 类型，不私自改变既有契约）、`InternalAuditQueryController` 的 `resultsPage/requirePublished/completedCount`；dispute `CaseRepository` 的 `cases/search/detail/eligible annotate/caseRecord/prior/runCases`。写、行锁、准入、金额、事件均未改动。
+  - N+1 消除（P2-04）：dispute `cases`/`search` 把逐行 `case_allocation` 计数合并为同一 SQL 列 `allocations`（结果不变）；`search` 语句数 59→9，`cases` 65→5，延迟 p95 0.18x/0.10x。
+  - 测试分母与结果：`.\mvnw.cmd -B -o -pl services/audit-service,services/dispute-service -am test -Daudit.testcontainers=true`（沙箱外，真实 PG 16 + 非 owner 运行账号）exit 0：audit 57 运行 0 失败 0 错误 1 跳过（性能测试默认跳过），dispute 34 运行 0 失败 0 错误 1 跳过；其中新增 `AuditQueryMigrationTest` 4/4、`CaseQueryMigrationTest` 4/4 覆盖 P2-01（筛选/空列表/NULL/类型/分页总数/排序/租户隔离/404/409/参数校验）。
+  - P2-04 性能证据（D-MB-03：同隔离 PG、同 seed、交替、每路径 2000 样本 + 300 warmup、nearest-rank，PG 线协议代理统计语句与 ReadyForQuery 往返，DataSource 包装统计连接获取/持有）：
+    - audit 6 条读路径：p95 比值 0.949–1.079（门槛 ≤1.10）、p99 0.961–1.065（≤1.15）；语句/往返与基线完全相同（队列页 11、汇总 15、datasets 4、runs 4、result page 12、告警列表 4）；连接持有/获取 p95 不劣化。
+    - dispute 3 条读路径：case_search p95 0.180/语句 59→9，case_cases p95 0.102/语句 65→5，case_detail p95 1.028/语句 7→7；往返与语句同降。
+    - 原始样本与汇总：`reports/v3-microservices/mybatis-migration/P2-A/20261229T013200Z/audit/`、`.../dispute/`（含 `*-raw.csv`、`*-perf-summary.json`、`mvn-perf.log`）；模块回归日志 `reports/v3-microservices/mybatis-migration/P2-A/20261229T013200Z/mvn-test-audit-dispute.log`。
+  - 未验项：P03/P06（流/批量资源占用）不属 P2-A 读路径，留 P2-C/P2-D；P2-02/P2-03 由 P2-B/C/D 承担；全阶段完整 `clean verify` 在 P2-D 后执行。
+- Git：本批待逐文件暂存后本地提交（禁止 `git add .`/`-A`；用户保护文件 `docs/v3/ledger.md`、`docs/v3/handoff/mybatis-migration-audit.md` 不暂存）。
+- 下一动作：P2-B identity 持久层迁移与真实跨服务授权回归。

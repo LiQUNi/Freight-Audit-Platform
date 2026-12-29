@@ -72,14 +72,14 @@ flowchart TB
 | 长批次中断或结果不完整 | 输入闭包、源事实守卫、每 500 票分块与 checkpoint 原子提交、完整发布及取消前旧结果可见 |
 | 跨库收费调整与索赔竞争 | 版本化来源守卫与索赔准入协议；差额占用、核销流水及审计在 dispute 本地事务内约束，不依赖陈旧事件放行 |
 | 多实例模型配额超用 | 可选 Redis Lua 原子计数及 PostgreSQL 配额日控制记录；共享模式故障时拒绝受保护模型调用，而非降级为每实例额度 |
-| 复杂写入与读模型维护 | Spring JDBC 处理批量及事务敏感写入，MyBatis 用于适合的读模型查询；保留数据库约束和 BigDecimal 金额口径 |
+| 复杂写入与读模型维护 | 业务读写统一由各服务自有 MyBatis Mapper 承担（语句短名全局唯一，含批量、行锁、`returning`、checkpoint 与事务敏感写入）；Spring JDBC 仅保留在启动角色探针、运行期授权、租户连接代理与 MyBatis 类型处理器等基础设施；保留数据库约束和 BigDecimal 金额口径 |
 
 ### 技术栈
 
 | 层次 | 技术 |
 | --- | --- |
 | 后端 | Java 21、Spring Boot 4.1.3、Spring Security、Spring Batch、Maven Wrapper 3.9.16 |
-| 数据 | PostgreSQL 16、Flyway、Spring JDBC、MyBatis 4.1.0（Spring Boot starter） |
+| 数据 | PostgreSQL 16、Flyway、MyBatis 4.1.0（Spring Boot starter，业务读写）、Spring JDBC（仅基础设施例外白名单） |
 | 消息和共享配额 | RabbitMQ 4.4.2（V3 Compose）、Redis 7（按需共享模型配额，不作通用业务缓存） |
 | AI 与文档 | Spring AI 2.0.3、PDFBox、OpenNLP、Tesseract OCR；可配置外部模型 |
 | 页面 | Thymeleaf、HTML、CSS、JavaScript |

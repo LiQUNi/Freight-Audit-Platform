@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.contract.mapper.ContractWriteMapper">
+
+  <!-- 行锁读取：与原 select * 同列；terms 以 ::text 输出，供 JSON 解析与 jsonb 参数复用。 -->
+  <select id="lock" resultType="java.util.LinkedHashMap">
+    select id,space,carrier,contract,start_date,end_date,divisor,terms::text as terms,author,
+     published_by,published_at,candidate_id,status,revision_no,supersedes_id,route,service,currency,
+     submitted_by,submitted_at,reviewed_by,reviewed_at,returned_by,returned_at,return_reason,
+     withdrawn_by,withdrawn_at,evidence_required
+    from tariff_version where space=#{space} and id=#{id} for update
+  </select>
+
+  <select id="candidateId" resultType="java.lang.String">
+    select id::text from tariff_candidate_ref where space=#{space} and id=#{id} and parse_status&lt;&gt;'FAILED'
+  </select>
+
+  <insert id="insertDraft">
+    insert into tariff_version(id,space,carrier,contract,route,service,currency,start_date,end_date,divisor,terms,author,candidate_id,revision_no)
+    values(#{id},#{space},#{carrier},#{contract},#{route},#{service},#{currency},#{from},#{through},#{divisor},#{payload}::jsonb,#{author},#{candidateId},1)
+  </insert>
+
+  <insert id="insertRevision">
+    insert into tariff_version(id,space,carrier,contract,route,service,currency,start_date,end_date,divisor,terms,author,candidate_id,revision_no,supersedes_id)
+    values(#{id},#{space},#{carrier},#{contract},#{route},#{service},#{currency},#{from},#{through},#{divisor},#{payload}::jsonb,#{author},#{candidateId},#{revisionNo},#{supersedesId})
+  </insert>
+
+  <update id="markRevised">
+    update tariff_version set status='REVISED' where space=#{space} and id=#{id} and status=#{status}
+  </update>
+
+  <update id="submit">
+    update tariff_version set status='IN_REVIEW',submitted_by=#{actor},submitted_at=now(),
+     returned_by=null,returned_at=null,return_reason=null
+    where space=#{space} and id=#{id} and status=#{status}
+  </update>
+
+  <update id="approve">
+    update tariff_version set reviewed_by=#{actor},reviewed_at=now() where space=#{space} and id=#{id} and status='IN_REVIEW' and reviewed_at is null
+  </update>
+
+  <update id="returnToDraft">
+    update tariff_version set status='RETURNED',returned_by=#{actor},returned_at=now(),return_reason=#{note},
+     reviewed_by=null,reviewed_at=null
+    where space=#{space} and id=#{id} and status='IN_REVIEW'
+  </update>
+
+  <select id="lockTenant" resultType="java.lang.Object">
+    select pg_advisory_xact_lock(hashtextextended(#{space},0))
+  </select>
+
+  <update id="publish">
+    update tariff_version v set status='PUBLISHED',published_at=now(),published_by=#{actor}
+    where v.id=#{id} and v.space=#{space} and v.status='IN_REVIEW'
+    and not exists(select 1 from tariff_version p where p.space=v.space and p.carrier=v.carrier and p.contract=v.contract
+     and p.route=v.route and p.service=v.service and p.status='PUBLISHED' and p.id&lt;&gt;v.id
+     and p.start_date&lt;=v.end_date and p.end_date&gt;=v.start_date)
+  </update>
+
+  <update id="withdraw">
+    update tariff_version set status='WITHDRAWN',withdrawn_by=#{actor},withdrawn_at=now() where space=#{space} and id=#{id} and status='PUBLISHED'
+  </update>
+
+  <select id="countEvidence" resultType="int">
+    select count(*) from tariff_field_review where space=#{space} and version_id=#{versionId} and terms_snapshot=#{terms}::jsonb
+  </select>
+
+  <select id="reviewDetails" resultType="java.util.LinkedHashMap">
+    select id,reviewer,created_at,source_kind,items::text as items from tariff_field_review where space=#{space} and version_id=#{versionId} order by created_at,id
+  </select>
+
+  <insert id="insertReview">
+    insert into tariff_field_review(id,space,version_id,candidate_id,terms_snapshot,source_hash,items,reviewer,source_kind)
+    values(#{id},#{space},#{versionId},#{candidateId},#{terms}::jsonb,#{sourceHash},#{items}::jsonb,#{reviewer},#{sourceKind})
+  </insert>
+
+  <select id="versionForReview" resultType="java.util.LinkedHashMap">
+    select v.terms::text as terms,v.candidate_id,v.published_at,v.evidence_required,v.status,v.reviewed_at,
+     v.revision_no,v.supersedes_id,v.return_reason,c.source_hash,c.parse_status,c.source_kind
+    from tariff_version v join tariff_candidate_ref c on c.space=v.space and c.id=v.candidate_id
+    where v.space=#{space} and v.id=#{version}
+    <if test="lock">for update of v</if>
+  </select>
+
+  <insert id="event">
+    insert into audit_event(actor,action,resource_id,detail,space) values(#{actor},#{action},#{resourceId},#{detail}::jsonb,#{space})
+  </insert>
+</mapper>

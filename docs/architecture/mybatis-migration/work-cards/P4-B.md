@@ -1,0 +1,40 @@
+# 工作卡 P4-B 领取、续租与接管（fencing）
+
+- 阶段/批次ID、状态：P4 / P4-B；**PASSED**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「完整授权04，05阶段开发，04开发完成后自动进入05阶段开发，05阶段开发完成后停止」。含门禁后逐文件本地提交；push/merge/tag/release、真实实例部署、真实外发、付费模型、用户 8086/8087 与在用库操作**未**授权。
+- 分支/base HEAD：`v3/mybatis-migration` / `cc3cc81`（P4-A 本地提交）。用户保护未提交内容 `docs/v3/ledger.md`(M)、`docs/v3/handoff/*.md`(??) 不覆盖、不暂存、不清理。
+- 阶段前置：P4-A PASSED（`cc3cc81`，P4-01 覆盖）。
+- 业务问题/真实入口→调用者→事务/SQL/下游：
+  - `ParcelRelationImportService.executeRun` → `relations.claim(tenant,run,owner,leaseSeconds,kind)`（`inWrite` 事务内：`run` → `lockInput` → active run 排他 → `verifyRunInput` → **单语句** `update audit_run set status='RUNNING', fencing_token=fencing_token+1, lease_owner=?, lease_expires_at=clock_timestamp()+(?*interval '1 second') ... returning fencing_token,chunk_offset,total_units,input_manifest->>'digest',request_kind`）；旧 token/owner/未过期租约都不满足 WHERE，返回 0 行即领取失败。领取后 `audit_align_reconciliation_dispatch_claim(run,leaseSeconds)` 把调度 claim 视野与租约对齐（security definer，租户内校验）。
+  - 每个 chunk 事务先 `lockRun`（`for update`）再由 `requireExecution` 比较 token/owner/lease_valid/manifest_digest；`ReconciliationDispatchRepository.claim/claimed` 使用 `audit_claim_reconciliation_dispatch(owner)` 与领取者复核查询；`ReconciliationOutboxRepository.claimDispatch` 使用 `audit_claim_reconciliation_dispatch_for(owner,dispatch)`。
+- 本批输入/输出、状态/错误/超时/幂等语义：输出 Map 键与原 JDBC 一致（`token/offset/total/manifestDigest/requestKind`；`fencing_token` 为 long、`chunk_offset/total_units` 为 int）；`lockRun` 零行仍抛 `EmptyResultDataAccessException`；调度领取/复核仍由数据库函数保证互斥、skip locked、5 秒退避与 600 秒初始视野；不拆 RETURNING、不改租约/角色/任务协议。
+- 数据 owner/受影响契约版本与消费者：audit 拥有 `audit_run`、`reconciliation_dispatch`、`parcel_input_revision`（只读锁）；不改跨服务契约。
+- 允许文件（显式清单）：
+  - `docs/architecture/mybatis-migration/ledger.md`、`work-cards/P4-B.md`
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/reconciliation/mapper/RunMapper.java`
+  - `services/audit-service/src/main/resources/mappers/RunMapper.xml`
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/reconciliation/mapper/DispatchMapper.java`
+  - `services/audit-service/src/main/resources/mappers/DispatchMapper.xml`
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/reconciliation/mapper/OutboxMapper.java`（新）
+  - `services/audit-service/src/main/resources/mappers/OutboxMapper.xml`（新）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/reconciliation/ParcelRelationRepository.java`（`lockRun`、`claim`）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/reconciliation/ReconciliationDispatchRepository.java`（`claim`、`claimed`）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/reconciliation/ReconciliationOutboxRepository.java`（`claimDispatch`）
+  - `services/audit-service/src/test/java/com/example/freightaudit/audit/AuditRunLeaseMigrationTest.java`（新）
+- 排除项：不改 `commitChunk`/结果写入（P4-C）、`finish`/outbox 发布/告警（P4-E）、恢复与终态（P4-D）；不改数据库函数/触发器/RLS；不改 API 契约。
+- 白名单外必要修复：无（`ReconciliationOutboxRepository` 构造参数新增 Mapper，但 audit-service 内无其他手工实例化点）。
+- 全局不变量、spec 验收 ID 及映射：P4-02（R04/T01/T02）：单语句多列 RETURNING、旧 token/owner CAS 归零、有效租约内其他执行者 0 行、过期租约可接管且 token+1、chunk 事务行锁、调度领取互斥与租约视野对齐。
+- AUTH/FIN 决策状态：不变更身份/资金语义；无待决项。
+- 隔离环境：Testcontainers 临时 `postgres:16-alpine`（沙箱外，结束自动删除）；运行账号非 owner/nosuperuser/nobypassrls；未触碰用户实例/在用库；无模型调用与真实外发。
+- 基线/失败反例：原 JDBC `update ... returning` 与 `queryForMap` 语义保留；反例覆盖有效租约重复领取、过期租约接管、旧 token 写入 CAS=0、跨租户 claim 视为不存在、非领取者复核零行。
+- 实施步骤：Mapper 语句 → 仓库替换 → 双 owner 竞争测试 → 定向回归 → 证据/台账/工作卡 → 逐文件提交。
+- 回退：仅替换执行通道；回退为恢复原 JDBC 语句；无 schema/数据变更。
+- 退出条件：P4-02 证据齐全；定向回归通过；证据与源码一致。
+- 实际执行记录（PASSED）：
+  - `RunMapper` 新增 `lockRun/claim/alignDispatchClaim`；`DispatchMapper` 新增 `claim/claimed`；新增 `OutboxMapper.claimDispatch`。
+  - `ParcelRelationRepository.lockRun/claim`、`ReconciliationDispatchRepository.claim/claimed`、`ReconciliationOutboxRepository.claimDispatch` 改由 Mapper 执行；领取返回值键与原 JDBC 相同。
+  - 测试分母与结果（沙箱外，真实 PG 16，非 owner 运行账号）：`AuditRunLeaseMigrationTest` 3/3 通过（7.7s）——单语句领取 token=1/offset=0/manifestDigest 非空、有效租约内他人领取 null、`lockRun` lease_valid=true、租约过期后接管 token=2 且 requestKind 变 RESUME、旧 token+owner 写入 0 行/新 token 1 行、随机 run 行锁零行 404、跨租户 claim null；调度领取互斥（第二个 worker null）、领取者复核返回 run_id/input_revision_id、非领取者与跨空间零行、attempts=1、finish 后 run FAILED；600 秒固定视野在 30 秒租约领取后收窄到 ~35 秒。
+  - 定向回归 13 运行 0 失败 0 跳过：本批 3、`AuditRunLifecycleMigrationTest` 4、`AuditRunAuthorityTest` 4、`AuditSchedulingWiringTest` 2。证据 `reports/v3-microservices/mybatis-migration/P4-B/20261229T134500Z/{env.txt,p4b-targeted-tests.log}`。
+  - 未验项：`commitChunk` 续租（P4-C）、`finish` 的 DEAD/重试状态机（P4-E）、真实双 worker 并发（P4-F 集成）；未跑浏览器/升级。
+- Git：逐文件暂存后本地提交（未 `git add .`/`-A`；用户保护文件未暂存）。
+- 下一动作：P4-C（结果批量写入、commitChunk、checkpoint 原子性）。

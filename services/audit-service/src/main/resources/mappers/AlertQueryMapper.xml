@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.security.mapper.AlertQueryMapper">
+
+  <select id="list" resultType="java.util.LinkedHashMap">
+    select id,business_type,business_id,code,severity,message,state,occurrences,detail,
+     first_seen_at,last_seen_at,acknowledged_by,acknowledged_at,resolved_by,resolved_at
+    from audit_alert where space=#{space}
+    <if test="state != null">and state=#{state}</if>
+    order by case state when 'OPEN' then 0 when 'ACKNOWLEDGED' then 1 else 2 end,last_seen_at desc limit #{limit}
+  </select>
+
+  <select id="summary" resultType="java.util.LinkedHashMap">
+    select count(*) filter(where state='OPEN') as open,
+     count(*) filter(where state='ACKNOWLEDGED') as acknowledged,
+     count(*) filter(where state='RESOLVED') as resolved
+    from audit_alert where space=#{space}
+  </select>
+
+  <select id="traceEvents" resultType="java.util.LinkedHashMap">
+    select created_at,actor,action,resource_id,detail from audit_event
+    where space=#{space} and (resource_id=#{businessId} or detail::text like #{pattern})
+    order by created_at desc limit #{limit}
+  </select>
+
+  <select id="traceAlerts" resultType="java.util.LinkedHashMap">
+    select id,business_type,business_id,code,severity,message,state,occurrences,last_seen_at
+    from audit_alert where space=#{space} and business_id=#{businessId} order by last_seen_at desc limit #{limit}
+  </select>
+</mapper>

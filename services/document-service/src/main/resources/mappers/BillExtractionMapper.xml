@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.document.domain.mapper.BillExtractionMapper">
+
+  <insert id="insertExtraction">
+    insert into extraction(id,space,actor,filename,sha256,raw_bytes,raw_text,masked_text,status,error)
+    values(#{id},#{space},#{actor},#{filename},#{sha256},#{rawBytes},#{rawText},#{maskedText},'EXTRACTING','')
+  </insert>
+
+  <update id="updateExtractionBody">
+    update extraction set body=#{body}::jsonb,status=#{status} where id=#{id} and space=#{space}
+  </update>
+
+  <update id="updateExtractionBodyFailed">
+    update extraction set body=#{body}::jsonb,status='FAILED',error=#{reason} where id=#{id} and space=#{space}
+  </update>
+
+  <update id="updateExtractionFailed">
+    update extraction set status='FAILED',error=#{reason} where id=#{id} and space=#{space}
+  </update>
+
+  <select id="saved" resultType="java.util.LinkedHashMap">
+    select status,error,filename,raw_text,body::text as body,created_at
+    from extraction where space=#{space} and id=#{id}
+  </select>
+
+  <select id="rawBytes" resultType="java.util.LinkedHashMap">
+    select raw_bytes as bytes from extraction where space=#{space} and id=#{id}
+  </select>
+
+  <select id="list" resultType="java.util.LinkedHashMap">
+    select id,filename,status,created_at from extraction where space=#{space} order by created_at desc limit #{limit}
+  </select>
+
+  <insert id="insertEvent">
+    insert into audit_event(actor,action,resource_id,detail,space)
+    values(#{actor},#{action},#{resourceId},#{detail}::jsonb,#{space})
+  </insert>
+</mapper>

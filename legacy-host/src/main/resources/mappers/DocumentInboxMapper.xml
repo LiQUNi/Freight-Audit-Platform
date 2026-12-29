@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.authority.mapper.DocumentInboxMapper">
+
+  <insert id="inboxInsertEvent">
+    insert into document_event_inbox(event_id,consumer,space,event_type,aggregate_id,payload_digest,payload)
+    values(#{eventId},'audit-review',#{space},#{eventType},#{aggregateId},#{digest},#{payload}::jsonb) on conflict(event_id) do nothing
+  </insert>
+
+  <select id="inboxDigests" resultType="java.lang.String">
+    select payload_digest from document_event_inbox where event_id=#{eventId}::uuid
+  </select>
+
+  <insert id="inboxInsertCandidateRef">
+    insert into tariff_candidate(id,space,actor,source_hash,masked_source,prediction,model,prompt_version,source_filename,
+     source_bytes,parse_status,parse_diagnostic,parse_metrics,source_kind,purpose)
+    values(#{id},#{space},#{actor},#{sourceHash},'','{}'::jsonb,'document','handoff-1',null,null,#{parseStatus},'','{}'::jsonb,#{sourceKind},#{purpose})
+    on conflict(space,id) do nothing
+  </insert>
+
+  <select id="inboxDeliveredExists" resultType="java.lang.Integer">
+    select 1 from document_event_inbox where space=#{space} and payload-&gt;'payload'-&gt;&gt;'candidateId'=#{candidateId}
+  </select>
+
+  <select id="inboxSourceCandidate" resultType="java.lang.String">
+    select payload-&gt;'payload'-&gt;&gt;'candidateId' from document_event_inbox
+     where space=#{space} and payload-&gt;'payload'-&gt;&gt;'sourceDocumentId'=#{sourceDocumentId} order by received_at desc limit 1
+  </select>
+</mapper>

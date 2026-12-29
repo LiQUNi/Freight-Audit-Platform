@@ -1,0 +1,383 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper">
+
+  <sql id="adjustmentCore">
+    select a.id,a.state,a.kind,a.shipment_id,a.currency,a.reference_statement,a.reference_line,
+     a.reason,a.target_revision_id,a.source_revision_id,a.resolved_by,a.resolved_at,
+     s.charge_line_id as source_line_id,s.shipment_id as source_shipment,s.original_amount as source_amount,
+     s.fee_code as source_fee,s.original_tracking,sl.external_line_id as source_line,
+     sst.statement_number as source_statement,
+     t.charge_line_id as target_line_id,t.original_amount as target_amount,t.fee_code as target_fee,
+     tl.external_line_id as target_line,tst.statement_number as target_statement,
+     p.id as proposed_revision_id,p.charge_line_id as proposed_line_id,p.original_amount as proposed_amount,
+     p.fee_code as proposed_fee,pl.external_line_id as proposed_line,pst.statement_number as proposed_statement
+    from charge_adjustment a
+    join charge_revision s on s.space=a.space and s.id=a.source_revision_id
+    join charge_line sl on sl.space=s.space and sl.id=s.charge_line_id
+    join carrier_statement sst on sst.space=sl.space and sst.id=sl.statement_id
+    left join charge_revision t on t.space=a.space and t.id=a.target_revision_id
+    left join charge_line tl on tl.space=t.space and tl.id=t.charge_line_id
+    left join carrier_statement tst on tst.space=tl.space and tst.id=tl.statement_id
+    left join lateral (
+     select rc.id,rc.charge_line_id,rc.original_amount,rc.fee_code,rc.shipment_id
+     from charge_line rl
+     join carrier_statement rst on rst.space=rl.space and rst.id=rl.statement_id
+     join charge_revision rc on rc.space=rl.space and rc.charge_line_id=rl.id and rc.line_kind='ORIGINAL'
+     where rl.space=a.space and rst.carrier=sst.carrier
+      and rl.external_line_id=a.reference_line
+      and rst.statement_number=coalesce(a.reference_statement,sst.statement_number)
+      and rc.shipment_id is not null
+     order by rc.revision desc limit 1
+    ) p on true
+    left join charge_line pl on pl.space=a.space and pl.id=p.charge_line_id
+    left join carrier_statement pst on pst.space=pl.space and pst.id=pl.statement_id
+  </sql>
+
+  <select id="adjustmentsDirect" resultType="java.util.LinkedHashMap">
+    <include refid="adjustmentCore"/>
+    where a.space=#{space} and a.state in ('PENDING','CONFIRMED','REJECTED')
+     and a.shipment_id in
+     <foreach collection="shipments" item="id" open="(" separator="," close=")">#{id}</foreach>
+    order by sst.statement_number,sl.external_line_id
+  </select>
+
+  <select id="adjustmentsPending" resultType="java.util.LinkedHashMap">
+    <include refid="adjustmentCore"/>
+    where a.space=#{space} and a.state in ('PENDING','CONFIRMED','REJECTED')
+     and a.shipment_id is null and p.shipment_id in
+     <foreach collection="shipments" item="id" open="(" separator="," close=")">#{id}</foreach>
+    order by sst.statement_number,sl.external_line_id
+  </select>
+
+  <select id="duplicateReviews" resultType="java.util.LinkedHashMap">
+    select charge_line_id,canonical_line_id,state,reason,reviewed_by,created_at
+    from charge_duplicate_review where space=#{space} and charge_line_id in
+    <foreach collection="lines" item="id" open="(" separator="," close=")">#{id}</foreach>
+  </select>
+
+  <select id="adjustment" resultType="java.util.LinkedHashMap">
+    select a.id,a.state,a.kind,a.currency,a.shipment_id,a.reference_statement,a.reference_line,a.reason,
+     a.source_revision_id,a.target_revision_id,a.resolved_by,a.resolved_at,
+     s.charge_line_id as source_line_id,s.shipment_id as source_shipment,s.original_amount as source_amount,
+     s.fee_code as source_fee,s.original_tracking,s.line_kind as source_kind,
+     sl.external_line_id as source_line,sst.statement_number as source_statement,sst.carrier
+    from charge_adjustment a
+    join charge_revision s on s.space=a.space and s.id=a.source_revision_id
+    join charge_line sl on sl.space=s.space and sl.id=s.charge_line_id
+    join carrier_statement sst on sst.space=sl.space and sst.id=sl.statement_id
+    where a.space=#{space} and a.id=#{id}
+  </select>
+
+  <select id="resolveOriginal" resultType="java.util.LinkedHashMap">
+    select rc.id,rc.charge_line_id,rc.revision,rc.shipment_id,rc.currency,rc.fee_code,rc.original_amount,rc.line_kind
+    from carrier_statement rst
+    join charge_line rl on rl.space=rst.space and rl.statement_id=rst.id
+    join charge_revision rc on rc.space=rl.space and rc.charge_line_id=rl.id and rc.line_kind='ORIGINAL'
+    where rst.space=#{space} and rst.carrier=#{carrier} and rst.statement_number=#{statement} and rl.external_line_id=#{line}
+    order by rc.revision desc limit 1
+  </select>
+
+  <select id="revision" resultType="java.util.LinkedHashMap">
+    select id,charge_line_id,revision,shipment_id,original_tracking,fee_code,line_kind,currency,
+     original_amount,reported_grams,source_document_id,source_anchor,origin,confirmed
+    from charge_revision where space=#{space} and id=#{revision}
+  </select>
+
+  <select id="revisionRow" resultType="java.util.LinkedHashMap">
+    select id,charge_line_id,revision,shipment_id,original_tracking,fee_code,line_kind,currency,
+     original_amount,reported_grams,source_document_id,source_anchor,origin,confirmed
+    from charge_revision where space=#{space} and charge_line_id=#{line} order by revision desc limit 1
+  </select>
+
+  <select id="lockAdjustment" resultType="java.util.LinkedHashMap">
+    select id,state,target_revision_id,source_revision_id,shipment_id,currency,kind
+    from charge_adjustment where space=#{space} and id=#{id} for update
+  </select>
+
+  <select id="lockChargeLine" resultType="java.util.LinkedHashMap">
+    select id from charge_line where space=#{space} and id=#{line} for update
+  </select>
+
+  <select id="confirmedNet" resultType="java.math.BigDecimal">
+    select coalesce(sum(s.original_amount),0) from charge_adjustment a
+    join charge_revision s on s.space=a.space and s.id=a.source_revision_id
+    where a.space=#{space} and a.state='CONFIRMED' and a.target_revision_id in
+     (select id from charge_revision where space=#{space} and charge_line_id=#{targetLine})
+  </select>
+
+  <update id="confirmAdjustment">
+    update charge_adjustment set target_revision_id=#{targetRevision},shipment_id=#{shipment},state='CONFIRMED',
+     reason=case when #{reason}='' then reason else reason||E'\n处理：'||#{reason} end,
+     resolved_by=#{actor},resolved_at=now(),version=version+1
+    where space=#{space} and id=#{id} and state='PENDING'
+  </update>
+
+  <update id="rejectAdjustment">
+    update charge_adjustment set state='REJECTED',
+     reason=reason||E'\n处理：'||#{reason},resolved_by=#{actor},resolved_at=now(),version=version+1
+    where space=#{space} and id=#{id} and state='PENDING'
+  </update>
+
+  <select id="revisionRaw" resultType="java.util.LinkedHashMap">
+    select * from charge_revision where space=#{space} and id=#{id}
+  </select>
+
+  <insert id="insertChargeRevision">
+    insert into charge_revision(id,space,charge_line_id,revision,shipment_id,original_tracking,fee_code,
+     line_kind,currency,original_amount,reported_grams,source_document_id,source_anchor,origin,confirmed)
+    values(#{id},#{space},#{chargeLineId},#{revision},#{shipment},#{tracking},#{fee},
+     #{kind},#{currency},#{amount},#{reportedGrams},#{sourceDocument},#{anchor},#{origin},#{confirmed})
+  </insert>
+
+  <update id="movePendingAdjustments">
+    update charge_adjustment set source_revision_id=#{newRevision} where space=#{space} and source_revision_id=#{oldRevision} and state='PENDING'
+  </update>
+
+  <select id="inputsForShipment" resultType="java.lang.String">
+    select distinct input_revision_id::text as input_revision_id from parcel_shipment_revision
+    where space=#{space} and shipment_id in
+    <foreach collection="shipments" item="id" open="(" separator="," close=")">#{id}</foreach>
+  </select>
+
+  <select id="duplicateCandidates" resultType="java.util.LinkedHashMap">
+    select * from (
+     select distinct on (c.charge_line_id)
+      c.charge_line_id,c.id as charge_revision_id,c.original_amount,c.currency,c.revision,
+      l.external_line_id,st.statement_number,c.created_at as charge_created_at
+     from charge_revision c
+     join charge_line l on l.space=c.space and l.id=c.charge_line_id
+     join carrier_statement st on st.space=l.space and st.id=l.statement_id
+     where c.space=#{space} and c.shipment_id=#{shipment} and c.line_kind='ORIGINAL' and upper(c.fee_code)=#{fee}
+     order by c.charge_line_id,c.revision desc
+    ) t order by charge_created_at,statement_number,external_line_id,charge_line_id
+  </select>
+
+  <select id="duplicateReview" resultType="java.util.LinkedHashMap">
+    select charge_line_id,canonical_line_id,state,reason,reviewed_by,created_at
+    from charge_duplicate_review where space=#{space} and charge_line_id=#{line}
+  </select>
+
+  <insert id="insertDuplicateReview">
+    insert into charge_duplicate_review(id,space,charge_line_id,canonical_line_id,state,reason,reviewed_by)
+    values(#{id},#{space},#{line},#{canonical},#{state},#{reason},#{actor}) on conflict(space,charge_line_id) do nothing
+  </insert>
+
+  <select id="existingDataset" resultType="java.lang.String">
+    select id::text from dataset where space=#{space} and kind=#{kind} and sha256=#{sha}
+  </select>
+
+  <insert id="insertDataset">
+    insert into dataset(id,name,kind,sha256,body,created_by,space) values(#{id},#{name},#{kind},#{sha},#{body}::jsonb,#{actor},#{space}) on conflict(space,kind,sha256) do nothing
+  </insert>
+
+  <select id="datasetId" resultType="java.lang.String">
+    select id::text from dataset where space=#{space} and kind=#{kind} and sha256=#{sha}
+  </select>
+
+  <select id="inputForDataset" resultType="java.lang.String">
+    select id::text from parcel_input_revision where space=#{space} and dataset_id=#{dataset}
+  </select>
+
+  <insert id="insertInput">
+    insert into parcel_input_revision(id,space,dataset_id,carrier,contract_number,route,service,currency,origin,created_by)
+    values(#{id},#{space},#{dataset},#{carrier},#{contract},'CN-US','STANDARD_PARCEL','CNY','FILE',#{actor})
+  </insert>
+
+  <select id="latestInput" resultType="java.lang.String">
+    select id::text from parcel_input_revision where space=#{space} and carrier=#{carrier} and contract_number=#{contract} and status='PUBLISHED'
+    order by published_at desc,id desc limit 1
+  </select>
+
+  <insert id="copyShipmentRevisions">
+    insert into parcel_shipment_revision(id,space,input_revision_id,shipment_id,tracking_normalized,
+     original_tracking,ship_date,scale_grams,length_cm,width_cm,height_cm,mass_unit,dimension_unit,
+     remote_authorized,status,source_document_id,source_anchor,origin,tariff_version_id)
+    select gen_random_uuid(),space,#{targetInput},shipment_id,tracking_normalized,original_tracking,ship_date,scale_grams,
+     length_cm,width_cm,height_cm,mass_unit,dimension_unit,remote_authorized,status,source_document_id,
+     source_anchor,origin,tariff_version_id
+    from parcel_shipment_revision where space=#{space} and input_revision_id=#{sourceInput}
+  </insert>
+
+  <select id="findShipment" resultType="java.lang.String">
+    select id::text from parcel_shipment where space=#{space} and carrier=#{carrier} and tracking_normalized=#{normalized}
+  </select>
+
+  <insert id="insertShipment">
+    insert into parcel_shipment(id,space,carrier,tracking_normalized) values(#{id},#{space},#{carrier},#{normalized}) on conflict(space,carrier,tracking_normalized) do nothing
+  </insert>
+
+  <select id="shipmentId" resultType="java.lang.String">
+    select id::text from parcel_shipment where space=#{space} and carrier=#{carrier} and tracking_normalized=#{normalized}
+  </select>
+
+  <select id="findStatement" resultType="java.lang.String">
+    select id::text from carrier_statement where space=#{space} and carrier=#{carrier} and statement_number=#{number}
+  </select>
+
+  <insert id="insertStatement">
+    insert into carrier_statement(id,space,carrier,statement_number) values(#{id},#{space},#{carrier},#{number}) on conflict(space,carrier,statement_number) do nothing
+  </insert>
+
+  <select id="statementId" resultType="java.lang.String">
+    select id::text from carrier_statement where space=#{space} and carrier=#{carrier} and statement_number=#{number}
+  </select>
+
+  <select id="chargeLineId" resultType="java.lang.String">
+    select id::text from charge_line where space=#{space} and statement_id=#{statement} and external_line_id=#{externalLine}
+  </select>
+
+  <insert id="insertChargeLine">
+    insert into charge_line(id,space,statement_id,external_line_id,identity_status) values(#{id},#{space},#{statement},#{externalLine},'CONFIRMED')
+  </insert>
+
+  <select id="latestCharge" resultType="java.util.LinkedHashMap">
+    select id,fee_code,line_kind,original_amount,currency,shipment_id
+    from charge_revision where space=#{space} and charge_line_id=#{line} order by revision desc limit 1
+  </select>
+
+  <insert id="insertChargeRevisionFile">
+    insert into charge_revision(id,space,charge_line_id,revision,shipment_id,original_tracking,fee_code,line_kind,
+     currency,original_amount,source_document_id,source_anchor,origin,confirmed)
+    values(#{id},#{space},#{line},#{revision},#{shipment},#{tracking},#{fee},#{kind},#{currency},#{amount},#{sourceDocument},#{anchor},'FILE',true)
+  </insert>
+
+  <insert id="insertInputCharge">
+    insert into input_charge(space,input_revision_id,charge_revision_id) values(#{space},#{input},#{charge}) on conflict do nothing
+  </insert>
+
+  <insert id="insertPendingAdjustment">
+    insert into charge_adjustment(id,space,source_revision_id,target_revision_id,kind,target_kind,shipment_id,
+     currency,state,reason,reference_statement,reference_line,created_by)
+    values(#{id},#{space},#{source},null,#{kind},'ORIGINAL',#{shipment},#{currency},'PENDING',#{reason},#{referenceStatement},#{referenceLine},#{actor})
+    on conflict(space,source_revision_id) do nothing
+  </insert>
+
+  <!-- 集合批量：数组成对 unnest（不做交叉 IN），批量写按块多行 VALUES 保持往返不随行数增长。 -->
+  <resultMap id="shipmentIdRow" type="com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper$ShipmentIdRow">
+    <constructor>
+      <arg column="id" javaType="java.util.UUID"/>
+      <arg column="tracking_normalized" javaType="java.lang.String"/>
+    </constructor>
+  </resultMap>
+
+  <select id="shipmentIds" resultMap="shipmentIdRow">
+    select s.id,s.tracking_normalized from parcel_shipment s
+    join unnest(#{values,typeHandler=com.example.freightaudit.audit.reconciliation.mapper.TextListTypeHandler}::text[])
+      as v(tracking_normalized) on s.tracking_normalized=v.tracking_normalized
+    where s.space=#{space} and s.carrier=#{carrier}
+  </select>
+
+  <insert id="insertShipments">
+    insert into parcel_shipment(id,space,carrier,tracking_normalized) values
+    <foreach collection="rows" item="row" separator=",">
+      (#{row.id},#{row.space},#{row.carrier},#{row.normalized})
+    </foreach>
+    on conflict(space,carrier,tracking_normalized) do nothing
+  </insert>
+
+  <insert id="batchShipmentRevisions">
+    insert into parcel_shipment_revision(id,space,input_revision_id,shipment_id,tracking_normalized,
+     original_tracking,ship_date,scale_grams,length_cm,width_cm,height_cm,mass_unit,dimension_unit,
+     remote_authorized,status,source_document_id,source_anchor,origin,tariff_version_id) values
+    <foreach collection="rows" item="row" separator=",">
+      (#{row.id},#{row.space},#{row.input},#{row.shipment},#{row.normalized},#{row.raw},#{row.shipDate},
+       #{row.grams},#{row.length},#{row.width},#{row.height},'g','cm',#{row.remote},#{row.status},
+       #{row.document},#{row.anchor},'FILE',#{row.tariffVersionId})
+    </foreach>
+  </insert>
+
+  <resultMap id="statementIdRow" type="com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper$StatementIdRow">
+    <constructor>
+      <arg column="id" javaType="java.util.UUID"/>
+      <arg column="statement_number" javaType="java.lang.String"/>
+    </constructor>
+  </resultMap>
+
+  <select id="statementIds" resultMap="statementIdRow">
+    select id,statement_number from carrier_statement where space=#{space} and carrier=#{carrier}
+    and statement_number = any(#{values,typeHandler=com.example.freightaudit.audit.reconciliation.mapper.TextListTypeHandler}::text[])
+  </select>
+
+  <insert id="insertStatements">
+    insert into carrier_statement(id,space,carrier,statement_number) values
+    <foreach collection="rows" item="row" separator=",">
+      (#{row.id},#{row.space},#{row.carrier},#{row.number})
+    </foreach>
+    on conflict(space,carrier,statement_number) do nothing
+  </insert>
+
+  <resultMap id="chargeLineIdRow" type="com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper$ChargeLineIdRow">
+    <constructor>
+      <arg column="id" javaType="java.util.UUID"/>
+      <arg column="statement_id" javaType="java.util.UUID"/>
+      <arg column="external_line_id" javaType="java.lang.String"/>
+    </constructor>
+  </resultMap>
+
+  <select id="chargeLineIds" resultMap="chargeLineIdRow">
+    select c.id,c.statement_id,c.external_line_id
+    from charge_line c
+    join unnest(#{statements,typeHandler=com.example.freightaudit.audit.reconciliation.mapper.UuidListTypeHandler}::uuid[],
+      #{lines,typeHandler=com.example.freightaudit.audit.reconciliation.mapper.TextListTypeHandler}::text[])
+      as p(statement_id,external_line_id)
+      on c.statement_id=p.statement_id and c.external_line_id=p.external_line_id
+    where c.space=#{space}
+  </select>
+
+  <insert id="insertChargeLines">
+    insert into charge_line(id,space,statement_id,external_line_id,identity_status) values
+    <foreach collection="rows" item="row" separator=",">
+      (#{row.id},#{row.space},#{row.statement},#{row.externalLine},'CONFIRMED')
+    </foreach>
+    on conflict do nothing
+  </insert>
+
+  <resultMap id="latestChargeRow" type="com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper$LatestChargeRow">
+    <constructor>
+      <arg column="id" javaType="java.util.UUID"/>
+      <arg column="charge_line_id" javaType="java.util.UUID"/>
+      <arg column="revision" javaType="java.lang.Integer"/>
+      <arg column="fee_code" javaType="java.lang.String"/>
+      <arg column="line_kind" javaType="java.lang.String"/>
+      <arg column="original_amount" javaType="java.math.BigDecimal"/>
+      <arg column="shipment_id" javaType="java.util.UUID"/>
+      <arg column="currency" javaType="java.lang.String"/>
+    </constructor>
+  </resultMap>
+
+  <select id="latestCharges" resultMap="latestChargeRow">
+    select distinct on (charge_line_id)
+     id,charge_line_id,revision,fee_code,line_kind,original_amount,shipment_id,currency
+    from charge_revision where space=#{space} and charge_line_id in
+    <foreach collection="lines" item="line" open="(" separator="," close=")">#{line}</foreach>
+    order by charge_line_id,revision desc
+  </select>
+
+  <insert id="batchChargeRevisions">
+    insert into charge_revision(id,space,charge_line_id,revision,shipment_id,original_tracking,fee_code,line_kind,
+     currency,original_amount,source_document_id,source_anchor,origin,confirmed) values
+    <foreach collection="rows" item="row" separator=",">
+      (#{row.id},#{row.space},#{row.line},#{row.revision},#{row.shipment},#{row.raw},#{row.fee},#{row.kind},
+       #{row.currency},#{row.amount},#{row.document},#{row.anchor},'FILE',true)
+    </foreach>
+  </insert>
+
+  <insert id="batchInputCharges">
+    insert into input_charge(space,input_revision_id,charge_revision_id) values
+    <foreach collection="rows" item="row" separator=",">
+      (#{row.space},#{row.input},#{row.charge})
+    </foreach>
+    on conflict do nothing
+  </insert>
+
+  <insert id="batchPendingAdjustments">
+    insert into charge_adjustment(id,space,source_revision_id,target_revision_id,kind,target_kind,shipment_id,
+     currency,state,reason,reference_statement,reference_line,created_by) values
+    <foreach collection="rows" item="row" separator=",">
+      (#{row.id},#{row.space},#{row.source},null,#{row.kind},'ORIGINAL',#{row.shipment},#{row.currency},
+       'PENDING',#{row.reason},#{row.refStatement},#{row.refLine},#{row.actor})
+    </foreach>
+    on conflict(space,source_revision_id) do nothing
+  </insert>
+</mapper>

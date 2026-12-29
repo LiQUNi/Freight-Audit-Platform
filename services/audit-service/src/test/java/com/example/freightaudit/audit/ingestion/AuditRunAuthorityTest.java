@@ -7,6 +7,7 @@ import com.example.freightaudit.audit.contract.ContractTerms;
 import com.example.freightaudit.audit.document.RemoteDocumentClient;
 import com.example.freightaudit.audit.reconciliation.ParcelRelationRepository;
 import com.example.freightaudit.audit.security.*;
+import com.example.freightaudit.audit.security.mapper.TenantContextMapper;
 import com.zaxxer.hikari.*;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.math.BigDecimal;
@@ -50,8 +51,9 @@ class AuditRunAuthorityTest {
     TenantTransactions tx;
     ParcelRelationRepository relations;
     AlertRepository alerts;
+    org.mybatis.spring.SqlSessionTemplate template;
 
-    @BeforeEach void open(){
+    @BeforeEach void open() throws Exception{
         var config=new HikariConfig();config.setJdbcUrl(pg.getJdbcUrl());config.setUsername("audit_runtime");
         config.setPassword(RUNTIME_PASSWORD);config.setMaximumPoolSize(4);raw=new HikariDataSource(config);
         var scoped=new TenantDataSource(raw);
@@ -61,9 +63,21 @@ class AuditRunAuthorityTest {
                 return new Decision(actor,spaceId,role,null,1);
             }
         });
-        tx=new TenantTransactions(new DataSourceTransactionManager(scoped),jdbc);
-        relations=new ParcelRelationRepository(jdbc,tx);
-        alerts=new AlertRepository(jdbc,new SimpleMeterRegistry());
+        tx=new TenantTransactions(new DataSourceTransactionManager(scoped),new org.mybatis.spring.SqlSessionTemplate(
+            MyBatisPersistenceConfiguration.sessionFactory(scoped)).getMapper(TenantContextMapper.class));
+        var template=new org.mybatis.spring.SqlSessionTemplate(MyBatisPersistenceConfiguration.sessionFactory(scoped));
+        this.template=template;
+        relations=new ParcelRelationRepository(tx,
+            template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RelationQueryMapper.class),
+            template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper.class),
+            template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class),
+            template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RatingReadMapper.class),
+            template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper.class),
+            template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper.class));
+        alerts=new AlertRepository(new SimpleMeterRegistry(),
+            template.getMapper(com.example.freightaudit.audit.security.mapper.AlertQueryMapper.class),
+            template.getMapper(com.example.freightaudit.audit.security.mapper.AlertWriteMapper.class),
+            template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper.class));
     }
     @AfterEach void close(){
         IdentityContext.clear();if(raw!=null)raw.close();
@@ -149,11 +163,27 @@ class AuditRunAuthorityTest {
                 (com.fasterxml.jackson.databind.JsonNode)Json.MAPPER.valueToTree(detail.get("totals")),"expected_total")));
             String digest=text(tenant,"select statistics->>'resultDigest' from audit_run where id=?",run);
             assertNotNull(digest);
-            // 同源输入重复复算得到同一结果摘要，并把可见结果重新指向新 run。
+            assertEquals(1200,count(tenant,"select count(*) from parcel_shipment"));
+            assertEquals(1200,count(tenant,"select count(*) from parcel_shipment_revision"));
+            assertEquals(1,count(tenant,"select count(*) from carrier_statement"));
+            assertEquals(1200,count(tenant,"select count(*) from charge_line"));
+            assertEquals(1200,count(tenant,"select count(*) from charge_revision"));
+            assertEquals(1200,count(tenant,"select count(*) from input_charge"));
+            String oldStatistics=text(tenant,"select statistics::text from audit_run where id=?",run);
+            assertEquals(digest,tx.read(tenant,()->relations.resultDigest(tenant,run)),"MyBatis 批量写后 JDBC 结果摘要读取一致");
+            int oldAssessments=count(tenant,"select count(*) from charge_assessment where run_id=?",run);
+            String oldDifferenceSum=text(tenant,"select coalesce(sum(difference),0)::text from charge_assessment where run_id=?",run);
+            // 同源输入重复复算得到同一结果摘要，并把可见结果重新指向新 run；历史 run 结果不可变。
             var recalculated=service.recalculate(input);
             UUID second=((List<UUID>)recalculated.get("runs")).getFirst();
             assertEquals(digest,text(tenant,"select statistics->>'resultDigest' from audit_run where id=?",second));
             assertEquals(second,one(tenant,"select published_run_id from parcel_input_revision where id=?",input));
+            assertEquals(oldStatistics,text(tenant,"select statistics::text from audit_run where id=?",run),"历史 run 统计不可变");
+            assertEquals(digest,tx.read(tenant,()->relations.resultDigest(tenant,run)));
+            assertEquals(oldAssessments,count(tenant,"select count(*) from charge_assessment where run_id=?",run));
+            assertEquals(oldDifferenceSum,text(tenant,"select coalesce(sum(difference),0)::text from charge_assessment where run_id=?",run));
+            assertEquals(1200,count(tenant,"select count(*) from charge_assessment where run_id=?",second));
+            assertEquals(digest,tx.read(tenant,()->relations.resultDigest(tenant,second)));
         }finally{IdentityContext.clear();}
     }
 
@@ -207,7 +237,10 @@ class AuditRunAuthorityTest {
             UUID input=(UUID)one(tenant,"select id from parcel_input_revision");
             UUID run=(UUID)one(tenant,"select id from audit_run where input_revision_id=?",input);
             assertEquals("FAILED",text(tenant,"select status from audit_run where id=?",run));
-            var dispatch=new com.example.freightaudit.audit.reconciliation.ReconciliationDispatchRepository(jdbc,tx,access,relations);
+            var dispatch=new com.example.freightaudit.audit.reconciliation.ReconciliationDispatchRepository(tx,access,relations,
+                template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.DispatchMapper.class),
+                template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class),
+                template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper.class));
             UUID id=dispatch.request(tenant,run,"RESUME");
             assertEquals("QUEUED",text(tenant,"select status from audit_run where id=?",run));
             var claimed=dispatch.claim("worker-1");

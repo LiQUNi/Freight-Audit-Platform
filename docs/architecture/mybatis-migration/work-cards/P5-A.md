@@ -1,0 +1,39 @@
+# 工作卡 P5-A audit 准入与源事实变动
+
+- 阶段/批次ID、状态：P5 / P5-A；**PASSED**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「完整授权04，05阶段开发，04开发完成后自动进入05阶段开发，05阶段开发完成后停止」。含门禁后逐文件本地提交；push/merge/tag/release、真实实例部署、真实外发、付费模型、用户 8086/8087 与在用库操作**未**授权。
+- 分支/base HEAD：`v3/mybatis-migration` / `a6a4385`（P4-F 本地提交）。用户保护未提交内容（`docs/v3/ledger.md`、`docs/v3/handoff/*`）不覆盖/不暂存/不清理。
+- 阶段前置：P4 PASSED（`clean verify` BUILD SUCCESS，397 运行 0 失败）。
+- 业务问题/真实入口→调用者→事务/SQL/下游：
+  - `InternalClaimController` → `ClaimGuardRepository.acquire/bind/release/query`：线性化点=同收费行 `for update` 行锁 + `source_claim_guard` 唯一约束；先锁行再读 `source_version`、检查 PENDING 调整、过期未绑定 ACTIVE；写/复用 guard 与 `CLAIM_*` 事件同事务。
+  - `InternalClaimController`（dispute 只读）→ `assessmentSnapshot`（评估+收费修订+收费行+账单号+运单号联查）、`resultSnapshot`（run+shipment_result）、`eligibilityPage`（该输入修订最新 COMPLETED run 的 ELIGIBLE 行，按运单号分页）。
+  - `InternalSourceController` → `SourceMutationRepository.addAdjustment/resolveAdjustment`：同一收费行行锁 + 生效许可检查（先过期未绑定 ACTIVE，再计数 ACTIVE/BOUND），插入 `charge_adjustment` 并 `source_version+1 returning`，事件同事务。
+- 本批输入/输出、状态/错误/超时/幂等语义：
+  - 响应字段/决策词不变（`schemaVersion`、`decision`、`state`、`claimKey`、`guardToken`=`g:`+uuid、`sourceVersion`、`expiresAt` ISO、`boundCaseId`）。
+  - ttl 默认 120 秒不变；同 claimKey 重试复用同一 guard/token 并写 `CLAIM_RETRIED`；另一 claimKey 同义务 → `CLAIM_HELD`(409)；释放已绑定必须填原因（400）；释放幂等；bind 同案件幂等、异案件 `CLAIM_HELD`、非 ACTIVE → `CLAIM_INACTIVE`；版本不符 → `SOURCE_VERSION_CONFLICT`(409, detail.sourceVersion)。
+  - 源变更：修订必须属于该收费行（否则 400）、存在 ACTIVE/BOUND 许可 → `SOURCE_CONFLICT`(409) 且不递增版本、被拒绝不写入调整行。
+- 数据 owner/受影响契约版本与消费者：audit 拥有 `source_claim_guard`、`charge_adjustment`、`charge_line.source_version`、`audit_event`；不改 dispute 侧契约与 HTTP 信封。
+- 允许文件（显式清单）：
+  - `docs/architecture/mybatis-migration/ledger.md`、`work-cards/P5-A.md`
+  - 新增 `domain/mapper/ClaimGuardMapper.java`、`resources/mappers/ClaimGuardMapper.xml`（18 语句）
+  - 新增 `domain/mapper/SourceMutationMapper.java`、`resources/mappers/SourceMutationMapper.xml`（9 语句）
+  - `domain/ClaimGuardRepository.java`、`domain/SourceMutationRepository.java`（去掉 JdbcTemplate，事件复用 `AuditEventMapper`）
+  - `security/MyBatisPersistenceConfiguration.java`（`@MapperScan` 增加 `...audit.domain.mapper`）
+  - 新增测试 `services/audit-service/src/test/java/com/example/freightaudit/audit/ClaimGuardMigrationTest.java`
+- 排除项：不改表结构/迁移、不改资格判定与金额口径、不改 HTTP 路径/信封/错误码、不改 dispute 服务。
+- 白名单外必要修复：无（未改动其他既有测试；`ClaimAdmissionTest` 作为受影响回归直接复用）。
+- 全局不变量、spec 验收 ID 及映射：P5-01（F01–F03）：acquire/sourceVersion/charge_line 锁竞争、绑定/释放/补偿状态、重试不重复占用、RLS 隔离；资金与币种语义不变。
+- AUTH/FIN 决策状态：本批不改授权与金额语义；租户来自已验证 context；无待决项。
+- 隔离环境：Testcontainers `postgres:16-alpine`（沙箱外），运行账号 `audit_p5a_runtime`（非 owner、`nobypassrls`）；无 RabbitMQ/模型/外发/用户实例操作。
+- 基线/失败反例：原 JDBC 语句为 oracle；反例含同义务并发抢许可、过期后旧令牌不可 bind、已绑定不因过期释放、缺原因释放整体回滚、源变更与准入互斥、被拒源变更不递增版本、跨租户不可见。
+- 实施步骤：Mapper 语句 → 两个仓库改调 → P5-A 定向测试 → audit 全量回归 → 证据/台账 → 逐文件提交。
+- 回退：仅替换执行通道；无 schema/数据变更，回退即回到 `a6a4385` 已测源码树。
+- 退出条件：P5-01 证据齐全；定向 + audit 全量回归通过。
+- 实际执行记录（PASSED）：
+  - `ClaimGuardMapper` 18 条语句、`SourceMutationMapper` 9 条语句；`Guard`/`Adjustment` 写语句保留原 0 行/CAS/`returning`/锁序语义；Map 结果统一 `LinkedHashMap`（小写列名与数值类型不变）。
+  - 定向分母：`ClaimGuardMigrationTest` 5/5（8.64s，attempt2；attempt1 为测试编译错误 token 作用域，已修复）。
+  - 受影响回归：audit-service 全量 **89 运行 0 失败 2 跳过**（性能守卫），其中 `ClaimAdmissionTest` 16/16（HTTP+真实 PG 的准入/竞争/失联/过期/跨租户反例）通过；BUILD SUCCESS。
+  - 证据：`reports/v3-microservices/mybatis-migration/P5-A/20261229T175500Z/{env.txt,p5a-targeted.log,p5a-audit-suite.log}`。
+  - 未验项：真实 RabbitMQ/跨服务 dispute 端到端建案与回款链路（属 P5-B～E）；浏览器链路、隔离升级/回退、真实并发压测未执行。
+- Git：逐文件暂存后本地提交（未 `git add .`/`-A`）。
+- 下一动作：P5-B（dispute 建案与绑定重试）。

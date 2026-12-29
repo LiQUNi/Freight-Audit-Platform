@@ -1,0 +1,37 @@
+# 工作卡 P6-C legacy 索赔、回款与配额
+
+- 阶段/批次ID、状态：P6 / P6-C；**IN_PROGRESS**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「授权 P6 阶段开发」。含门禁后逐文件本地提交；push/merge/tag/release、真实实例部署、真实外发、付费模型、用户 8086/8087 与在用库操作**未**授权。
+- 分支/base HEAD：`v3/mybatis-migration` / `63bf616`（P6-B 本地提交）。用户保护未提交内容（`docs/v3/ledger.md`、`docs/v3/handoff/*`）不覆盖/不暂存/不清理。
+- 阶段前置：P6-A/P6-B PASSED（legacy-host 全量 213 运行 0 失败 8 跳过）。
+- 业务问题/真实入口→调用者→事务/SQL/下游：
+  - `CaseRepository`（`dispute`）：D04 案件生命周期（建案/修改/送审/退回/批准/撤回/登记/取消/最终回执/到账/冲正/结案），案件行锁 `for update of c`、差额行锁、收费行锁、`confirmed_difference` 占用、`case_allocation` 余额与版本 CAS、企业分权禁止自审、事件与资金同事务；`eligible` 差额可分配余额计算、`cases/search/detail` 已走 `CaseQueryMapper` 保持不变。
+  - `DisputeService`（`dispute`）：legacy 函件本地回退路径（`open/generate/edit/approve/submit`），案件/草稿/登记事实写 `dispute_case`、`claim_registration`、`shipment_result` 读取；远程路径默认不变、模型/脱敏/额度口径不变。
+  - `RecoveryRepository`（`dispute`）：兼容回款账本（余额/流水/汇总、回执 upsert、到账/冲正、批量导入整批原子与重复幂等、行锁与事件同事务）。
+  - `SharedModelQuota`（`security`）：保留 Redis Lua 脚本与 `audit_quota_day` 日 epoch 控制标记；仅将 `insert into audit_quota_day ... on conflict do nothing` 与 `select epoch` 迁移到 Mapper，Redis 不可用/脚本异常/配置错误/密钥过短的 fail-closed 与 `degraded`/`misconfigured`/`UNAVAILABLE` 语义不变。
+- 本批输入/输出、状态/错误/超时/幂等语义：公开方法签名、返回 Map 键名与类型、`EmptyResultDataAccessException`/`ConcurrentModificationException`/`IllegalArgumentException`/`AccessDeniedException`/`DataAccessException` 回滚、版本 CAS、`on conflict do nothing`、行锁与同事务审计保持不变；金额 BigDecimal/两位小数/舍入口径不变。
+- 数据 owner、受影响契约版本与消费者：legacy-host 过渡宿主自有表（`dispute_case`、`case_allocation`、`confirmed_difference`、`carrier_decision`、`refund_entry`、`claim_registration`、`shipment_result`、`audit_run`、`audit_event`、`recovery_balance` 视图、`audit_quota_day`）；不改表结构/迁移/RLS/视图/函数/HTTP 契约。
+- 允许文件（显式清单）：
+  - `docs/architecture/mybatis-migration/ledger.md`、`work-cards/P6-C.md`
+  - 新增 Mapper 接口：`legacy-host/src/main/java/com/example/freightaudit/dispute/mapper/{CaseWriteMapper,RecoveryMapper,DisputeLegacyMapper}.java`、`security/mapper/QuotaMapper.java`
+  - 新增 Mapper XML：`legacy-host/src/main/resources/mappers/{CaseWriteMapper,RecoveryMapper,DisputeLegacyMapper,QuotaMapper}.xml`
+  - 修改业务类：`dispute/{CaseRepository,DisputeService,RecoveryRepository}.java`、`security/SharedModelQuota.java`
+  - 测试接线（仅构造参数/辅助方法，不改断言）：`TestMappers.java`、`CaseWorkflowTest.java`、`CaseReadModelParityTest.java`、`CaseSearchTest.java`、`MixedPersistencePerformanceTest.java`、`RecoveryRepositoryTest.java`、`security/SharedModelQuotaIntegrationTest.java`
+  - 新增定向测试：`legacy-host/src/test/java/com/example/freightaudit/ingestion/LegacyCaseRecoveryQuotaMigrationTest.java`（与 P6-B 定向测试同包，复用 `ReconciliationRunTest` 的容器与租户夹具）
+- 排除项：不改表结构/迁移/RLS/视图/函数/角色授权、不改 HTTP 路径/信封/错误码、不改金额与状态机口径、不改 Redis Lua 脚本/配额限额/密钥摘要口径、不改 `CaseQueryMapper` 只读语句、不改既有测试断言、不迁移 P6-D/E 范围。
+- 白名单外必要修复：`CaseReadModelParityTest` MB-11 的 `assertEquals(6, disputeStatements.size())` 失败（原断言以 `com.example.freightaudit.dispute.mapper.` 全包为过滤条件，把新增 `CaseWriteMapper`/`RecoveryMapper`/`DisputeLegacyMapper` 的写语句计入而报 69；P6-C spec 要求 J0120–J0185 走 Mapper statement，故把过滤条件收窄到 `CaseQueryMapper`，保持“读模型 mapper 只读 + 无二级缓存”的原意，断言值与语义不变）。
+- 全局不变量、spec 验收 ID 及映射：P6-01（legacy 等价：默认远端/禁用路径、owner/RLS、幂等与锁/CAS 语义不变）、P6-02（Q01/T07/R08：SharedModelQuota epoch/Redis Lua 故障拒绝、限额边界、Batch 角色保持、基础设施 JDBC 白名单）。
+- AUTH/FIN 决策状态：不改授权/金额/分权自审语义；租户来自已验证 context；无待决项。
+- 隔离环境：Testcontainers `postgres:16-alpine` + `redis:7`（沙箱外）；不操作任何用户容器/库；无模型/真实外发。
+- 基线/失败反例：原 JDBC 语句为 oracle；保留既有 `CaseWorkflowTest`、`CaseSearchTest`、`CaseReadModelParityTest`、`MixedPersistencePerformanceTest`、`RecoveryRepositoryTest`、`SharedModelQuotaIntegrationTest`、`ApplicationFlowTest` 断言；新增定向测试覆盖 Case/Recovery/Quota Mapper 的读模型等价、建案-送审-回执-到账-冲正-结案/并发占用/跨租户不可见、批量导入整批回滚与幂等、配额日 epoch 插入/读取与 Redis 故障拒绝。
+- 实施步骤：写 Mapper/XML → 业务类改调 Mapper → 测试接线 → 定向测试 → legacy-host 全量 → 证据/台账 → 逐文件提交。
+- 回退：仅替换执行通道，无 schema/数据变更，回退即回到 `63bf616` 已测源码树。
+- 退出条件：P6-01/P6-02 证据齐全；定向 + legacy-host 全量回归通过。
+- 实际执行记录、tested源/构建/证据hash（执行后填写）：
+  - 2026-12-29 实施完成。新增 4 组 Mapper/XML（`CaseWriteMapper` 39、`RecoveryMapper` 10、`DisputeLegacyMapper` 9、`QuotaMapper` 2，共 65 语句；legacy-host 总 402，全局短名唯一 402/402）。`CaseRepository` 全部写路径（建案/差额确认/分配占用/送审/退回/批准/撤回/登记/取消/回执/到账/冲正/结案）改走 `CaseWriteMapper`，保留 `for update of c` 案件行锁、差额与收费行锁、`confirmed_difference` 占用、版本 CAS、企业分权禁止自审与同事务审计；读模型仍为 `CaseQueryMapper`。`RecoveryRepository` 兼容账本、`DisputeService` 本地回退路径、`SharedModelQuota` 的 `audit_quota_day` 日 epoch 读写改走 Mapper；Redis Lua 脚本、限额常量、fail-closed 与 `degraded`/`misconfigured`/`UNAVAILABLE` 语义不变。
+  - 定向：`LegacyCaseRecoveryQuotaMigrationTest` 3/3（日 epoch 首次插入/重复不覆盖/缺行返回空、回款账本视图与汇总/回执与流水幂等/冲正前置校验/退回草稿版本 CAS、legacy 建案与登记事实幂等及状态流转）；受影响既有测试 `CaseWorkflowTest` 3/3、`CaseSearchTest` 1/1、`CaseReadModelParityTest` 1/1、`RecoveryRepositoryTest` 1/1、`SharedModelQuotaIntegrationTest` 10/10 全通过。
+  - 全量：`.\mvnw.cmd -B -o -pl legacy-host test "-Daudit.testcontainers=true"` → `Tests run: 216, Failures: 0, Errors: 0, Skipped: 8`，BUILD SUCCESS（基线 213/8 跳过 + 新增 3）。
+  - 静态零残留：4 个 P6-C 业务类 `JdbcTemplate|\.jdbc\(|jdbc\.|prepareStatement|createStatement|getConnection|ResultSet|PreparedStatement` 命中 0。
+  - 证据：`reports/v3-microservices/mybatis-migration/P6-C/20261229T100737Z/`（`summary.txt`、`legacy-host-test.log` sha256 `6a4e21dbea54e0c7888550c65e7ed994e86348aa8629c3b7004402ec2e798e3d`、`surefire-reports/`）。
+- Git暂存文件清单、门禁、实际commit或未提交说明：仅逐文件暂存本工作卡允许文件；用户保护文件 `docs/v3/ledger.md`、`docs/v3/handoff/*` 未暂存未清理；本地提交见 git log。
+- 下一动作/交接：P6-D 零残留清账（全仓扫描/白名单核对/README 与证据说明）。

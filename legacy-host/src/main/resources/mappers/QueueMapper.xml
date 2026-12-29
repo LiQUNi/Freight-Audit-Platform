@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.ingestion.mapper.QueueMapper">
+
+  <sql id="queueBase">
+    with source as (
+      select s.*,c.version,c.status as case_state,
+        (k.case_id is not null or coalesce(c.status='DISPUTE_SENT',false)) as sent
+      from shipment_result s left join dispute_case c on c.space=s.space and c.run_id=s.run_id and c.tracking_id=s.tracking_id
+      left join claim_registration k on k.space=#{space} and k.fingerprint=s.claim_fingerprint
+      where s.run_id=#{run} and s.space=#{space}
+    ), flags as (
+      select *, (not sent and queue_quality_ok and coalesce(recoverable,0)>0) as eligible,
+        case when sent then '已登记' when queue_date='' then '待核实'
+          when queue_date::date+30 &lt; #{today}::date then '已过期'
+          when queue_date::date+30 &lt;= #{today}::date+7 then '即将到期' else '有效期内' end as urgency
+      from source
+    ), items as (
+      select *, (eligible and currency='USD' and recoverable>=15) as bulk,
+        case when sent then '已登记提交' when case_state is not null then '复核中'
+          when eligible then '待复核' else status end as review_state
+      from flags
+    ) select * from items where true ${filters}
+  </sql>
+
+  <select id="queueRunStatus" resultType="java.lang.String">
+    select status from audit_run where id=#{run} and space=#{space}
+  </select>
+
+  <select id="queueRows" resultType="java.util.LinkedHashMap">
+    with picked as materialized (select run_id,tracking_id,queue_invoice,urgency,eligible,sent,bulk,version,review_state from (
+      <include refid="queueBase"/>
+    ) filtered order by tracking_id
+    <if test="limit != null"> limit #{limit} offset #{offset}</if>
+    ) select s.queue_body::text as doc,p.* from picked p cross join lateral
+      (select queue_body from shipment_result where run_id=p.run_id and tracking_id=p.tracking_id limit 1) s order by p.tracking_id
+  </select>
+
+  <select id="queueCount" resultType="long">
+    select count(*) from (
+      <include refid="queueBase"/>
+    ) f
+  </select>
+
+  <select id="queueSummaryTotal" resultType="java.util.LinkedHashMap">
+    select count(*) as total,count(*) filter(where eligible) as pending,count(*) filter(where bulk) as bulk from (
+      <include refid="queueBase"/>
+    ) f
+  </select>
+
+  <select id="queueSummaryCurrencies" resultType="java.util.LinkedHashMap">
+    select currency,count(*) as count,coalesce(sum(recoverable) filter(where eligible),0) as pending_amount from (
+      <include refid="queueBase"/>
+    ) f group by currency order by currency
+  </select>
+
+  <select id="queueSummaryStates" resultType="java.lang.String">
+    select distinct review_state from (
+      <include refid="queueBase"/>
+    ) f order by review_state
+  </select>
+
+  <select id="queueChartCarriers" resultType="java.util.LinkedHashMap">
+    select queue_carrier as value,count(*) as count from (
+      <include refid="queueBase"/>
+    ) f where queue_carrier&lt;&gt;'' group by queue_carrier order by queue_carrier
+  </select>
+
+  <select id="queueChartDates" resultType="java.util.LinkedHashMap">
+    select queue_date as value,count(*) as count from (
+      <include refid="queueBase"/>
+    ) f where status&lt;&gt;'CLEAN' and queue_date&lt;&gt;'' group by queue_date order by queue_date
+  </select>
+
+  <select id="queueChartReasons" resultType="java.util.LinkedHashMap">
+    select reason,count(*) as count from (select ${reasonCodeLabel} as reason from (
+      <include refid="queueBase"/>
+    ) f cross join lateral jsonb_array_elements(queue_body->'findings') item) counts where reason&lt;&gt;'' group by reason order by reason
+  </select>
+
+  <select id="queueStatistics" resultType="java.util.LinkedHashMap">
+    select statistics::text as statistics,1 as found from audit_run where id=#{run} and space=#{space}
+  </select>
+
+  <select id="queueComposerCases" resultType="java.util.LinkedHashMap">
+    select c.tracking_id,c.version,c.status,
+      (k.case_id is not null or c.status='DISPUTE_SENT') as sent
+    from dispute_case c
+    left join claim_registration k on k.space=c.space and k.case_id=c.id
+    where c.space=#{space} and c.run_id=#{run}
+  </select>
+</mapper>

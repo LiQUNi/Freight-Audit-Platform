@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.dispute.domain.mapper.CaseQueryMapper">
+
+  <sql id="caseColumns">
+    c.id,c.status,c.case_source,c.version,c.updated_at,c.title,c.created_by,c.submitted_by,
+     c.returned_reason,c.approved_by,c.approved_at,c.registered_at,c.registered_reference,
+     c.closed_at,c.close_reason,c.reopened_at,c.reopen_reason,c.tracking_snapshot,c.tracking_id,c.run_id,
+     c.origin,c.space,c.draft is not null as drafted,
+     coalesce(c.claim_amount,c.requested_amount,0) as claim,
+     coalesce(c.currency,c.requested_currency) as currency,
+     d.accepted,d.rejected,d.reference as decision_reference,
+     coalesce(p.paid,0) as paid
+  </sql>
+
+  <sql id="caseJoins">
+    from dispute_case c
+    left join carrier_decision d on d.space=c.space and d.case_id=c.id
+    left join lateral (select sum(e.amount) as paid from refund_entry e
+       where e.space=c.space and e.case_id=c.id) p on true
+  </sql>
+
+  <sql id="caseFilter">
+    <if test="filter.status != null">and c.status=#{filter.status}</if>
+    <if test="filter.source != null">and c.case_source=#{filter.source}</if>
+    <if test="filter.tracking != null">
+      and coalesce(c.tracking_snapshot,c.tracking_id) ilike ('%'||#{filter.tracking}||'%') escape '\'
+    </if>
+    <if test="filter.title != null">and c.title ilike ('%'||#{filter.title}||'%') escape '\'</if>
+    <if test="filter.updatedFrom != null">
+      and c.updated_at &gt;= (#{filter.updatedFrom}::date::timestamp at time zone 'UTC')
+    </if>
+    <if test="filter.updatedTo != null">
+      and c.updated_at &lt; ((#{filter.updatedTo}::date + 1)::timestamp at time zone 'UTC')
+    </if>
+  </sql>
+
+  <select id="cases" resultType="java.util.LinkedHashMap">
+    select <include refid="caseColumns"/>,
+     (select count(*) from case_allocation a where a.space=c.space and a.case_id=c.id and a.state!='RELEASED') as allocations
+    <include refid="caseJoins"/>
+    where c.space=#{space} order by c.updated_at desc
+  </select>
+
+  <select id="countCases" resultType="long">
+    select count(*) from dispute_case c where c.space=#{space} <include refid="caseFilter"/>
+  </select>
+
+  <select id="searchCases" resultType="java.util.LinkedHashMap">
+    select <include refid="caseColumns"/>,
+     (select count(*) from case_allocation a where a.space=c.space and a.case_id=c.id and a.state!='RELEASED') as allocations
+    <include refid="caseJoins"/>
+    where c.space=#{space} <include refid="caseFilter"/>
+    order by c.updated_at desc,c.id desc
+    limit #{filter.limit} offset #{filter.offset}
+  </select>
+
+  <select id="detailRow" resultType="java.util.LinkedHashMap">
+    select <include refid="caseColumns"/>
+    <include refid="caseJoins"/>
+    where c.space=#{space} and c.id=#{id}
+  </select>
+
+  <select id="allocations" resultType="java.util.LinkedHashMap">
+    select a.id,a.amount,a.state,d.id as difference_id,d.obligation_key,d.confirmed_amount,d.reason,
+     d.charge_line_id,d.external_line_id,d.statement_number,d.fee_code,d.original_amount,
+     d.charge_revision_no as revision,d.tracking_normalized
+    from case_allocation a
+    join confirmed_difference d on d.space=a.space and d.id=a.difference_id
+    where a.space=#{space} and a.case_id=#{caseId} order by a.created_at
+  </select>
+
+  <select id="entries" resultType="java.util.LinkedHashMap">
+    select e.id,e.reference,e.amount,e.reversal_of,e.actor,e.note,e.created_at,
+     exists(select 1 from refund_entry b where b.space=e.space and b.reversal_of=e.id) as reversed
+    from refund_entry e where e.space=#{space} and e.case_id=#{caseId} order by e.created_at,e.id
+  </select>
+
+  <select id="differencesByLines" resultType="java.util.LinkedHashMap">
+    select id,charge_line_id,obligation_key,confirmed_amount from confirmed_difference
+    where space=#{space} and charge_line_id in
+    <foreach collection="lineIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+  </select>
+
+  <select id="usedByDifferences" resultType="java.util.LinkedHashMap">
+    select difference_id,sum(amount) as used from case_allocation
+    where space=#{space} and state in ('RESERVED','REGISTERED') and difference_id in
+    <foreach collection="differenceIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+    group by difference_id
+  </select>
+
+  <select id="confirmedByLines" resultType="java.util.LinkedHashMap">
+    select charge_line_id,sum(confirmed_amount) as confirmed from confirmed_difference
+    where space=#{space} and charge_line_id in
+    <foreach collection="lineIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+    group by charge_line_id
+  </select>
+
+  <select id="usedByLines" resultType="java.util.LinkedHashMap">
+    select d.charge_line_id,sum(a.amount) as used from case_allocation a
+    join confirmed_difference d on d.space=a.space and d.id=a.difference_id
+    where a.space=#{space} and a.state in ('RESERVED','REGISTERED') and d.charge_line_id in
+    <foreach collection="lineIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+    group by d.charge_line_id
+  </select>
+
+  <select id="caseRecord" resultType="java.util.LinkedHashMap">
+    select * from dispute_case where space=#{space} and run_id=#{run} and tracking_id=#{tracking}
+  </select>
+
+  <select id="prior" resultType="boolean">
+    select exists(select 1 from claim_registration k
+      join dispute_case c on c.space=k.space and c.id=k.case_id
+      where k.space=#{space} and c.run_id=#{run} and c.tracking_id=#{tracking})
+  </select>
+
+  <select id="runCases" resultType="java.util.LinkedHashMap">
+    select c.tracking_id,c.version,c.status,
+      (exists(select 1 from claim_registration k where k.space=c.space and k.case_id=c.id)
+        or c.status='DISPUTE_SENT') as sent
+    from dispute_case c where c.space=#{space} and c.run_id=#{run}
+  </select>
+</mapper>

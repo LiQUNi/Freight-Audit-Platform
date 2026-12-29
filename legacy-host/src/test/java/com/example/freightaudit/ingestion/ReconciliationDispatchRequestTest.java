@@ -22,7 +22,7 @@ class ReconciliationDispatchRequestTest {
             UUID input=(UUID)s.importer.confirm("dispatch fixture","TEST","C-RUN",warehouse,bills,hash).get("id");
             var tenant=s.access.current();
             UUID run=s.relations.inWrite(tenant,()->s.importer.prepareRun(tenant,input));
-            var repository=new ReconciliationDispatchRepository(s.jdbc,s.tx,s.access,s.relations);
+            var repository=new ReconciliationDispatchRepository(com.example.freightaudit.TestMappers.p6b(s.jdbc.getDataSource()).dispatch(),s.tx,s.access,s.relations);
             assertThrows(IllegalStateException.class,()->s.tx.write(tenant,()->{
                 repository.request(tenant,run,"RECALCULATE");
                 throw new IllegalStateException("synthetic business failure after dispatch insert");
@@ -66,7 +66,7 @@ class ReconciliationDispatchRequestTest {
                  select space,id,1,'fixture','IMPORT' from queued
                 """,tenant.tenant(),data);
             int before=admin.queryForObject("select count(*) from audit_run where space=?",Integer.class,tenant.tenant());
-            var repository=new ReconciliationDispatchRepository(s.jdbc,s.tx,s.access,s.relations);
+            var repository=new ReconciliationDispatchRepository(com.example.freightaudit.TestMappers.p6b(s.jdbc.getDataSource()).dispatch(),s.tx,s.access,s.relations);
             assertThrows(IllegalStateException.class,()->s.tx.write(tenant,()->{
                 UUID run=s.importer.prepareRun(tenant,input);repository.request(tenant,run,"RECALCULATE");return run;
             }));

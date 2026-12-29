@@ -1,0 +1,186 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.reconciliation.mapper.RunMapper">
+
+  <!-- P4-A：run 生命周期读/建/闭包；列名与排序与原 JDBC 语句一致，jsonb 以 ::text 输出。 -->
+
+  <select id="requireRun" resultType="java.util.UUID">
+    select r.id from audit_run r join dataset d on d.id=r.dataset_id where r.id=#{run} and d.space=#{space}
+  </select>
+
+  <select id="activeRun" resultType="java.util.UUID">
+    select id from audit_run where space=#{space} and input_revision_id=#{input} and status in ('QUEUED','RUNNING')
+    order by created_at desc limit 1
+  </select>
+
+  <select id="latestRun" resultType="java.util.UUID">
+    select id from audit_run where space=#{space} and input_revision_id=#{input}
+    order by created_at desc,id desc limit 1
+  </select>
+
+  <select id="shipmentCount" resultType="int">
+    select count(*) from parcel_shipment_revision where space=#{space} and input_revision_id=#{input}
+  </select>
+
+  <select id="conflictingActiveRuns" resultType="int">
+    select count(*) from audit_run where space=#{space} and input_revision_id=#{input} and id&lt;&gt;#{run}
+     and status in ('QUEUED','RUNNING')
+  </select>
+
+  <!-- 单语句 on conflict 保持唯一 active run 语义；0 行表示既有 run 需按摘要比对。 -->
+  <select id="insertRun" flushCache="true" useCache="false" resultType="java.util.UUID">
+    insert into audit_run(id,dataset_id,status,rule_version,as_of_date,initiated_by,space,input_revision_id,
+     input_digest,implementation_id,total_units,request_actor,request_organization_role,request_kind)
+    values(#{id},#{dataset},'QUEUED',#{ruleVersion},#{asOf},#{actor},#{space},#{input},#{inputDigest},
+     #{implementation},#{totalUnits},#{requestActor},#{requestRole},#{requestKind})
+    on conflict(space,input_revision_id) where input_revision_id is not null
+     and status in ('QUEUED','RUNNING') do nothing returning id
+  </select>
+
+  <select id="lockInput" resultType="java.util.UUID">
+    select id from parcel_input_revision where space=#{space} and id=#{input} for update
+  </select>
+
+  <select id="manifest" resultType="java.lang.String">
+    select audit_reconciliation_manifest(#{space},#{input})::text
+  </select>
+
+  <!-- 依赖资源短锁（函数内部 lock_timeout=500ms、按资源键排序、for update nowait）。 -->
+  <select id="lockManifest" flushCache="true" useCache="false" resultType="java.lang.Object">
+    select audit_lock_reconciliation_resources(#{space},#{resources}::jsonb)
+  </select>
+
+  <update id="freezeManifest" flushCache="true">
+    update audit_run set input_manifest=#{manifest}::jsonb
+    where space=#{space} and id=#{run} and status='QUEUED' and input_manifest is null
+  </update>
+
+  <select id="duplicateChargeCount" resultType="int">
+    select count(*) from (select charge_revision_id from charge_assessment
+     where space=#{space} and run_id=#{run} and charge_revision_id is not null
+     group by 1 having count(*)&gt;1) duplicates
+  </select>
+
+  <select id="run" resultType="java.util.LinkedHashMap">
+    select r.id,r.input_revision_id,r.status,r.chunk_offset,r.total_units,r.fencing_token,r.lease_owner,
+     r.lease_expires_at,r.cancel_requested,r.error,r.input_digest,r.implementation_id,r.input_manifest::text,
+     r.request_actor,r.request_organization_role,r.request_kind,r.created_at,
+     r.started_at,r.finished_at,i.dataset_id,i.carrier,i.contract_number,d.sha256 as dataset_sha
+    from audit_run r join parcel_input_revision i on i.space=r.space and i.id=r.input_revision_id
+    join dataset d on d.space=i.space and d.id=i.dataset_id
+    where r.space=#{space} and r.id=#{run}
+  </select>
+
+  <!-- P4-B：租约/交接。行锁与单语句 returning 保持原 JDBC 的 CAS 语义。 -->
+  <select id="lockRun" resultType="java.util.LinkedHashMap">
+    select id,status,cancel_requested,fencing_token,chunk_offset,total_units,input_digest,
+     lease_owner,lease_expires_at,lease_expires_at&gt;clock_timestamp() as lease_valid,
+     input_manifest-&gt;&gt;'digest' as manifest_digest
+    from audit_run where space=#{space} and id=#{run} for update
+  </select>
+
+  <select id="claim" flushCache="true" useCache="false" resultType="java.util.LinkedHashMap">
+    update audit_run set status='RUNNING',fencing_token=fencing_token+1,lease_owner=#{owner},
+     lease_expires_at=clock_timestamp()+(#{leaseSeconds}*interval '1 second'),started_at=coalesce(started_at,now()),error=null,
+     request_actor=#{actor},request_organization_role=#{role},request_kind=coalesce(#{kind,jdbcType=VARCHAR},request_kind),finished_at=null
+    where space=#{space} and id=#{run} and input_revision_id is not null
+     and (status in ('QUEUED','INTERRUPTED','FAILED')
+       or (status='RUNNING' and (lease_expires_at is null or lease_expires_at&lt;clock_timestamp())))
+    returning fencing_token,chunk_offset,total_units,input_manifest-&gt;&gt;'digest' as manifest_digest,request_kind
+  </select>
+
+  <select id="alignDispatchClaim" resultType="java.lang.Boolean">
+    select audit_align_reconciliation_dispatch_claim(#{run},#{leaseSeconds})
+  </select>
+
+  <!-- P4-C：chunk 检查点与结果写入同事务；token/owner/租约/单调偏移任一不满足即 0 行回滚。 -->
+  <update id="commitChunk" flushCache="true">
+    update audit_run set chunk_offset=#{offset},completed_count=#{completed},
+     lease_expires_at=clock_timestamp()+(#{leaseSeconds}*interval '1 second')
+    where space=#{space} and id=#{run} and status='RUNNING' and fencing_token=#{token} and lease_owner=#{owner}
+     and lease_expires_at&gt;clock_timestamp() and chunk_offset&lt;=#{offset}
+     and #{offset}&gt;=0 and #{offset}&lt;=total_units
+  </update>
+
+  <!-- P4-D：终态/取消/恢复；条件与 0 行语义与原 JDBC 一致，终态不可回退由触发器兜底。 -->
+  <update id="cancelConfirmed" flushCache="true">
+    update audit_run set status='CANCELLED',cancel_requested=true,cancelled_at=now(),finished_at=now(),
+     lease_owner=null,lease_expires_at=null,error=#{message}
+    where space=#{space} and id=#{run} and status='RUNNING' and fencing_token=#{token} and lease_owner=#{owner}
+     and lease_expires_at&gt;clock_timestamp() and cancel_requested
+  </update>
+
+  <update id="failRun" flushCache="true">
+    update audit_run set status='FAILED',error=#{reason},finished_at=now(),lease_owner=null,lease_expires_at=null
+    where space=#{space} and id=#{run} and status='RUNNING' and fencing_token=#{token} and lease_owner=#{owner}
+     and lease_expires_at&gt;clock_timestamp()
+  </update>
+
+  <update id="rejectQueuedAuthorization" flushCache="true">
+    update audit_run set status='FAILED',finished_at=now(),
+     error='AUTHORIZATION_REVOKED：复算请求者权限已撤销，请授权用户重新提交'
+    where space=#{space} and id=#{run} and input_revision_id=#{input} and status='QUEUED'
+     and request_actor=#{actor} and lease_owner is null
+  </update>
+
+  <update id="completeRun" flushCache="true">
+    update audit_run set status='COMPLETED',completed_count=#{completed},statistics=#{statistics}::jsonb,finished_at=now(),
+     lease_owner=null,lease_expires_at=null,chunk_offset=total_units,error=null
+    where space=#{space} and id=#{run} and status='RUNNING' and fencing_token=#{token} and lease_owner=#{owner}
+     and lease_expires_at&gt;clock_timestamp() and not cancel_requested
+     and input_revision_id=#{input} and chunk_offset=total_units and total_units=#{completed}
+     and total_units=(select count(*) from parcel_shipment_revision v where v.space=audit_run.space
+        and v.input_revision_id=audit_run.input_revision_id)
+  </update>
+
+  <update id="publishInput" flushCache="true">
+    update parcel_input_revision set status='PUBLISHED',published_at=coalesce(published_at,now()),published_run_id=#{run}
+    where space=#{space} and id=#{input}
+  </update>
+
+  <select id="lockRunState" resultType="java.util.LinkedHashMap">
+    select status,cancel_requested from audit_run where space=#{space} and id=#{run} for update
+  </select>
+
+  <update id="requestCancel" flushCache="true">
+    update audit_run set cancel_requested=true where space=#{space} and id=#{run}
+  </update>
+
+  <update id="markCancelled" flushCache="true">
+    update audit_run set status='CANCELLED',cancel_requested=true,cancelled_at=now(),finished_at=now(),
+     error='用户取消，未发布任何结果'
+    where space=#{space} and id=#{run}
+  </update>
+
+  <select id="resultDigest" resultType="java.lang.String">
+    select md5(
+      coalesce((select string_agg('E|'||shipment_revision_id||'|'||fee_code||'|'||amount,',' order by shipment_revision_id,fee_code)
+        from expected_charge where space=#{space} and run_id=#{run}),'')||'#'||
+      coalesce((select string_agg('A|'||coalesce(charge_revision_id::text,'-')||'|'||calculation_state||'|'||quality||'|'
+        ||conclusion||'|'||eligibility||'|'||coalesce(net_billed::text,'-')||'|'||coalesce(difference::text,'-'),
+        ',' order by coalesce(charge_revision_id::text,'-'),calculation_state,conclusion,quality) from charge_assessment where space=#{space} and run_id=#{run}),''))
+  </select>
+
+  <select id="openRuns" resultType="java.util.LinkedHashMap">
+    select id,space from audit_open_runs()
+  </select>
+
+  <select id="lockExpiredRun" resultType="java.util.UUID">
+    select id from audit_run where space=#{space} and id=#{run} and input_revision_id is not null
+     and status='RUNNING' and (lease_expires_at is null or lease_expires_at&lt;clock_timestamp())
+    for update skip locked
+  </select>
+
+  <update id="cancelRequestedRun" flushCache="true">
+    update audit_run set status='CANCELLED',cancelled_at=now(),finished_at=now(),
+     lease_owner=null,lease_expires_at=null,error='运行中收到取消请求，已停止且未发布半批结果'
+    where space=#{space} and id=#{run} and input_revision_id is not null and status='RUNNING' and cancel_requested
+  </update>
+
+  <update id="interruptRun" flushCache="true">
+    update audit_run set status='INTERRUPTED',error='进程中断，检查点已保留，可从上次提交继续复算',
+     lease_owner=null,lease_expires_at=null
+    where space=#{space} and id=#{run} and input_revision_id is not null and status='RUNNING'
+     and (lease_expires_at is null or lease_expires_at&lt;clock_timestamp())
+  </update>
+</mapper>

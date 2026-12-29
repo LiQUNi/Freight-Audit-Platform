@@ -160,3 +160,24 @@ base `8058e97`（分支 `v3/microservices`），阶段内不 push/merge/tag/rele
 - 已核对根及模块 POM、服务入口与迁移文件、Compose、网关路由、交付手册、最终报告与关键原始证据。六份原始证据 SHA256 前 12 位与最终报告一致（A 浏览器、B 04/05、C 两拓扑摘要及 verify.log）；既有日志为 BUILD SUCCESS。本次未重跑应用测试、未核查在线服务状态。三个修改文档的 117 个相对文件/目录链接检查无缺失，git diff --check 通过。
 - 更新根 [README](../../README.md)：以 V3 当前拓扑、业务功能、技术选择、隔离运行、验收数字与明确未验边界为主入口，保留历史失败及旧运行入口说明。§2 旧 IN_PROGRESS 行标为历史过程记录，未变更阶段验收结论。
 - 范围：仅根 README、本台账及 [V3-06 交接](handoff/V3-06.md) 的文档维护记录；不 stage/commit/push，不启动服务、不造数、不调用模型、不部署。下一动作：用户审阅 README；其余生产化事项仍需另行授权。
+
+
+## 15. 2026-12-28 独立 MyBatis 迁移前置审计（文档，不是 V3 实施）
+
+用户明确只授权源码只读检查和持久层迁移审计文档。base main `96f9e712549281a960b35e5a1d3af5ff040568db`，开工 staged/unstaged 均为空。新增 [迁移审计](../architecture/mybatis-migration/00-current-state.md) 六份文档：当前架构、923 个 SQL 调用源位置静态清单（现行服务 496、legacy 427）、事务/RLS 目标、逐批计划、回归/基准、风险；动态调用/事务实际运行仍待后续核验。只跑 git status/diff/ls-files/grep、源码读取与 Node 静态分析、文档编号和源行检查；rg 不可用、python shim 无法运行，改用 Git/Node，不影响源码只读。未运行应用测试、未启动服务、未连接 DB/Redis/Rabbit、未造数据、未改业务源码/POM/配置/迁移/脚本/测试、未 stage/commit/push/部署。V3-00～06 状态与历史证据不变。下一步等待用户授权，先确定基础设施例外、legacy 兼容范围及性能门槛，再按 M00 开始，不得越级。见 [本次交接](handoff/mybatis-migration-audit.md)。
+
+
+## 16. 2026-12-29 MyBatis 七阶段文档规划（独立、未实施）
+
+用户同意在项目 docs 下生成方案，非 P0 或后继阶段实施授权。base main `96f9e712549281a960b35e5a1d3af5ff040568db`；开工已存在上次 6 份静态审计与 V3 记录未提交，保留。新增 [P0–P6 入口](../architecture/mybatis-migration/README.md)、7×3 intent/spec/plan、29 个规划小批次、[923 J ID 归属](../architecture/mybatis-migration/06-jdbc-allocation.md)、[迁移台账](../architecture/mybatis-migration/ledger.md) 与 [交接](../architecture/mybatis-migration/handoff/planning.md)，原 M00–08 技术路线保留并补对照。所有阶段 NOT_STARTED、测试 NOT_RUN；未改业务代码/POM/配置/迁移/脚本/测试，未启动服务或数据库，未 stage/commit/push/部署；历史 V3 状态不变。下一动作等待明确 P0 授权和范围/决策/基线复核。
+
+
+## 17. 2026-12-29 Docker 存储迁移后恢复核查（独立运维，阻塞）
+
+用户授权重建本项目被误删的 Docker 容器，存储目标为 D:\appdata\Docker；不构成 MyBatis 实施或数据删除/覆盖授权。当前分支 v3/mybatis-migration，HEAD 06fc417f6a5313646efe517f80ec56673c64bb80；原有 ledger 改动及未跟踪的 MyBatis 审计交接保留。已只读检查 Compose、运行入口、现有构建产物及 Docker 目录；Docker Desktop Linux Engine named pipe 拒绝访问，未能确认容器、镜像、卷、网络或数据存续，未执行构建、启动、迁移、恢复或删除。暂停在数据保护门禁，下一步先由可访问 Docker 的终端获取只读资源清单，核对原卷及 Compose 项目后再重建。见 [恢复交接](handoff/docker-storage-recovery-20261229.md)。V3、MyBatis 阶段状态不变。
+
+
+- 2026-12-29 补充：用户终端确认当前引擎容器、卷和镜像清单为空；Agent 仍无法访问 Docker named pipe。V3 Compose 静态解析 15 服务/3 卷通过；未执行重建，未宣称原数据已恢复。后续按恢复交接在有权限终端进行。
+
+
+- 2026-12-29 容器重建结果：用户终端清单 15/15 服务存在，9/9 常驻 healthy，6/6 一次性初始化 Exited (0)。Agent 无 Docker API 权限，网关登录页请求 6 秒超时，未独立验证业务入口；目标 VHD 增长至 9461301248 字节。容器层重建已由用户完成，历史数据恢复与页面验证未完成；详情见恢复交接，不改变 V3/MyBatis 阶段状态。

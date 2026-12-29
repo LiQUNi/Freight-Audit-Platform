@@ -2,6 +2,7 @@ package com.example.freightaudit.security;
 
 import static org.junit.jupiter.api.Assertions.*;
 import com.example.freightaudit.reconciliation.*;
+import com.example.freightaudit.TestMappers;
 import com.zaxxer.hikari.*;
 import java.util.*;
 import org.flywaydb.core.Flyway;
@@ -60,8 +61,9 @@ class ReconciliationDispatchFailureTest {
         admin.update("insert into audit_run(id,space,dataset_id,status,rule_version,as_of_date,initiated_by) values(?,?,?,'QUEUED','fixture',date '2026-12-17','fixture')",run,space,data);
         admin.update("insert into reconciliation_dispatch(space,id,run_id,generation,actor,trigger_kind) values(?,?,?,1,'fixture','IMPORT')",space,dispatch,run);
         var runtime=pool(pg,role,password);var jdbc=new JdbcTemplate(new TenantDataSource(runtime));var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
-        var tx=new TenantTransactions(new DataSourceTransactionManager(jdbc.getDataSource()),jdbc,access);
-        return new Fixture(pg,owner,runtime,admin,new ReconciliationDispatchRepository(jdbc,tx,access,new ParcelRelationRepository(jdbc,tx)),space,run,dispatch);
+        var tx=new TenantTransactions(new DataSourceTransactionManager(jdbc.getDataSource()),TestMappers.tenants(jdbc.getDataSource()),access);
+        var mappers=TestMappers.p6b(jdbc.getDataSource());
+        return new Fixture(pg,owner,runtime,admin,new ReconciliationDispatchRepository(mappers.dispatch(),tx,access,new ParcelRelationRepository(mappers.relations(),tx)),space,run,dispatch);
     }
     private static HikariDataSource pool(PostgreSQLContainer<?> pg,String user,String password){
         var config=new HikariConfig();config.setJdbcUrl(pg.getJdbcUrl());config.setUsername(user);config.setPassword(password);config.setMaximumPoolSize(3);config.setMinimumIdle(0);

@@ -1,0 +1,165 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.ingestion.mapper.AuditStoreMapper">
+
+  <select id="auditRequireRun" resultType="java.util.UUID">
+    select r.id from audit_run r join dataset d on d.id=r.dataset_id where r.id=#{run} and d.space=#{space}
+  </select>
+
+  <select id="auditRequireCase" resultType="java.util.UUID">
+    select run_id from dispute_case where id=#{caseId}
+  </select>
+
+  <insert id="auditInsertDataset">
+    insert into dataset(id,name,kind,sha256,body,created_by,space) values(#{id},#{name},#{kind},#{sha256},#{payload}::jsonb,#{actor},#{space}) on conflict(space,kind,sha256) do nothing
+  </insert>
+
+  <select id="auditDatasetId" resultType="java.util.UUID">
+    select id from dataset where kind=#{kind} and sha256=#{sha256} and space=#{space}
+  </select>
+
+  <select id="auditDatasetBody" resultType="java.util.LinkedHashMap">
+    select body::text as body from dataset where id=#{id} and space=#{space}
+  </select>
+
+  <select id="auditDatasets" resultType="java.util.LinkedHashMap">
+    select id,name,kind,sha256,created_at,scheduled from dataset where space=#{space} and kind in ('UPS','PARCEL') order by created_at desc
+  </select>
+
+  <insert id="auditSaveResult">
+    insert into shipment_result(run_id,tracking_id,currency,status,recoverable,body) values(#{run},#{tracking},#{currency},#{status},#{recoverable},#{body}::jsonb) on conflict(run_id,tracking_id) do update set body=excluded.body,status=excluded.status,recoverable=excluded.recoverable
+  </insert>
+
+  <insert id="auditSaveResults">
+    insert into shipment_result(run_id,tracking_id,currency,status,recoverable,body) values
+    <foreach collection="rows" item="r" separator=",">
+      (#{r.run},#{r.tracking},#{r.currency},#{r.status},#{r.recoverable},#{r.body}::jsonb)
+    </foreach>
+    on conflict(run_id,tracking_id) do update set body=excluded.body,status=excluded.status,recoverable=excluded.recoverable
+  </insert>
+
+  <select id="auditResultBodies" resultType="java.lang.String">
+    select body::text from shipment_result where run_id=#{run} order by tracking_id
+  </select>
+
+  <select id="auditResultBody" resultType="java.lang.String">
+    select body::text from shipment_result where run_id=#{run} and tracking_id=#{tracking}
+  </select>
+
+  <select id="auditRuns" resultType="java.util.LinkedHashMap">
+    select r.id,r.dataset_id,r.status,r.completed_count,r.created_at,r.error,d.name,d.kind from audit_run r join dataset d on d.id=r.dataset_id where d.space=#{space} and d.kind in ('UPS','PARCEL') order by r.created_at desc
+  </select>
+
+  <insert id="auditRecoveryEvent">
+    insert into audit_event(actor,action,resource_id,detail,space)
+    select 'startup',#{action},#{run},#{detail}::jsonb,d.space from audit_run r join dataset d on d.id=r.dataset_id where r.id=#{run}::uuid
+  </insert>
+
+  <insert id="auditEvent">
+    insert into audit_event(actor,action,resource_id,detail,space) values(#{actor},#{action},#{resourceId},#{detail}::jsonb,#{space})
+  </insert>
+
+  <update id="auditRunProgress">
+    update audit_run set completed_count=#{end},status='RUNNING' where id=#{run}
+  </update>
+
+  <update id="auditRunComplete">
+    update audit_run set statistics=#{statistics}::jsonb,status='COMPLETED',finished_at=now(),error=null where id=#{run}
+  </update>
+
+  <insert id="auditRunCreate">
+    insert into audit_run(id,dataset_id,status,rule_version,as_of_date,initiated_by) values(#{run},#{dataset},'STARTING','java-3',#{asOf},#{actor})
+  </insert>
+
+  <update id="auditRunJobExecution">
+    update audit_run set job_execution_id=#{execution} where id=#{run}
+  </update>
+
+  <update id="auditRunFail">
+    update audit_run set status='FAILED',error=#{error} where id=#{run}
+  </update>
+
+  <select id="auditOpenRuns" resultType="java.util.LinkedHashMap">
+    select * from audit_open_runs()
+  </select>
+
+  <select id="auditLegacyRunCount" resultType="int">
+    select count(*) from audit_run where id=#{run} and input_revision_id is null
+  </select>
+
+  <update id="auditFailOrphanLegacy">
+    update audit_run set status='FAILED',error=#{error} where id=#{run} and input_revision_id is null
+  </update>
+
+  <update id="auditFailStaleRun">
+    update audit_run set status='FAILED',error=#{error} where id=#{run} and input_revision_id is null and status in ('STARTING','RUNNING')
+  </update>
+
+  <select id="auditDueDatasets" resultType="java.util.LinkedHashMap">
+    select * from audit_due_datasets()
+  </select>
+
+  <select id="auditRunStatusById" resultType="java.lang.String">
+    select status from audit_run where id=#{run}
+  </select>
+
+  <select id="auditPriorByKey" resultType="java.lang.Boolean">
+    select exists(select 1 from claim_registration k where k.space=#{space} and k.fingerprint=claim_key(#{body}::jsonb))
+  </select>
+
+  <select id="auditPriorByResult" resultType="java.lang.Boolean">
+    select exists(select 1 from shipment_result s join claim_registration k on k.fingerprint=claim_key(s.body)
+      where k.space=#{space} and s.run_id=#{run} and s.tracking_id=#{tracking})
+  </select>
+
+  <select id="auditCaseByTracking" resultType="java.util.LinkedHashMap">
+    select * from dispute_case where space=#{space} and run_id=#{run} and tracking_id=#{tracking}
+  </select>
+
+  <select id="auditRestartRun" resultType="java.util.LinkedHashMap">
+    update audit_run set status='STARTING' where id=#{id} and status='FAILED' returning dataset_id
+  </select>
+
+  <select id="auditResultPageRows" resultType="java.util.LinkedHashMap">
+    with page as materialized (select tracking_id from shipment_result where run_id=#{run}
+     order by tracking_id limit #{limit} offset #{offset})
+    select s.queue_body::text as body from page p cross join lateral
+     (select queue_body from shipment_result where run_id=#{run} and tracking_id=p.tracking_id limit 1) s order by p.tracking_id
+  </select>
+
+  <select id="auditResultPageRowsFiltered" resultType="java.util.LinkedHashMap">
+    with page as materialized (select tracking_id from shipment_result where run_id=#{run} and position(#{q} in tracking_id)>0
+     order by tracking_id limit #{limit} offset #{offset})
+    select s.queue_body::text as body from page p cross join lateral
+     (select queue_body from shipment_result where run_id=#{run} and tracking_id=p.tracking_id limit 1) s order by p.tracking_id
+  </select>
+
+  <select id="auditRunCompletedCount" resultType="java.util.LinkedHashMap">
+    select completed_count,1 as found from audit_run where id=#{run}
+  </select>
+
+  <select id="auditResultCountFiltered" resultType="java.lang.Long">
+    select count(*) from shipment_result where run_id=#{run} and position(#{q} in tracking_id)>0
+  </select>
+
+  <select id="auditExtractionSaved" resultType="java.util.LinkedHashMap">
+    select body::text as body,status,error,1 as found from extraction where id=#{id} and space=#{space}
+  </select>
+
+  <select id="auditCaseDraft" resultType="java.util.LinkedHashMap">
+    select draft,1 as found from dispute_case where id=#{id}
+  </select>
+
+  <select id="auditCaseRedirect" resultType="java.util.LinkedHashMap">
+    select run_id,tracking_id from dispute_case where id=#{id}
+  </select>
+
+  <select id="auditProbe" resultType="java.lang.Integer" timeout="2">
+    select 1
+  </select>
+
+  <select id="auditPublishedTerms" resultType="java.lang.String">
+    select terms::text from tariff_version where space=#{space} and carrier=#{carrier} and contract=#{contract} and divisor=#{divisor}
+    and status='PUBLISHED' order by start_date
+  </select>
+</mapper>

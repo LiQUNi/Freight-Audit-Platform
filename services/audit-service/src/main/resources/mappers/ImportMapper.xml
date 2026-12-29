@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.ingestion.mapper.ImportMapper">
+
+  <insert id="insertDataset">
+    insert into dataset(id,name,kind,sha256,body,created_by,space) values(#{id},#{name},#{kind},#{sha},#{body}::jsonb,#{actor},#{space}) on conflict(space,kind,sha256) do nothing
+  </insert>
+
+  <select id="datasetId" resultType="java.lang.String">
+    select id::text from dataset where kind=#{kind} and sha256=#{sha} and space=#{space}
+  </select>
+
+  <select id="publishedTerms" resultType="java.lang.String">
+    select terms::text from tariff_version where space=#{space} and carrier=#{carrier} and contract=#{contract} and divisor=#{divisor}
+    and status='PUBLISHED' order by start_date
+  </select>
+</mapper>

@@ -25,7 +25,7 @@ class ReconciliationDispatchProcessTest {
             UUID input=(UUID)s.importer.confirm("process fixture","TEST","C-RUN",warehouse,bills,hash).get("id");
             UUID published=admin.queryForObject("select published_run_id from parcel_input_revision where id=?",UUID.class,input);
             var tenant=s.access.current();UUID run=s.relations.inWrite(tenant,()->s.importer.prepareRun(tenant,input));
-            var dispatch=new ReconciliationDispatchRepository(s.jdbc,s.tx,s.access,s.relations);
+            var dispatch=new ReconciliationDispatchRepository(com.example.freightaudit.TestMappers.p6b(s.jdbc.getDataSource()).dispatch(),s.tx,s.access,s.relations);
             UUID intent=dispatch.request(tenant,run,"RECALCULATE");
             var evidence=Path.of("reports/tech-upgrade/S02-B/process");Files.createDirectories(evidence);
             var processes=new ArrayList<Process>();

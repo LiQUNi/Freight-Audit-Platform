@@ -186,7 +186,7 @@ class RemoteRateAttachmentFacadeTest {
         try{
             DocumentTaskTest.login(scope.access(),"d08r6_alice");
             try(var stub=new Stub();var auditStub=new AuditStub(stub.attachment)){
-                var service=new TariffRateAttachmentService(new TariffRateAttachmentRepository(scope.jdbc(),scope.tx()),
+                var service=new TariffRateAttachmentService(new TariffRateAttachmentRepository(scope.mappers().rateAttachments(),scope.tx()),
                     scope.parser(),scope.access(),scope.documents(),new RemoteDocumentClient(stub.url(),SECRET),
                     new RemoteReplies(),true,new AuditServiceClient(true,auditStub.url(),SECRET),new AuditReplies(),true);
                 var list=service.list(UUID.randomUUID());
@@ -223,15 +223,15 @@ class RemoteRateAttachmentFacadeTest {
     }
 
     private static TariffRateAttachmentService service(DocumentTaskTest.Scope scope,Stub stub) throws Exception {
-        return new TariffRateAttachmentService(new TariffRateAttachmentRepository(scope.jdbc(),scope.tx()),
+        return new TariffRateAttachmentService(new TariffRateAttachmentRepository(scope.mappers().rateAttachments(),scope.tx()),
             scope.parser(),scope.access(),scope.documents(),new RemoteDocumentClient(stub.url(),SECRET),
             new RemoteReplies(),true);
     }
     private static ContractRepository contracts(DocumentTaskTest.Scope scope,Stub stub) throws Exception {
         var remote=new RemoteDocumentClient(stub.url(),SECRET);
-        var gate=new RateAttachmentGate(scope.jdbc(),scope.tx(),remote,new RemoteReplies(),true);
-        return new ContractRepository(scope.jdbc(),scope.tx(),TestMappers.contracts((DataSource)scope.jdbc().getDataSource()),
-            new CandidateEvidence(scope.jdbc(),scope.tx(),null,null,false),gate);
+        var gate=new RateAttachmentGate(scope.mappers().rateAttachments(),scope.tx(),remote,new RemoteReplies(),true);
+        return new ContractRepository(scope.mappers().contractWrites(),scope.mappers().rateAttachments(),scope.tx(),TestMappers.contracts((DataSource)scope.jdbc().getDataSource()),
+            new CandidateEvidence(scope.mappers().candidateEvidence(),scope.tx(),null,null,false),gate);
     }
     static ContractTerms terms(int firstCents){
         return new ContractTerms("CN","RATE-2026",ContractTerms.ROUTE,ContractTerms.SERVICE,ContractTerms.CURRENCY,

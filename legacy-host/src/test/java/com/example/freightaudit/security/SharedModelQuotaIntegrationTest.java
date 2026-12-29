@@ -40,6 +40,7 @@ class SharedModelQuotaIntegrationTest {
     static StringRedisTemplate redisA,redisB;
     static AtomicLong controlledNow=new AtomicLong(Instant.parse("2026-12-18T12:00:00Z").toEpochMilli());
     SharedQuotaStore controlledStoreA,controlledStoreB,productionStore;
+    com.example.freightaudit.security.mapper.QuotaMapper quotaMapperA,quotaMapperB;
     SharedModelQuota quotaA,quotaB;
     String runtimeRole="quota_runtime",runtimePassword=UUID.randomUUID().toString();
 
@@ -59,6 +60,8 @@ class SharedModelQuotaIntegrationTest {
         runtimePoolB=pool(pg.getJdbcUrl(),runtimeRole,runtimePassword,3);
         jdbcA=new JdbcTemplate(runtimePoolA);
         jdbcB=new JdbcTemplate(runtimePoolB);
+        quotaMapperA=com.example.freightaudit.TestMappers.p6c(runtimePoolA).quota();
+        quotaMapperB=com.example.freightaudit.TestMappers.p6c(runtimePoolB).quota();
         factoryA=redisFactory();
         factoryB=redisFactory();
         redisA=new StringRedisTemplate(factoryA);redisA.afterPropertiesSet();
@@ -66,8 +69,8 @@ class SharedModelQuotaIntegrationTest {
         productionStore=new SharedQuotaStore(redisA);
         controlledStoreA=new SharedQuotaStore(redisA,controlledScript(),controlledNow::get);
         controlledStoreB=new SharedQuotaStore(redisB,controlledScript(),controlledNow::get);
-        quotaA=new SharedModelQuota(controlledStoreA,jdbcA,"shared",SECRET);
-        quotaB=new SharedModelQuota(controlledStoreB,jdbcB,"shared",SECRET);
+        quotaA=new SharedModelQuota(controlledStoreA,quotaMapperA,"shared",SECRET);
+        quotaB=new SharedModelQuota(controlledStoreB,quotaMapperB,"shared",SECRET);
         assertEquals("ready",quotaA.readiness());
     }
 
@@ -204,7 +207,7 @@ class SharedModelQuotaIntegrationTest {
                 connection.serverCommands().setConfig("maxmemory-policy","allkeys-lru");
                 return null;
             });
-            SharedModelQuota misconfigured=new SharedModelQuota(controlledStoreA,jdbcA,"shared",SECRET);
+            SharedModelQuota misconfigured=new SharedModelQuota(controlledStoreA,quotaMapperA,"shared",SECRET);
             assertEquals("misconfigured",misconfigured.readiness());
             assertEquals("MISCONFIGURED",misconfigured.acquire("s","ip"));
         } finally {
@@ -213,19 +216,19 @@ class SharedModelQuotaIntegrationTest {
                 return null;
             });
         }
-        SharedModelQuota shortSecret=new SharedModelQuota(controlledStoreA,jdbcA,"shared","short");
+        SharedModelQuota shortSecret=new SharedModelQuota(controlledStoreA,quotaMapperA,"shared","short");
         assertEquals("misconfigured",shortSecret.readiness());
         assertEquals("MISCONFIGURED",shortSecret.acquire("s","ip"));
-        SharedModelQuota local=new SharedModelQuota(controlledStoreA,jdbcA,"local","");
+        SharedModelQuota local=new SharedModelQuota(controlledStoreA,quotaMapperA,"local","");
         assertEquals("local",local.readiness());
-        assertThrows(IllegalArgumentException.class,()->new SharedModelQuota(controlledStoreA,jdbcA,"invalid",""));
-        assertEquals("ready",new SharedModelQuota(controlledStoreA,jdbcA,"shared",SECRET).readiness());
+        assertThrows(IllegalArgumentException.class,()->new SharedModelQuota(controlledStoreA,quotaMapperA,"invalid",""));
+        assertEquals("ready",new SharedModelQuota(controlledStoreA,quotaMapperA,"shared",SECRET).readiness());
     }
 
     @Test void productionScriptUsesRedisTimeHmacDigestsAndNoSensitiveHashFields() {
         admin.update("delete from audit_quota_day");
         redisA.delete(SharedQuotaStore.HASH_KEY);
-        SharedModelQuota production=new SharedModelQuota(productionStore,jdbcA,"shared",SECRET);
+        SharedModelQuota production=new SharedModelQuota(productionStore,quotaMapperA,"shared",SECRET);
         assertEquals("ready",production.readiness());
         String rawSession="RAW-SESSION-SECRET-123",rawIp="203.0.113.77";
         assertEquals("ALLOWED",production.acquire(rawSession,rawIp));

@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.dispute.domain.mapper.RecoveryMapper">
+
+  <!-- P5-D：LEGACY 兼容核销；视图口径（DISPUTE_SENT）与金额守恒条件逐字保留。 -->
+  <select id="balancesCases" resultType="java.util.LinkedHashMap">
+    select * from recovery_balance where space=#{space} order by updated_at desc
+  </select>
+
+  <select id="balancesEntries" resultType="java.util.LinkedHashMap">
+    select e.*,exists(select 1 from refund_entry b where b.reversal_of=e.id) as reversed
+    from refund_entry e where e.space=#{space} order by created_at
+  </select>
+
+  <select id="balancesTotals" resultType="java.util.LinkedHashMap">
+    select currency,sum(requested) as requested,sum(coalesce(accepted,0)) as accepted,
+           sum(coalesce(rejected,0)) as rejected,sum(paid) as paid,
+           sum(coalesce(remaining,0)) as remaining,
+           sum(case when accepted is null then requested else 0 end) as pending
+    from recovery_balance where space=#{space} group by currency
+  </select>
+
+  <update id="returnDraft" flushCache="true">
+    update dispute_case set returned_reason=#{reason},version=version+1,updated_at=now()
+    where id=#{caseId} and space=#{space} and version=#{version} and status='PENDING_REVIEW'
+  </update>
+
+  <select id="lockCase" resultType="java.util.UUID">
+    select id from dispute_case where id=#{caseId} and space=#{space} for update
+  </select>
+
+  <select id="balanceRow" resultType="java.util.LinkedHashMap">
+    select * from recovery_balance where id=#{caseId} and space=#{space}
+  </select>
+
+  <insert id="insertDecision" flushCache="true">
+    insert into carrier_decision(case_id,space,reference,accepted,rejected,reason,actor)
+    values(#{caseId},#{space},#{reference},#{accepted},#{rejected},#{reason},#{actor}) on conflict do nothing
+  </insert>
+
+  <select id="entryByReference" resultType="java.util.LinkedHashMap">
+    select * from refund_entry where space=#{space} and reference=#{reference}
+  </select>
+
+  <select id="originalEntry" resultType="java.util.LinkedHashMap">
+    select id from refund_entry where space=#{space} and case_id=#{caseId} and id=#{entryId} and amount=#{amount} and reversal_of is null
+  </select>
+
+  <insert id="insertEntry" flushCache="true">
+    insert into refund_entry(id,space,case_id,reference,amount,reversal_of,actor,note)
+    values(#{id},#{space},#{caseId},#{reference},#{amount},#{reversalOf},#{actor},#{note}) on conflict do nothing
+  </insert>
+</mapper>

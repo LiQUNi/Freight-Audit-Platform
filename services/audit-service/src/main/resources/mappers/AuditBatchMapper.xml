@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.batch.mapper.AuditBatchMapper">
+
+  <!-- P4-D：旧数据集 run 与目录扫描；语句与 where 条件与原 JDBC 逐字一致。 -->
+
+  <update id="updateProgress" flushCache="true">
+    update audit_run set completed_count=#{completed},status='RUNNING' where id=#{run}
+  </update>
+
+  <update id="completeRun" flushCache="true">
+    update audit_run set statistics=#{statistics}::jsonb,status='COMPLETED',finished_at=now(),error=null where id=#{run}
+  </update>
+
+  <insert id="insertRun" flushCache="true">
+    insert into audit_run(id,dataset_id,status,rule_version,as_of_date,initiated_by)
+    values(#{run},#{dataset},'STARTING','java-3',#{asOf},#{actor})
+  </insert>
+
+  <update id="setJobExecution" flushCache="true">
+    update audit_run set job_execution_id=#{execution} where id=#{run}
+  </update>
+
+  <update id="failRun" flushCache="true">
+    update audit_run set status='FAILED',error=#{message} where id=#{run}
+  </update>
+
+  <select id="openRuns" resultType="java.util.LinkedHashMap">
+    select * from audit_open_runs()
+  </select>
+
+  <select id="legacyRunCount" resultType="int">
+    select count(*) from audit_run where id=#{run} and input_revision_id is null
+  </select>
+
+  <update id="failLegacyOrphan" flushCache="true">
+    update audit_run set status='FAILED',error=#{message} where id=#{run} and input_revision_id is null
+  </update>
+
+  <update id="failStaleLegacyRun" flushCache="true">
+    update audit_run set status='FAILED',error=#{message}
+    where id=#{run} and input_revision_id is null and status in ('STARTING','RUNNING')
+  </update>
+
+  <select id="dueDatasets" resultType="java.util.LinkedHashMap">
+    select * from audit_due_datasets()
+  </select>
+
+  <select id="status" resultType="java.lang.String">
+    select status from audit_run where id=#{run}
+  </select>
+
+  <select id="restartFailedRun" flushCache="true" useCache="false" resultType="java.util.UUID">
+    update audit_run set status='STARTING' where id=#{run} and status='FAILED' returning dataset_id
+  </select>
+</mapper>

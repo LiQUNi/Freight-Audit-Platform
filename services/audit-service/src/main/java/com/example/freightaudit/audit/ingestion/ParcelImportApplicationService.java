@@ -18,7 +18,10 @@ import com.example.freightaudit.audit.web.*;
 @org.springframework.stereotype.Service
 public class ParcelImportApplicationService {
     private final AuditStore store;
-    public ParcelImportApplicationService(AuditStore store){this.store=store;}
+    private final com.example.freightaudit.audit.ingestion.mapper.ImportMapper imports;
+    public ParcelImportApplicationService(AuditStore store,com.example.freightaudit.audit.ingestion.mapper.ImportMapper imports){
+        this.store=store;this.imports=imports;
+    }
     static final Map<String,String> templates=Map.of(
         "rates","费率编号,起始日期,截止日期,首重分,续重分,偏远费分\nR1,2026-10-01,2026-10-15,2880,1450,1200\nR2,2026-10-16,2026-10-31,3120,1600,1400",
         "warehouse","运单号,交运日期,实重克,长厘米,宽厘米,高厘米,允许偏远费,已取消\nCN001,2026-10-15,500,10,10,10,否,否\nCN002,2026-10-16,501,10,10,10,否,否",
@@ -67,10 +70,7 @@ public class ParcelImportApplicationService {
         String where="费率表";
         try{
             if(rates==null||rates.isEmpty()){
-                var published=store.jdbc().queryForList("""
-                    select terms::text from tariff_version where space=? and carrier=? and contract=? and divisor=?
-                    and status='PUBLISHED' order by start_date
-                    """,String.class,store.space(),carrier,contract,divisor);
+                var published=imports.publishedTerms(store.space(),carrier,contract,divisor);
                 if(published.isEmpty())throw new IllegalArgumentException("未找到匹配的已发布合同，请检查承运商、合同编号和体积除数");
                 for(var version:published)rs.add(parse(version));
             }else for(var r:records("rates",rates)){

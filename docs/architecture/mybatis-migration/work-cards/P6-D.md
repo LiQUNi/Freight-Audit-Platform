@@ -1,0 +1,41 @@
+# 工作卡 P6-D 零残留清账
+
+- 阶段/批次ID、状态：P6 / P6-D；**IN_PROGRESS**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「授权 P6 阶段开发」。含门禁后逐文件本地提交；push/merge/tag/release、真实实例部署、真实外发、付费模型、用户 8086/8087 与在用库操作**未**授权。
+- 分支/base HEAD：`v3/mybatis-migration` / `c558ce5`（P6-C 本地提交）。用户保护未提交内容（`docs/v3/ledger.md`、`docs/v3/handoff/*`）不覆盖/不暂存/不清理。
+- 阶段前置：P6-A/B/C PASSED（legacy-host 全量 216 运行 0 失败 8 跳过）。
+- 业务问题/真实入口→调用者→事务/SQL/下游：
+  - 全仓扫描（`legacy-host/src/main` + `services/*/src/main`，421 个 Java 文件）发现两处**业务语句仍在 JDBC**，属 P2–P5 遗留：
+    1. `audit-service` `AuditStore.recoveryEvent`（启动孤儿恢复事件）：`insert into audit_event ... select 'startup',... from audit_run join dataset`；调用链 `AuditBatch.startupRecovery → AuditStore.recoveryEvent`；事务由调用方租户目录事务决定，space 取自 `dataset`。
+    2. `audit-service` `ReconciliationDispatchRepository.request`：旧代次 `update reconciliation_dispatch set state='DEAD',last_error_code='SUPERSEDED'`；调用链 `POST /internal/audit/runs/{id}/dispatch` → `request`，在 `tx.write` 内、已有 `existing(...) for update` 行锁之后。
+  - 迁移后三个 audit-service 类的 `JdbcTemplate` 字段/构造参数/`AuditStore.jdbc()` 访问器已无任何调用者（`jdbc()` 仅出现在 `AuditBatchMapper` 注释），按 P5-D 先例一并移除，避免“无调用但保留 JDBC 依赖”的假白名单。
+  - `legacy-host` `OrganizationController`/`RegistrationController` 各有一个 P0-A 记录的未使用 `JdbcTemplate` import，本批删除。
+  - README 持久层说明仍写“Spring JDBC 处理批量及事务敏感写入”，与 P1–P6 实际分层不符，按实测更新为 Mapper 归属说明。
+- 本批输入/输出、状态/错误/超时/幂等语义：两处语句 SQL 文本、0/1 行语义、事务边界、`space` 来源与行锁顺序完全不变；仅替换执行通道。
+- 数据 owner、受影响契约版本与消费者：audit-service 自有 `audit_event`、`reconciliation_dispatch`、`audit_run`、`dataset`；不改表结构/迁移/RLS/函数/HTTP 契约、不改错误码。
+- 允许文件（显式清单）：
+  - `docs/architecture/mybatis-migration/ledger.md`、`work-cards/P6-D.md`
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/ingestion/mapper/AuditEventMapper.java`、`.../resources/mappers/AuditEventMapper.xml`（新增 `recovery` 语句）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/reconciliation/mapper/DispatchMapper.java`、`.../resources/mappers/DispatchMapper.xml`（新增 `supersede` 语句）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/ingestion/AuditStore.java`、`reconciliation/ParcelRelationRepository.java`、`reconciliation/ReconciliationDispatchRepository.java`（移除 JDBC 字段/参数/访问器）
+  - audit-service 测试接线（仅删除构造首参，不改断言）：`AuditOutboxAlertMigrationTest`、`AuditQueryMigrationTest`、`AuditReadPerformanceTest`、`AuditResultWriteMigrationTest`、`AuditRunLeaseMigrationTest`、`AuditRunLifecycleMigrationTest`、`AuditRunRecoveryMigrationTest`、`AuditSourceFactBatchMigrationTest`、`AuditSourceFactBatchPerformanceTest`、`AuditSourceFactMigrationTest`、`AuditSourceFactWriteMigrationTest`、`ingestion/AuditRunAuthorityTest`
+  - `legacy-host/src/main/java/com/example/freightaudit/web/{OrganizationController,RegistrationController}.java`（删除未使用 import）
+  - `README.md`（持久层说明）
+- 排除项：不改表结构/迁移/RLS/函数/角色授权；不改 HTTP 路径/信封/错误码；不改白名单内基础设施（`RuntimeDatabaseGuard`、`RuntimeDatabaseProvisioner`、`TenantDataSource`、四服务 `DatabaseRoleCheck`、MyBatis 类型处理器）；不动测试中的 JDBC 夹具。
+- 白名单外必要修复：上述两处业务语句迁移 + 三个类的 JDBC 字段移除 + 12 个测试构造首参删除（失败断言：全仓零残留验收；调用链见上；必要性：P6-D 即零残留清账；最小范围：仅替换执行通道与删除死参数；补测：受影响 audit-service 定向 + legacy-host 全量回归）。
+- 全局不变量、spec 验收 ID 及映射：P6-03（全仓业务类零 JDBC 残留、白名单逐项核对、Mapper statement 覆盖 J 条目）。
+- AUTH/FIN 决策状态：无授权/金额语义变化；租户来源不变；无待决项。
+- 隔离环境：Testcontainers `postgres:16-alpine`（audit-service 既有夹具）；不操作用户容器/库；无真实外发。
+- 基线/失败反例：保留 audit-service 既有 `AuditRunRecoveryMigrationTest`（启动恢复事件）、`AuditOutboxAlertMigrationTest`/`AuditRunLeaseMigrationTest`（调度代次）、`AuditMyBatisMappingContractTest`（语句映射契约）断言。
+- 实施步骤：写 Mapper 语句 → 业务类改调 Mapper 并移除 JDBC 依赖 → 测试接线 → audit-service 定向 + legacy-host 全量 → 全仓零残留重扫 → 证据/台账/README → 逐文件提交。
+- 回退：仅替换执行通道，无 schema/数据变更，回退即回到 `c558ce5` 已测源码树。
+- 退出条件：P6-03 证据齐全；全仓业务类 JDBC 命中仅剩批准的白名单；定向与全量回归通过。
+- 实际执行记录、tested源/构建/证据hash（执行后填写）：
+  - 2026-12-29 实施完成。新增 2 条 Mapper 语句（`AuditEventMapper.recovery`、`DispatchMapper.supersede`），迁移 audit-service 最后两处业务 JDBC；移除 `AuditStore`/`ParcelRelationRepository`/`ReconciliationDispatchRepository` 的 `JdbcTemplate` 字段、构造参数与 `AuditStore.jdbc()` 访问器；删除 legacy-host 两个控制器的未使用 import；README 持久层与技术栈说明按实测更新。
+  - 全仓零残留（`legacy-host/src/main` + `services/*/src/main`，排除 test/target）：业务类 `JdbcTemplate|\.jdbc\(\)|prepareStatement|createStatement|getConnection\(|ResultSet|PreparedStatement` 命中 **0**；仅余批准白名单：`RuntimeDatabaseGuard`(J0411)、`RuntimeDatabaseProvisioner`(J0412–J0422)、legacy/audit/dispute `TenantDataSource`(J0425/J0687/J0791)、四服务 `DatabaseRoleCheck`(J0469/J0697/J0794/J0893)，外加 MyBatis 工厂配置与 6 个 JDBC 类型处理器（`UuidTypeHandler`×4、`TextListTypeHandler`、`UuidListTypeHandler`、`BinaryContentTypeHandler`、`BinaryStream`/`BinaryStreamTypeHandler`）与 `AuditBatchMapper` 注释，均不含业务语句。
+  - audit-service：`.\mvnw.cmd -B -o -pl services/audit-service test "-Daudit.testcontainers=true"` → `Tests run: 89, Failures: 0, Errors: 0, Skipped: 2`，BUILD SUCCESS。
+  - legacy-host：`.\mvnw.cmd -B -o -pl legacy-host test "-Daudit.testcontainers=true"` → `Tests run: 216, Failures: 0, Errors: 0, Skipped: 8`，BUILD SUCCESS。
+  - 语句唯一性：legacy-host 402/402 唯一；audit-service 258 条、240 唯一——重复的 15 个短名（`claim`/`event`/`status` 等）为 P2–P5 既有跨命名空间命名且该模块无短名查找，本批新增 `recovery`/`supersede` 不在重复之列，未做无验收驱动的改名。
+  - 证据：`reports/v3-microservices/mybatis-migration/P6-D/20261229T101949Z/`（`summary.txt`、`audit-service-test.log` sha256 `5c7726600a5243272ed0ef9e03f4db7283bb84035d50aac9ef22eced1fd904d7`、`legacy-host-test.log` sha256 `6e1ddd524770541a9d44ba00eff8b3738deda4ffd5eebc57f0eb43488922355b`、`audit-surefire/`、`legacy-surefire/`）。
+- Git暂存文件清单、门禁、实际commit或未提交说明：仅逐文件暂存本工作卡允许文件；用户保护文件未暂存未清理；本地提交见 git log。
+- 下一动作/交接：P6-E 整体回归/性能/回退/交接。

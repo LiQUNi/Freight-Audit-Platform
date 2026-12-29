@@ -1,7 +1,7 @@
 package com.example.freightaudit.dispute.security;
 
+import com.example.freightaudit.dispute.security.mapper.TenantContextMapper;
 import java.util.function.Supplier;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -13,8 +13,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Component
 public class TenantTransactions {
     private final PlatformTransactionManager manager;
-    private final JdbcTemplate jdbc;
-    public TenantTransactions(PlatformTransactionManager manager,JdbcTemplate jdbc){this.manager=manager;this.jdbc=jdbc;}
+    private final TenantContextMapper scope;
+    public TenantTransactions(PlatformTransactionManager manager,TenantContextMapper scope){this.manager=manager;this.scope=scope;}
     public <T> T read(TenantContext context,Supplier<T> action){return execute(context,true,action);}
     public <T> T write(TenantContext context,Supplier<T> action){return execute(context,false,action);}
     public <T> T readSnapshot(TenantContext context,Supplier<T> action){
@@ -26,7 +26,7 @@ public class TenantTransactions {
         return IdentityContext.with(space,"system",null,null,()->{
             var transaction=new TransactionTemplate(manager);
             return transaction.execute(status->{
-                setContext(space,"system");
+                scope.bindScope(space,"system");
                 return action.get();
             });
         });
@@ -42,13 +42,9 @@ public class TenantTransactions {
             transaction.setReadOnly(readOnly);
             transaction.setIsolationLevel(isolation);
             return transaction.execute(status->{
-                setContext(context.space(),context.actor());
+                scope.bindScope(context.space(),context.actor());
                 return action.get();
             });
         });
-    }
-    private void setContext(String space,String actor){
-        jdbc.queryForObject("select set_config('audit.tenant',?,true),set_config('audit.actor',?,true)",
-            (rs,index)->rs.getString(1),space,actor);
     }
 }

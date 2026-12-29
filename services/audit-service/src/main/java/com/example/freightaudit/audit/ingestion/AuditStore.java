@@ -5,22 +5,31 @@ import com.fasterxml.jackson.databind.JsonNode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 import com.example.freightaudit.audit.reconciliation.AuditResult;
 import com.example.freightaudit.audit.reconciliation.TrackingId;
+import com.example.freightaudit.audit.ingestion.mapper.AuditQueryMapper;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationRegistry;
+import org.springframework.dao.EmptyResultDataAccessException;
 
 @Repository
 public class AuditStore {
-    private final JdbcTemplate jdbc;
     private final ObservationRegistry observations;
-    public AuditStore(JdbcTemplate jdbc,ObservationRegistry observations) {
-        this.jdbc=jdbc;this.observations=observations;
+    private final AuditQueryMapper queries;
+    private final com.example.freightaudit.audit.ingestion.mapper.ImportMapper imports;
+    private final com.example.freightaudit.audit.reconciliation.mapper.RunMapper runs;
+    private final com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper results;
+    private final com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper events;
+    public AuditStore(ObservationRegistry observations,AuditQueryMapper queries,
+            com.example.freightaudit.audit.ingestion.mapper.ImportMapper imports,
+            com.example.freightaudit.audit.reconciliation.mapper.RunMapper runs,
+            com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper results,
+            com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper events) {
+        this.observations=observations;this.queries=queries;this.imports=imports;this.runs=runs;
+        this.results=results;this.events=events;
     }
-    public JdbcTemplate jdbc() { return jdbc; }
     /** 只使用已复核身份（信封复核后的线程绑定）或已登记的后台租户；没有回退来源。 */
     public String space() {
         var bound=com.example.freightaudit.audit.security.IdentityContext.current();
@@ -35,7 +44,7 @@ public class AuditStore {
     }
     private final ThreadLocal<String> workerSpace=new ThreadLocal<>();
     public void requireRun(UUID run) {
-        jdbc.queryForObject("select r.id from audit_run r join dataset d on d.id=r.dataset_id where r.id=? and d.space=?",UUID.class,run,space());
+        if(runs.requireRun(space(),run)==null)throw new EmptyResultDataAccessException(1);
     }
     public static String hash(byte[] bytes) {
         try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)); }
@@ -52,8 +61,10 @@ public class AuditStore {
         validate(node,kind);
         String sha=hash(write(node).getBytes(StandardCharsets.UTF_8));
         UUID id=UUID.randomUUID();
-        jdbc.update("insert into dataset(id,name,kind,sha256,body,created_by,space) values(?,?,?,?,?::jsonb,?,?) on conflict(space,kind,sha256) do nothing",id,s(node,"name"),kind,sha,payload,actor,space());
-        UUID actual=jdbc.queryForObject("select id from dataset where kind=? and sha256=? and space=?",UUID.class,kind,sha,space());
+        imports.insertDataset(id,s(node,"name"),kind,sha,payload,actor,space());
+        String stored=imports.datasetId(kind,sha,space());
+        if(stored==null)throw new EmptyResultDataAccessException(1);
+        UUID actual=UUID.fromString(stored);
         event(actor,"IMPORT",actual.toString(),Map.of("sha256",sha,"kind",kind));
         return actual;
     }
@@ -78,43 +89,43 @@ public class AuditStore {
         }
     }
     public JsonNode dataset(UUID id) {
-        return parse(jdbc.queryForObject("select body::text from dataset where id=? and space=?",String.class,id,space()));
+        String body=queries.datasetBody(id,space());
+        if(body==null)throw new EmptyResultDataAccessException(1);
+        return parse(body);
     }
     public List<Map<String,Object>> datasets() {
-        return jdbc.queryForList("select id,name,kind,sha256,created_at,scheduled from dataset where space=? and kind in ('UPS','PARCEL') order by created_at desc",space());
+        return queries.datasets(space());
     }
     public void saveResult(UUID run,AuditResult result) {
         Observation.createNotStarted("audit.persist_result",observations).highCardinalityKeyValue("run.id",run.toString()).observe(()-> {
-            jdbc.update("insert into shipment_result(run_id,tracking_id,currency,status,recoverable,body) values(?,?,?,?,?,?::jsonb) on conflict(run_id,tracking_id) do update set body=excluded.body,status=excluded.status,recoverable=excluded.recoverable",
-                run,result.trackingId(),result.currency(),result.status(),result.recoverable(),write(result));
+            results.saveResult(run,result.trackingId(),result.currency(),result.status(),result.recoverable(),write(result));
         });
     }
     public void saveResults(UUID run,List<AuditResult> results) {
         Observation.createNotStarted("audit.persist_chunk",observations).highCardinalityKeyValue("run.id",run.toString()).observe(()->{
-            jdbc.batchUpdate("""
-                insert into shipment_result(run_id,tracking_id,currency,status,recoverable,body)
-                values(?,?,?,?,?,?::jsonb) on conflict(run_id,tracking_id)
-                do update set body=excluded.body,status=excluded.status,recoverable=excluded.recoverable
-                """,results,100,(statement,result)->{
-                    statement.setObject(1,run);statement.setString(2,result.trackingId());statement.setString(3,result.currency());
-                    statement.setString(4,result.status());statement.setBigDecimal(5,result.recoverable());statement.setString(6,write(result));
-                });
+            var rows=new ArrayList<Map<String,Object>>(results.size());
+            for(var result:results){
+                var row=new HashMap<String,Object>(6);
+                row.put("run",run);row.put("tracking",result.trackingId());row.put("currency",result.currency());
+                row.put("status",result.status());row.put("recoverable",result.recoverable());row.put("body",write(result));
+                rows.add(row);
+            }
+            this.results.saveResults(rows);
         });
     }
     public List<JsonNode> results(UUID run) {
-        return jdbc.query("select body::text from shipment_result where run_id=? order by tracking_id",(rs,row)->parse(rs.getString(1)),run);
+        return queries.resultBodies(run).stream().map(body->parse(body)).toList();
     }
     public JsonNode result(UUID run,String tracking) {
-        return parse(jdbc.queryForObject("select body::text from shipment_result where run_id=? and tracking_id=?",String.class,run,tracking));
+        String body=queries.resultBody(run,tracking);
+        if(body==null)throw new EmptyResultDataAccessException(1);
+        return parse(body);
     }
-    public List<Map<String,Object>> runs() { return jdbc.queryForList("select r.id,r.dataset_id,r.status,r.completed_count,r.created_at,r.error,d.name,d.kind from audit_run r join dataset d on d.id=r.dataset_id where d.space=? and d.kind in ('UPS','PARCEL') order by r.created_at desc",space()); }
+    public List<Map<String,Object>> runs() { return queries.runs(space()); }
     public void recoveryEvent(String action,String run,Object detail) {
-        jdbc.update("""
-            insert into audit_event(actor,action,resource_id,detail,space)
-            select 'startup',?,?,?::jsonb,d.space from audit_run r join dataset d on d.id=r.dataset_id where r.id=?::uuid
-            """,action,run,write(detail),run);
+        events.recovery(action,run,write(detail));
     }
     public void event(String actor,String action,String resource,Object detail) {
-        jdbc.update("insert into audit_event(actor,action,resource_id,detail,space) values(?,?,?,?::jsonb,?)",actor,action,resource,write(detail),space());
+        events.insert(space(),actor,action,resource,write(detail));
     }
 }

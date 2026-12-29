@@ -1,0 +1,38 @@
+# 工作卡 P5-D 回款、冲正与余额（RecoveryRepository）
+
+- 阶段/批次ID、状态：P5 / P5-D；**PASSED**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「完整授权04，05阶段开发，04开发完成后自动进入05阶段开发，05阶段开发完成后停止」。含门禁后逐文件本地提交；push/merge/tag/release、真实实例部署、真实外发、付费模型、用户 8086/8087 与在用库操作**未**授权。
+- 分支/base HEAD：`v3/mybatis-migration` / `6dd6f56`（P5-C 本地提交）。用户保护未提交内容（`docs/v3/ledger.md`、`docs/v3/handoff/*`）不覆盖/不暂存/不清理。
+- 阶段前置：P5-C PASSED（状态机/LEGACY，dispute 全量 44 运行 0 失败）。
+- 业务问题/真实入口→调用者→事务/SQL/下游：
+  - `CaseRepository.decision/payment/reverse/close`：本案件行锁 + 回执唯一 + `refund_entry.reference` 唯一；认可金额 ≤ 申诉金额、到账 ≤ 待核销余额、冲正 ≤ 原到账且净到账非负、结案净到账 = 认可金额；冲正已结案自动重开；事件（`DECISION/REFUND/REVERSAL/CASE_CLOSED/CASE_REOPENED`）与资金同事务。
+  - `CaseRepository.confirmedDifference/allocationLimit`：差额确认唯一（同义务幂等、异义务拒绝）、占用上限 = min(差额余额, 收费行余额)，`RESERVED/REGISTERED` 计入占用。
+  - `RecoveryRepository`：`recovery_balance`（只覆盖 DISPUTE_SENT）余额读、兼容退回、回执/到账/冲正、批量导入（逐行核验，任一行失败整批回滚）、`REFUND_IMPORT` 事件。
+- 本批输入/输出、状态/错误/超时/幂等语义：
+  - 同 reference 重放按净结果幂等（同案件/同金额/同冲正对象/同说明 → `duplicate=true`），否则 `ConcurrentModificationException("流水已使用，不能分配两次")`。
+  - 金额语义不变：`BigDecimal` 两位小数、币种必须与原案一致、超额/负数/零一律 `IllegalArgumentException`；不使用浮点。
+  - 批量导入 `accepted/duplicates` 计数不变，失败整批不入账且报行号。
+- 数据 owner/受影响契约版本与消费者：dispute 拥有 `carrier_decision`、`refund_entry`、`confirmed_difference`、`case_allocation`、`dispute_event`；`recovery_balance` 视图只读不重建；不改 audit 契约与 HTTP 路径/错误码。
+- 允许文件（显式清单）：
+  - `docs/architecture/mybatis-migration/ledger.md`、`work-cards/P5-D.md`
+  - `domain/mapper/CaseWriteMapper.java`、`resources/mappers/CaseWriteMapper.xml`（本批新增 19 语句）
+  - 新增 `domain/mapper/RecoveryMapper.java`、`resources/mappers/RecoveryMapper.xml`（11 语句）
+  - `domain/CaseRepository.java`（回执/到账/冲正/结案/差额/额度改调 Mapper，彻底移除 `JdbcTemplate`）
+  - `domain/RecoveryRepository.java`（改为 RecoveryMapper + EventWriteMapper）
+  - 测试：新增 `CaseSettlementMigrationTest`；`CaseQueryMigrationTest`、`DisputeReadPerformanceTest` 机械去掉构造中的 `JdbcTemplate`
+- 排除项：不改迁移/表结构/视图、不改金额口径与币种、不改权限动作清单、不改批量导入对外计数。
+- 白名单外必要修复：`CaseRepository` 构造去掉 `JdbcTemplate`（P5-D 后已无 JDBC 语句），两个直连构造的测试同步调整（未改断言）。
+- 全局不变量、spec 验收 ID 及映射：P5-03（F05/F06/F09：回执与到账守恒、冲正重开、余额不超认可、批量导入原子性、租户隔离与资金精度）。
+- AUTH/FIN 决策状态：资金语义保持不变（本轮无收费政策变更）；无待决项。
+- 隔离环境：Testcontainers `postgres:16-alpine`；identity/audit 进程内 HTTP stub，资金事实落真实库；无真实外发/模型/用户实例操作。
+- 基线/失败反例：原 JDBC 语句为 oracle；反例含重复 reference、超额到账、超额冲正、净额不等结案、已结案冲正重开、同义务差额重复确认、批量导入中途失败。
+- 实施步骤：Mapper 语句 → 两个仓库改调 → P5-D 定向测试 → dispute 全量回归 → 证据/台账 → 逐文件提交。
+- 回退：仅替换执行通道；无 schema/数据变更，回退即回到 `6dd6f56` 已测源码树。
+- 退出条件：P5-03 证据齐全；定向 + dispute 全量回归通过。
+- 实际执行记录（PASSED）：
+  - 定向分母：`CaseSettlementMigrationTest` 4/4（9.90s，attempt2；attempt1 为测试断言错误：未出回执时 `remaining` 应为 null，已按真实视图语义修正）。
+  - dispute 全量回归：**48 运行 0 失败 1 跳过**（性能守卫），含 `DisputeSettlementCompetitionTest` 4/4、`DisputeCaseWorkflowTest` 6/6、`DisputeLegacyRecoveryTest` 3/3；BUILD SUCCESS。
+  - 证据：`reports/v3-microservices/mybatis-migration/P5-D/20261229T201500Z/{env.txt,p5d-targeted.log,p5d-targeted-2.log,p5d-dispute-suite.log}`。
+  - 未验项：真实 audit 服务跨服务链路、真实 RabbitMQ、浏览器链路、隔离升级/回退、真实并发压测（属 P5-E/后续阶段）。
+- Git：逐文件暂存后本地提交（未 `git add .`/`-A`）。
+- 下一动作：P5-E（跨服务综合验收：根 reactor 全绿 + 台账/交接后停止）。

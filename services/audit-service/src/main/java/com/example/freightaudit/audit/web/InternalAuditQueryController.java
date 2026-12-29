@@ -3,6 +3,7 @@ package com.example.freightaudit.audit.web;
 import com.example.freightaudit.audit.Json;
 import com.example.freightaudit.audit.ingestion.AuditStore;
 import com.example.freightaudit.audit.ingestion.QueueRepository;
+import com.example.freightaudit.audit.ingestion.mapper.AuditQueryMapper;
 import com.example.freightaudit.audit.reconciliation.BillCandidateRepository;
 import com.example.freightaudit.audit.security.AuditApiException;
 import com.example.freightaudit.audit.security.EnvelopeVerifier;
@@ -10,6 +11,7 @@ import com.example.freightaudit.audit.security.TenantContext;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -26,9 +28,10 @@ public class InternalAuditQueryController {
     private final AuditStore store;
     private final QueueRepository queue;
     private final BillCandidateRepository bills;
+    private final AuditQueryMapper queries;
     public InternalAuditQueryController(InternalAuditGuard guard,AuditStore store,QueueRepository queue,
-            BillCandidateRepository bills){
-        this.guard=guard;this.store=store;this.queue=queue;this.bills=bills;
+            BillCandidateRepository bills,AuditQueryMapper queries){
+        this.guard=guard;this.store=store;this.queue=queue;this.bills=bills;this.queries=queries;
     }
 
     @GetMapping("/internal/audit/datasets")
@@ -139,20 +142,12 @@ public class InternalAuditQueryController {
         return guard.scoped(tenant,()->{
             store.requireRun(run);
             requirePublished(run);
-            String match=search.isEmpty()?"":" and position(? in tracking_id)>0";
-            var args=new java.util.ArrayList<Object>();
-            args.add(run);if(!search.isEmpty())args.add(search);args.add(size);args.add(from);args.add(run);
-            var rows=store.jdbc().query("""
-                with page as materialized (select tracking_id from shipment_result where run_id=?"""+match+"""
-                 order by tracking_id limit ? offset ?)
-                select s.queue_body::text from page p cross join lateral
-                 (select queue_body from shipment_result where run_id=? and tracking_id=p.tracking_id limit 1) s
-                order by p.tracking_id""",
-                (rs,index)->Json.MAPPER.convertValue(Json.parse(rs.getString(1)),Map.class),args.toArray());
+            String match=search.isEmpty()?null:search;
+            var rows=queries.resultPage(run,match,size,from).stream()
+                .map(body->Json.MAPPER.convertValue(Json.parse(body),Map.class)).toList();
             Long total=search.isEmpty()
-                ?store.jdbc().queryForObject("select completed_count from audit_run where id=?",Long.class,run)
-                :store.jdbc().queryForObject("select count(*) from shipment_result where run_id=? and position(? in tracking_id)>0",
-                    Long.class,run,search);
+                ?completedCount(run)
+                :queries.countMatchingResults(run,search);
             return Map.of("rows",rows,"total",total,"offset",from,"limit",size);
         });
     }
@@ -212,8 +207,14 @@ public class InternalAuditQueryController {
             String fee,String kind,String reference,int grams,int amountCents,Integer page,String anchors,String note) {}
     public record LinesRequest(List<LineInput> lines) {}
 
+    private Long completedCount(UUID run){
+        Long completed=queries.completedCount(run);
+        if(completed==null)throw new EmptyResultDataAccessException(1);
+        return completed;
+    }
     private void requirePublished(UUID run){
-        String status=store.jdbc().queryForObject("select status from audit_run where id=?",String.class,run);
+        String status=queries.runStatus(run);
+        if(status==null)throw new EmptyResultDataAccessException(1);
         if(!"COMPLETED".equals(status))throw new IllegalStateException("批次尚未成功发布，请查看任务状态或最后成功批次");
     }
     private static UUID uuid(String value){

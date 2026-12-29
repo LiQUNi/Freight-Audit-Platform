@@ -1,0 +1,39 @@
+# 工作卡 P3-B 导入、源事实与调整查询写迁移
+
+- 阶段/批次ID、状态：P3 / P3-B；**PASSED**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「完整授权02，03阶段开发，进行完02阶段后自动继续进行03开发，03完成后停止」。含 P3 各批及门禁后逐文件本地提交；push/merge/tag/release、真实实例部署、真实外发、付费模型、用户 8086/8087 与在用库操作**未**授权。
+- 分支/base HEAD：`v3/mybatis-migration` / `6ed10f2`（P3-A 本地提交）。用户保护未提交内容 `docs/v3/ledger.md`(M)、`docs/v3/handoff/mybatis-migration-audit.md`(??) 不覆盖、不暂存、不清理。
+- 阶段前置：P3-A PASSED（audit 62 运行 0 失败 1 跳过；证据 `reports/v3-microservices/mybatis-migration/P3-A/20261229T025500Z/`）。
+- 业务问题/真实入口→调用者→事务/SQL/下游：
+  - 数据集导入 `AuditStore.importDataset`（J0505–J0506）：入口 `ParcelImportApplicationService` / `InternalAuditController`（`/audit/imports`）→ `AuditStore`；`@Transactional` 内 `insert dataset ... on conflict(space,kind,sha256) do nothing` 后按 kind/sha/space 读回 id，写 `audit_event IMPORT`；sha 为规范化 JSON 摘要，重复导入返回同 id。
+  - 上传费率回退 `ParcelImportApplicationService.upload`（J0516）：入口 multipart 上传；未传费率表时读取同租户/承运商/合同/除数已发布合同 `terms::text` 按 `start_date` 排序，供运单日期校验与导入载荷。
+  - 源事实/调整/重复复核/数据集与输入写 `ParcelRelationRepository`（J0561–J0586、J0615–J0627）：入口 `InternalAuditRelationController`、`ParcelRelationImportService`、`ParcelRelationService`（确认/调整/重复复核/导入）；调用方 `inWrite`/`inRead` 事务；保留 `for update` 行锁（adjustment/charge_line）、`on conflict do nothing` 幂等、修订不可变+待处理调整跟随新修订、`charge_duplicate_review` 唯一冲突保留首次、`charge_adjustment` 状态 CAS（PENDING→CONFIRMED/REJECTED，version+1，reason 追加 `\n处理：`）、零行 `adjustment`/`lockAdjustment`/`reviseRevision` 抛 `EmptyResultDataAccessException`。
+- 本批输入/输出、状态/错误/超时/幂等语义：输入为已验证租户上下文/已验证载荷；输出 Map/List/记录类型、键序、NULL、日期/BigDecimal/UUID 与 JDBC 一致；不新增写路径、不改变事务边界/锁顺序/状态机/金额符号与币种；无模型调用、无外发。
+- 数据 owner/受影响契约版本与消费者：audit 拥有 `dataset`、`parcel_input_revision`、`parcel_shipment`、`parcel_shipment_revision`、`carrier_statement`、`charge_line`、`charge_revision`、`input_charge`、`charge_adjustment`、`charge_duplicate_review`、`audit_event`；不改跨服务契约/信封/DTO。
+- 允许文件（显式清单）：
+  - `docs/architecture/mybatis-migration/ledger.md`、`work-cards/P3-B.md`
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/reconciliation/mapper/SourceFactMapper.java` + `resources/mappers/SourceFactMapper.xml`（新）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/ingestion/mapper/ImportMapper.java` + `resources/mappers/ImportMapper.xml`（新）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/reconciliation/ParcelRelationRepository.java`（仅 J0561–J0586、J0615–J0627 及构造注入）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/ingestion/AuditStore.java`（仅 importDataset 与构造注入）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/ingestion/ParcelImportApplicationService.java`（仅 upload 费率查询与构造注入）
+  - `services/audit-service/src/test/java/com/example/freightaudit/audit/ingestion/AuditRunAuthorityTest.java`、`AuditQueryMigrationTest.java`、`AuditReadPerformanceTest.java`、`AuditSourceFactMigrationTest.java`（仅构造参数补 mapper）
+  - `services/audit-service/src/test/java/com/example/freightaudit/audit/AuditSourceFactWriteMigrationTest.java`（新，真实 PG 非 owner 运行账号等价/幂等/锁/错误语义）
+- 排除项：不改迁移/表结构/触发器/RLS/角色授权；不改信封/Session/CSRF；不改 API 路径与错误码；不改 P4 运行生命周期/totals/page/expected/assessment 语句；不改 legacy-host。
+- 白名单外必要修复：无预期；若发现必需修复，先记录失败断言→调用链→必要性→最小范围→补测。
+- 全局不变量、spec 验收 ID 及映射：P3-01（G04：多收费/补收冲销、重复导入、修订与运单关系一致；同源行数、明细键、金额、摘要与历史合同版本比较，不按运单去重）；P3-03（T02/R06/F01 部分：保持锁序、源 revision 校验、sourceVersion 与准入竞争；批量/闭包/P01/P02/P06 归 P3-C）。
+- AUTH/FIN 决策状态：不改变身份/权限/资金/准入语义；无待用户决定项。
+- 隔离环境：Testcontainers 临时 `postgres:16-alpine`（沙箱外运行，结束自动删除）；运行账号非 owner/nosuperuser/nobypassrls；不操作既有 `audit-v3-03-c-pg`、用户 8086/8087 或在用库；无模型调用、无真实外发、未读真实凭据。
+- 基线/失败反例及原始输入：原 JDBC 语句保留在测试作为 oracle；失败反例包括重复导入同摘要收敛同 id、非法 kind、未找到已发布合同、重复 shipment/statement/chargeLine 幂等、pending adjustment 冲突保留首次、修订旧行不变与待处理调整跟随、重复复核冲突保留首次、已确认/已驳回调整再次处理返回 0、零行 adjustment/lockAdjustment/reviseRevision 404。
+- 实施步骤：建 SourceFactMapper/ImportMapper + XML → 替换三处调用者并更新构造 → 新增运行账号等价/幂等/锁/错误测试 → audit 全量回归 → 证据/台账/工作卡 → 逐文件提交 → 进入 P3-C。
+- 回退：仅替换 SQL 执行层；回退为恢复原 JDBC 语句与构造参数；无 schema/数据变更。
+- 退出条件：P3-01/P3-03 本批证据齐全；audit 全量测试通过；证据与源码一致；未达则记录并修复/停工。
+- 实际执行记录：
+  - 新增 `reconciliation.mapper.SourceFactMapper`（35 条：adjustmentsDirect/adjustmentsPending/duplicateReviews/adjustment/resolveOriginal/revision/revisionRow/lockAdjustment/lockChargeLine/confirmedNet/confirmAdjustment/rejectAdjustment/revisionRaw/insertChargeRevision/movePendingAdjustments/inputsForShipment/duplicateCandidates/duplicateReview/insertDuplicateReview/existingDataset/insertDataset/datasetId/inputForDataset/insertInput/latestInput/copyShipmentRevisions/findShipment/insertShipment/shipmentId/findStatement/insertStatement/statementId/chargeLineId/insertChargeLine/latestCharge/insertChargeRevisionFile/insertInputCharge/insertPendingAdjustment）与 `ingestion.mapper.ImportMapper`（insertDataset/datasetId/publishedTerms）。
+  - 调用者替换：`ParcelRelationRepository` J0561–J0586、J0615–J0627（保留 P4 运行生命周期/totals/page/expected/assessment 等 JDBC 原状）；`AuditStore.importDataset` J0505–J0506；`ParcelImportApplicationService.upload` J0516；`AuditRunAuthorityTest`/`AuditQueryMigrationTest`/`AuditReadPerformanceTest`/`AuditSourceFactMigrationTest` 仅构造补 mapper。
+  - 语义保留：`for update` 行锁（adjustment/charge_line，写事务内）、`on conflict` 幂等（dataset/shipment/statement/input_charge/adjustment/duplicate_review）、`charge_revision` 修订不可变且待处理调整跟随新修订、`charge_adjustment` 状态 CAS 与 `reason||E'\n处理：'` 追加、`adjustmentsForShipments` 直接分支与引用解析待处理分支、零行 `adjustment`/`lockAdjustment`/`reviseRevision` 抛 `EmptyResultDataAccessException(1)`、`terms::text` 与日期/BigDecimal/UUID 原类型。
+  - 测试分母与结果（沙箱外，真实 PG 16，运行账号非 owner/nosuperuser/nobypassrls）：`AuditSourceFactWriteMigrationTest` 2/2 通过，覆盖数据集摘要去重与跨租户独立、上传预览/确认/哈希不符/无已发布合同回退、shipment/statement/chargeLine 幂等、charge_revision 类型与 oracle 等价、input_charge/待处理调整幂等、修订后旧行不变与调整跟随、重复候选与复核保留首次、跨输入复制与运单输入关联、调整直接/待处理分支、确认/驳回 CAS 与 reason 追加、`confirmedNet` 汇总、零行 404 与跨租户 RLS。`services/audit-service` 全量：64 运行 0 失败 1 跳过（`AuditReadPerformanceTest` 守卫）；既有 API/权限/信封/准入测试全部通过。
+  - 证据：`reports/v3-microservices/mybatis-migration/P3-B/20261229T030200Z/audit-full-test.log`。
+  - 未验项：P3-C 集合批量/`createArrayOf`/`unnest`/性能 P01/P02/P06 与 P3-04 结果对照；本批未改迁移/RLS/触发器/API 契约；未 push/部署/真实外发/付费模型。
+- Git：待逐文件暂存后本地提交（禁止 `git add .`/`-A`；用户保护文件 `docs/v3/ledger.md`、`docs/v3/handoff/mybatis-migration-audit.md` 不暂存）。
+- 下一动作：逐文件提交 P3-B → 进入 P3-C 批量源事实与闭包验证。

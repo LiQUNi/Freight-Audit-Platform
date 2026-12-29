@@ -1,0 +1,37 @@
+# 工作卡 P4-E Outbox 发布、调度结束收口与告警写入
+
+- 阶段/批次ID、状态：P4 / P4-E；**PASSED**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「完整授权04，05阶段开发，04开发完成后自动进入05阶段开发，05阶段开发完成后停止」。含门禁后逐文件本地提交；push/merge/tag/release、真实实例部署、真实外发、付费模型、用户 8086/8087 与在用库操作**未**授权。
+- 分支/base HEAD：`v3/mybatis-migration` / `2f1164c`（P4-D 本地提交）。用户保护未提交内容不覆盖/不暂存/不清理。
+- 阶段前置：P4-A～D PASSED。
+- 业务问题/真实入口→调用者→事务/SQL/下游：
+  - `ReconciliationOutboxRepository`：`claim`（`audit_claim_reconciliation_outbox(owner)` 后在同一 recovery 事务内读 SENDING 租约行）、`published`（确认 → SENT/`publish_count+1`/`attempts=0`；失败 → PENDING/保留 attempts/错误码/指数退避 `least(60,2^n)`）、`space`（`audit_message_dispatch`）、`deferIfReady`（调度仍 READY 时把事件退回 PENDING 并对齐 `available_at`）、`reconcile`、`refreshMetrics`（全局聚合，不返回租户行）。
+  - `ReconciliationDispatchRepository.finish`：`targets` → 输入行锁 → run 行锁 → dispatch 行锁 → `runState`（RUNNING 且租约有效直接返回 null，不覆盖活跃执行）→ DONE/READY/DEAD 收口 → 重试置 QUEUED / 失败置 FAILED + `RUN_DISPATCH_FAILED` 告警（未解决唯一约束累计）→ `RECONCILIATION_DISPATCH_FINISHED` 事件。
+  - `AlertRepository`：`raise`（长度截断 + 未解决唯一约束累计 + `ALERT_RAISED` 事件 + 指标）、`resolveByBusiness`（前缀关闭 + 事件）、`acknowledge`（仅 OPEN）、`resolve`（追加 resolution 到 detail）、`businessOf`。
+- 本批输入/输出、状态/错误/超时/幂等语义：全部 0 行/空结果语义保持（非 CLAIMED 结束时 `finish` 返回 null；已发送事件不再被领取；已解决告警再次 raise 会新建行）；租约与退避秒数不变（5 秒 available、2^n 至 60 秒）；告警 severity/message/code 与 `occurrences` 累加不变；事件 actor=`system` 与 space 语义不变。
+- 数据 owner/受影响契约版本与消费者：audit 拥有 `reconciliation_outbox`、`reconciliation_dispatch`、`audit_alert`、`audit_event`、`audit_message_dispatch`（函数）；不改 MQ 拓扑/消息体/告警 API。
+- 允许文件（显式清单）：
+  - `docs/architecture/mybatis-migration/ledger.md`、`work-cards/P4-E.md`
+  - `reconciliation/mapper/OutboxMapper.java`、`resources/mappers/OutboxMapper.xml`
+  - `reconciliation/mapper/DispatchMapper.java`、`resources/mappers/DispatchMapper.xml`（finish 语句）
+  - 新增 `security/mapper/AlertWriteMapper.java`、`resources/mappers/AlertWriteMapper.xml`
+  - `reconciliation/ReconciliationOutboxRepository.java`
+  - `reconciliation/ReconciliationDispatchRepository.java`（仅 `finish` 与构造注入）
+  - `security/AlertRepository.java`
+  - 测试：新增 `AuditOutboxAlertMigrationTest`；因构造参数新增机械补 Mapper 的 `AuditQueryMigrationTest`、`AuditReadPerformanceTest`、`AuditRunAuthorityTest`、`AuditRunLeaseMigrationTest`、`AuditRunLifecycleMigrationTest`
+- 排除项：不改 `ReconciliationRabbitTransport`/Worker 的消费与确认协议、不改 outbox 表结构/函数、不改告警接口与前端、不改迁移。
+- 白名单外必要修复：构造参数新增 Mapper 引起 5 个既有测试实例化同步（未改断言）。
+- 全局不变量、spec 验收 ID 及映射：P4-06（R07/T04）：发布确认与失败退避计数、结束收口三分支（DONE/READY/DEAD）与告警幂等、活跃租约不被覆盖、告警状态机与事件一致。
+- AUTH/FIN 决策状态：不改身份/金额语义；告警与事件仍按已验证租户写入；无待决项。
+- 隔离环境：Testcontainers 临时 `postgres:16-alpine`（沙箱外）；非 owner 运行账号；无 RabbitMQ/模型/外发/用户实例操作。
+- 基线/失败反例：原 JDBC 语句为 oracle；反例含同一事件双发布者、已发送再领取、失败发布保留 attempts/错误码并退避、READY 调度 defer 回 PENDING、三次可重试失败转 DEAD + FAILED + 告警 1 条、非 CLAIMED 结束 null、告警重复 raise 同 id + occurrences、非 OPEN 不可确认、已解决不可再解决、前缀批量解决。
+- 实施步骤：Mapper 语句 → 三个仓库改调 → P4-E 定向测试（含全局领取队列清理）→ audit 全量回归 → 证据/台账 → 逐文件提交。
+- 回退：仅替换执行通道；无 schema/数据变更。
+- 退出条件：P4-06 证据齐全；定向 + 全量回归通过。
+- 实际执行记录（PASSED）：
+  - `OutboxMapper` 增 7 条、`DispatchMapper` 增 9 条、新增 `AlertWriteMapper` 7 条；`ReconciliationOutboxRepository` 去掉 JdbcTemplate 仅用 Mapper；`finish` 全部改调 Mapper 并在结束后写事件。
+  - 测试分母与结果：`AuditOutboxAlertMigrationTest` 4/4（8.37s）——发布确认后 SENT/publish_count=1/attempts=0 且不再领取；失败发布 PENDING/错误码/退避/attempts=1 且 `space(message)` 正确、`reconcile(true)` 正常；`deferIfReady` 回 PENDING + `EXECUTION_DEFERRED` + `next_attempt_at>=now+4s` 且调度仍 READY；`finish` 三次可重试失败 → READY/READY/DEAD、attempts 1/2/3、run FAILED 带诊断、告警 1 条、3 条结束事件、非 CLAIMED 返回 null；告警 raise 幂等同 id + occurrences=2 + 2 条事件、确认仅 OPEN、解决写 resolution 且二次 0、前缀解决 1 后 0。
+  - audit 全量回归 84 运行 0 失败 2 跳过（性能守卫），BUILD SUCCESS。证据 `reports/v3-microservices/mybatis-migration/P4-E/20261229T152000Z/{env.txt,p4e-audit-suite.log}`。
+  - 未验项：真实 RabbitMQ 投递/确认（需隔离 MQ，属 P4-F 集成范围，未执行）、浏览器与隔离升级。
+- Git：逐文件暂存后本地提交（未 `git add .`/`-A`）。
+- 下一动作：P4-F 阶段综合验收。

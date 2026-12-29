@@ -1,5 +1,6 @@
 package com.example.freightaudit.ingestion;
 
+import com.example.freightaudit.TestMappers;
 import com.example.freightaudit.reconciliation.*;
 import com.example.freightaudit.security.*;
 import com.zaxxer.hikari.*;
@@ -16,10 +17,11 @@ public final class ReconciliationDispatchProcessProbe {
             var source=new TenantDataSource(pool);var jdbc=new JdbcTemplate(source);var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
             boolean safe=jdbc.queryForObject("select not rolsuper and not rolbypassrls and not exists(select 1 from pg_class where relowner=r.oid) from pg_roles r where rolname=current_user",Boolean.class);
             if(!safe)throw new IllegalStateException("调度探针拒绝特权数据库账号");
-            var tx=new TenantTransactions(new DataSourceTransactionManager(source),jdbc,access);
-            var relations=new ParcelRelationRepository(jdbc,tx);
-            var dispatch=new ReconciliationDispatchRepository(jdbc,tx,access,relations);
-            var alerts=new AlertRepository(jdbc,new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+            var tx=new TenantTransactions(new DataSourceTransactionManager(source),TestMappers.tenants(source),access);
+            var mappers=TestMappers.p6b(source);
+            var relations=new ParcelRelationRepository(mappers.relations(),tx);
+            var dispatch=new ReconciliationDispatchRepository(mappers.dispatch(),tx,access,relations);
+            var alerts=new AlertRepository(mappers.alerts(),new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
             var importer=new ParcelRelationImportService(relations,access,alerts,dispatch);
             var worker=new ReconciliationDispatchWorker(dispatch,importer,access,true,false);
             try{

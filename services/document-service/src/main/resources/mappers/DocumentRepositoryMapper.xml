@@ -1,0 +1,201 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.document.domain.mapper.DocumentRepositoryMapper">
+
+  <resultMap id="binaryStreamMap" type="com.example.freightaudit.document.domain.mapper.BinaryStream">
+    <result property="value" column="value" typeHandler="com.example.freightaudit.document.domain.mapper.BinaryStreamTypeHandler"/>
+  </resultMap>
+
+  <select id="activeTasks" resultType="java.util.LinkedHashMap">
+    select * from document_task where space=#{space} and kind=#{kind} and sha256=#{sha256}
+     and status in ('QUEUED','RUNNING','READY')
+  </select>
+
+  <select id="countPending" resultType="int">
+    select count(*) from document_task where space=#{space} and status in ('QUEUED','RUNNING')
+  </select>
+
+  <select id="countSaved" resultType="int">
+    select count(*) from document_task where space=#{space} and status in ('QUEUED','RUNNING','READY')
+  </select>
+
+  <select id="sumSourceBytes" resultType="long">
+    select coalesce(sum(byte_size),0) from source_document where space=#{space}
+  </select>
+
+  <select id="instanceDocumentBytes" resultType="long">
+    select instance_document_bytes()
+  </select>
+
+  <select id="documentBacklog" resultType="int">
+    select document_backlog()
+  </select>
+
+  <select id="sourceIds" resultType="java.util.UUID">
+    select id from source_document where space=#{space} and kind=#{kind} and sha256=#{sha256} and content is not null
+  </select>
+
+  <insert id="insertSourceDocumentWithContent">
+    insert into source_document(id,space,kind,sha256,media_type,filename,byte_size,uploaded_by,content)
+    values(#{id},#{space},#{kind},#{sha256},#{mediaType},#{filename},#{byteSize},#{actor},
+     #{content,typeHandler=com.example.freightaudit.document.domain.mapper.BinaryContentTypeHandler})
+  </insert>
+
+  <insert id="insertTask">
+    insert into document_task(id,space,kind,sha256,filename,media_type,byte_size,source_document_id,
+     created_by,created_role,context)
+    values(#{id},#{space},#{kind},#{sha256},#{filename},#{mediaType},#{byteSize},#{sourceId},
+     #{actor},#{role},#{context}::jsonb)
+  </insert>
+
+  <insert id="insertTaskImage">
+    insert into document_task_image(space,task_id,ordinal,source_document_id)
+    values(#{space},#{taskId},#{ordinal},#{sourceId})
+  </insert>
+
+  <insert id="insertEvent">
+    insert into audit_event(actor,action,resource_id,detail,space)
+    values(#{actor},#{action},#{resourceId},#{detail}::jsonb,#{space})
+  </insert>
+
+  <select id="imageParts" resultType="java.util.UUID">
+    select source_document_id from document_task_image where space=#{space} and task_id=#{task} order by ordinal
+  </select>
+
+  <select id="taskContext" resultType="java.lang.String">
+    select context::text from document_task where space=#{space} and id=#{id}
+  </select>
+
+  <select id="streamSourceContent" resultMap="binaryStreamMap">
+    select content as value from source_document where space=#{space} and id=#{id} and content is not null
+  </select>
+
+  <select id="streamSourceBytes" resultMap="binaryStreamMap">
+    select content as value from source_document where space=#{space} and id=#{id} and content is not null
+  </select>
+
+  <select id="streamCandidateSource" resultMap="binaryStreamMap">
+    select source_bytes as value from tariff_candidate where space=#{space} and id=#{id} and source_bytes is not null
+  </select>
+
+  <select id="findTask" resultType="java.util.LinkedHashMap">
+    select * from document_task where space=#{space} and id=#{id}
+  </select>
+
+  <insert id="insertOutbox">
+    insert into document_outbox(event_id,space,event_type,aggregate_id,aggregate_version,payload)
+    values(#{eventId},#{space},'ExtractionReady',#{aggregateId},1,#{payload}::jsonb)
+  </insert>
+
+  <select id="candidateOriginal" resultType="java.util.LinkedHashMap">
+    select s.id,s.media_type,s.filename,s.byte_size from document_task t
+     join source_document s on s.space=t.space and s.id=t.source_document_id
+     where t.space=#{space} and t.candidate_id=#{candidate} order by t.created_at desc limit 1
+  </select>
+
+  <select id="candidateOriginalSync" resultType="java.util.LinkedHashMap">
+    select s.id,s.media_type,s.filename,s.byte_size from source_document s
+     where s.space=#{space} and s.candidate_id=#{candidate} and s.candidate_id is not null
+     order by s.created_at desc limit 1
+  </select>
+
+  <select id="candidateExists" resultType="int">
+    select 1 from tariff_candidate where space=#{space} and id=#{id}
+  </select>
+
+  <select id="pages" resultType="java.util.LinkedHashMap">
+    select page_number,width,height,method,text_content,anchors::text as anchors
+    from tariff_candidate_page where space=#{space} and candidate_id=#{candidate} order by page_number
+  </select>
+
+  <select id="blocks" resultType="java.util.LinkedHashMap">
+    select block_number,kind,label,text_content,anchors::text as anchors,width,height,(image is not null) as has_image
+    from tariff_candidate_block where space=#{space} and candidate_id=#{candidate} order by block_number
+  </select>
+
+  <select id="streamPageImage" resultMap="binaryStreamMap">
+    select image as value from tariff_candidate_page where space=#{space} and candidate_id=#{candidate} and page_number=#{page}
+  </select>
+
+  <select id="streamBlockImage" resultMap="binaryStreamMap">
+    select image as value from tariff_candidate_block
+    where space=#{space} and candidate_id=#{candidate} and block_number=#{block} and image is not null
+  </select>
+
+  <select id="recent" resultType="java.util.LinkedHashMap">
+    select id,kind,status,filename,byte_size,progress_done,progress_total,diagnostic,candidate_id,
+     created_at,started_at,finished_at,attempts,handoff_status
+    from document_task where space=#{space} order by created_at desc,id limit #{limit}
+  </select>
+
+  <update id="claim">
+    update document_task set status='RUNNING',started_at=coalesce(started_at,now()),attempts=attempts+1,
+     lease_owner=#{owner},lease_expires_at=now()+(#{leaseSeconds}*interval '1 second')
+    where space=#{space} and id=#{id} and status='QUEUED' and not cancel_requested
+  </update>
+
+  <update id="progress">
+    update document_task set progress_done=#{done},progress_total=#{total}
+    where space=#{space} and id=#{id} and status='RUNNING' and lease_owner=#{lease}
+  </update>
+
+  <update id="ready">
+    update document_task set status='READY',candidate_id=#{candidate},progress_done=#{pages},progress_total=#{pages},
+     metrics=#{metrics}::jsonb,finished_at=now(),lease_owner=null,lease_expires_at=null,diagnostic='',
+     handoff_status='PENDING',handoff_error=''
+    where space=#{space} and id=#{id} and status='RUNNING' and lease_owner=#{lease} and not cancel_requested
+  </update>
+
+  <update id="fail">
+    update document_task set status='FAILED',diagnostic=#{reason},metrics=#{metrics}::jsonb,finished_at=now(),
+     lease_owner=null,lease_expires_at=null
+    where space=#{space} and id=#{id} and status='RUNNING' and lease_owner=#{lease}
+  </update>
+
+  <update id="completeCancel">
+    update document_task set status='CANCELLED',finished_at=now(),cancelled_at=coalesce(cancelled_at,now()),
+     lease_owner=null,lease_expires_at=null
+    where space=#{space} and id=#{id} and status='RUNNING' and lease_owner=#{lease}
+  </update>
+
+  <update id="cancelling">
+    update document_task set status='CANCELLED',finished_at=now(),cancelled_at=coalesce(cancelled_at,now()),
+     diagnostic=#{reason},lease_owner=null,lease_expires_at=null
+    where space=#{space} and id=#{id} and status in ('QUEUED','RUNNING')
+  </update>
+
+  <select id="sourceForCandidate" resultType="java.util.UUID">
+    select source_document_id from document_task where space=#{space} and candidate_id=#{candidate}
+    order by created_at desc limit 1
+  </select>
+
+  <select id="taskStatus" resultType="java.lang.String">
+    select status from document_task where space=#{space} and id=#{id}
+  </select>
+
+  <update id="cancelQueued">
+    update document_task set status='CANCELLED',finished_at=now(),cancelled_by=#{actor},cancelled_at=now()
+    where space=#{space} and id=#{id} and status='QUEUED'
+  </update>
+
+  <update id="requestCancel">
+    update document_task set cancel_requested=true,cancelled_by=#{actor}
+    where space=#{space} and id=#{id} and status='RUNNING'
+  </update>
+
+  <select id="cancelRequested" resultType="boolean">
+    select cancel_requested from document_task where space=#{space} and id=#{id}
+  </select>
+
+  <select id="cancelOutsideTenant" resultType="boolean">
+    select cancel_document_task(#{task},#{reason})
+  </select>
+
+  <select id="recover" resultType="int">
+    select recover_document_tasks(#{force})
+  </select>
+
+  <select id="handoffQueue" resultType="java.util.LinkedHashMap">
+    select id,space from document_handoff_queue(#{limit})
+  </select>
+</mapper>

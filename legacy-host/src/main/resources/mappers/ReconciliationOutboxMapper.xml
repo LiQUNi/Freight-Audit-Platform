@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.reconciliation.mapper.ReconciliationOutboxMapper">
+
+  <select id="outboxClaim" affectData="true" flushCache="true" useCache="false" resultType="java.util.LinkedHashMap">
+    select * from audit_claim_reconciliation_outbox(#{owner})
+  </select>
+
+  <select id="outboxClaimedRow" resultType="java.util.LinkedHashMap">
+    select * from reconciliation_outbox where space=#{space} and event_id=#{eventId} and status='SENDING' and lease_owner=#{owner} and lease_until>clock_timestamp()
+  </select>
+
+  <update id="outboxPublished">
+    update reconciliation_outbox set status=case when #{confirmed} then 'SENT' else 'PENDING' end,
+     sent_at=case when #{confirmed} then clock_timestamp() else sent_at end,
+     publish_count=publish_count+case when #{confirmed} then 1 else 0 end,
+     next_attempt_at=clock_timestamp()+make_interval(secs=>least(60,power(2,least(attempts-1,6)))::int),
+     attempts=case when #{confirmed} then 0 else attempts end,lease_owner=null,lease_until=null,last_error_code=#{failure}
+    where space=#{space} and event_id=#{eventId} and status='SENDING' and lease_owner=#{owner} and lease_until>clock_timestamp()
+  </update>
+
+  <select id="outboxSpace" resultType="java.util.LinkedHashMap">
+    select space from audit_message_dispatch(#{eventId},#{dispatchId},#{runId},#{generation})
+  </select>
+
+  <select id="outboxClaimDispatch" affectData="true" flushCache="true" useCache="false" resultType="java.util.LinkedHashMap">
+    select * from audit_claim_reconciliation_dispatch_for(#{owner},#{id})
+  </select>
+
+  <update id="outboxDeferIfReady">
+    update reconciliation_outbox o set status='PENDING',lease_owner=null,lease_until=null,
+     next_attempt_at=greatest(clock_timestamp()+interval '5 seconds',d.available_at),last_error_code='EXECUTION_DEFERRED'
+    from reconciliation_dispatch d where d.space=o.space and d.id=o.dispatch_id
+     and o.space=#{space} and o.event_id=#{eventId} and d.state='READY' and o.status&lt;&gt;'DEAD'
+     and not exists(select 1 from reconciliation_dispatch n where n.space=d.space and n.run_id=d.run_id and n.generation>d.generation)
+  </update>
+
+  <select id="outboxReconcile" affectData="true" flushCache="true" useCache="false" resultType="java.util.LinkedHashMap">
+    select audit_reconcile_reconciliation_outbox(#{backlog}::boolean) as result
+  </select>
+
+  <select id="outboxMetrics" resultType="java.lang.String">
+    select audit_reconciliation_metrics()::text
+  </select>
+</mapper>

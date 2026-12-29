@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.identity.web.mapper.IdentityIdempotencyMapper">
+
+  <select id="find" resultType="java.util.LinkedHashMap">
+    select request_digest,response::text as response from identity_idempotency where idem_key=#{key}
+  </select>
+
+  <insert id="insert">
+    insert into identity_idempotency(idem_key,request_digest,response) values(#{key},#{digest},#{response}::jsonb)
+  </insert>
+</mapper>

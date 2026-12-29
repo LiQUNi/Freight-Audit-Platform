@@ -1,0 +1,801 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.reconciliation.mapper.ParcelRelationMapper">
+
+  <sql id="relationAdjustmentSelect">
+    select a.id,a.state,a.kind,a.shipment_id,a.currency,a.reference_statement,a.reference_line,
+     a.reason,a.target_revision_id,a.source_revision_id,a.resolved_by,a.resolved_at,
+     s.charge_line_id as source_line_id,s.shipment_id as source_shipment,s.original_amount as source_amount,
+     s.fee_code as source_fee,s.original_tracking,sl.external_line_id as source_line,
+     sst.statement_number as source_statement,
+     t.charge_line_id as target_line_id,t.original_amount as target_amount,t.fee_code as target_fee,
+     tl.external_line_id as target_line,tst.statement_number as target_statement,
+     p.id as proposed_revision_id,p.charge_line_id as proposed_line_id,p.original_amount as proposed_amount,
+     p.fee_code as proposed_fee,pl.external_line_id as proposed_line,pst.statement_number as proposed_statement
+    from charge_adjustment a
+    join charge_revision s on s.space=a.space and s.id=a.source_revision_id
+    join charge_line sl on sl.space=s.space and sl.id=s.charge_line_id
+    join carrier_statement sst on sst.space=sl.space and sst.id=sl.statement_id
+    left join charge_revision t on t.space=a.space and t.id=a.target_revision_id
+    left join charge_line tl on tl.space=t.space and tl.id=t.charge_line_id
+    left join carrier_statement tst on tst.space=tl.space and tst.id=tl.statement_id
+    left join lateral (
+     select rc.id,rc.charge_line_id,rc.original_amount,rc.fee_code,rc.shipment_id
+     from charge_line rl
+     join carrier_statement rst on rst.space=rl.space and rst.id=rl.statement_id
+     join charge_revision rc on rc.space=rl.space and rc.charge_line_id=rl.id and rc.line_kind='ORIGINAL'
+     where rl.space=a.space and rst.carrier=sst.carrier
+      and rl.external_line_id=a.reference_line
+      and rst.statement_number=coalesce(a.reference_statement,sst.statement_number)
+      and rc.shipment_id is not null
+     order by rc.revision desc limit 1
+    ) p on true
+    left join charge_line pl on pl.space=a.space and pl.id=p.charge_line_id
+    left join carrier_statement pst on pst.space=pl.space and pst.id=pl.statement_id
+    where a.space=#{space} and a.state in ('PENDING','CONFIRMED','REJECTED') and
+  </sql>
+
+  <select id="relationContracts" resultType="java.util.LinkedHashMap">
+    select carrier,contract,count(*) as versions,min(start_date) as from_date,max(end_date) as through_date
+    from tariff_version where space=#{space} and status='PUBLISHED'
+    group by carrier,contract order by carrier,contract
+  </select>
+
+  <select id="relationPublished" resultType="java.util.LinkedHashMap">
+    select id,start_date,end_date,terms::text as terms
+    from tariff_version where space=#{space} and carrier=#{carrier} and contract=#{contract} and status='PUBLISHED'
+    order by start_date,id
+  </select>
+
+  <select id="relationInputs" resultType="java.util.LinkedHashMap">
+    select i.id,i.dataset_id,i.carrier,i.contract_number,i.status,i.created_at,i.published_at,
+     i.published_run_id,d.name,d.sha256,r.id as run_id,r.status as run_status,r.completed_count,
+     r.chunk_offset,r.total_units,r.error as run_error,r.cancel_requested,
+     (select count(*) from parcel_shipment_revision v where v.space=i.space and v.input_revision_id=i.id) as shipments,
+     (select count(*) from input_charge c where c.space=i.space and c.input_revision_id=i.id) as charges,
+     (select count(*) from charge_assessment a where a.space=i.space and a.run_id=i.published_run_id) as assessments
+    from parcel_input_revision i
+    join dataset d on d.space=i.space and d.id=i.dataset_id
+    left join lateral (
+     select r.id,r.status,r.completed_count,r.chunk_offset,r.total_units,r.error,r.cancel_requested
+     from audit_run r where r.space=i.space and r.input_revision_id=i.id
+     order by r.created_at desc,r.id desc limit 1
+    ) r on true
+    where i.space=#{space} order by i.created_at desc
+  </select>
+
+  <select id="relationInput" resultType="java.util.LinkedHashMap">
+    select i.id,i.dataset_id,i.carrier,i.contract_number,i.status,i.created_at,i.published_at,
+     i.version,i.published_run_id,d.name,d.sha256,d.created_by,
+     r.id as run_id,r.status as run_status,r.rule_version,r.completed_count,r.created_at as run_created_at,
+     r.chunk_offset as run_offset,r.total_units as run_total,r.error as run_error,
+     r.cancel_requested as run_cancel_requested,r.fencing_token as run_generation,
+     r.lease_owner as run_lease_owner,r.lease_expires_at as run_lease_expires_at,
+     r.started_at as run_started_at,r.finished_at as run_finished_at,
+     r.input_digest as run_input_digest,r.implementation_id as run_implementation,
+     p.completed_count as published_count
+    from parcel_input_revision i
+    join dataset d on d.space=i.space and d.id=i.dataset_id
+    left join audit_run p on p.space=i.space and p.id=i.published_run_id
+    left join lateral (
+     select r.id,r.status,r.rule_version,r.completed_count,r.created_at,r.chunk_offset,r.total_units,
+      r.error,r.cancel_requested,r.fencing_token,r.lease_owner,r.lease_expires_at,r.started_at,
+      r.finished_at,r.input_digest,r.implementation_id
+     from audit_run r where r.space=i.space and r.input_revision_id=i.id
+     order by r.created_at desc,r.id desc limit 1
+    ) r on true
+    where i.space=#{space} and i.id=#{input}
+  </select>
+
+  <select id="relationUsedContractsByIds" resultType="java.util.LinkedHashMap">
+    select t.id,t.start_date,t.end_date,t.terms::text as terms from tariff_version t
+    where t.space=#{space} and t.id in
+    <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}::uuid</foreach>
+    order by t.start_date
+  </select>
+
+  <select id="relationUsedContractsByInput" resultType="java.util.LinkedHashMap">
+    select t.id,t.start_date,t.end_date,t.terms::text as terms
+    from tariff_version t
+    where t.space=#{space} and t.id in (
+     select distinct v.tariff_version_id from parcel_shipment_revision v
+     where v.space=#{space} and v.input_revision_id=#{input} and v.tariff_version_id is not null)
+    order by t.start_date
+  </select>
+
+  <select id="relationUsedContractIds" resultType="java.lang.String">
+    select distinct tariff_version_id::text as id from parcel_shipment_revision
+    where space=#{space} and input_revision_id=#{input} and tariff_version_id is not null order by 1
+  </select>
+
+  <select id="relationTotals" resultType="java.util.LinkedHashMap">
+    select
+     (select count(*) from parcel_shipment_revision where space=#{space} and input_revision_id=#{input}) as shipments,
+     (select count(*) from input_charge where space=#{space} and input_revision_id=#{input}) as charges,
+     (select count(*) from charge_assessment where space=#{space} and run_id=#{run}) as assessments,
+     (select count(*) from charge_assessment where space=#{space} and run_id=#{run} and calculation_state='UNRATEABLE') as unrateable,
+     (select count(*) from charge_assessment where space=#{space} and run_id=#{run} and quality='NEEDS_EVIDENCE') as needs_evidence,
+     (select count(*) from charge_assessment where space=#{space} and run_id=#{run} and eligibility='ELIGIBLE') as eligible_count,
+     (select coalesce(sum(amount),0) from expected_charge where space=#{space} and run_id=#{run}) as expected_total,
+     (select coalesce(sum(difference),0) from charge_assessment where space=#{space} and run_id=#{run} and eligibility='ELIGIBLE') as eligible_total,
+     (select coalesce(sum(c.original_amount),0) from charge_assessment a
+       join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
+       join parcel_shipment_revision v on v.space=c.space and v.shipment_id=c.shipment_id and v.input_revision_id=#{input}
+      where a.space=#{space} and a.run_id=#{run} and c.line_kind='ORIGINAL') as billed_total,
+     (select coalesce(sum(a.net_billed),0) from charge_assessment a
+       join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
+       join parcel_shipment_revision v on v.space=c.space and v.shipment_id=c.shipment_id and v.input_revision_id=#{input}
+      where a.space=#{space} and a.run_id=#{run} and c.line_kind='ORIGINAL') as net_billed_total,
+     (select coalesce(sum(difference),0) from charge_assessment where space=#{space} and run_id=#{run} and difference>0) as over_total,
+     (select count(*) from charge_adjustment where space=#{space} and state='CONFIRMED' and shipment_id in
+       (select shipment_id from parcel_shipment_revision where space=#{space} and input_revision_id=#{input})) as confirmed_adjustments
+  </select>
+
+  <select id="relationStoredTotals" resultType="java.util.LinkedHashMap">
+    select statistics::text as statistics,1 as found from audit_run where space=#{space} and id=#{run}
+  </select>
+
+  <select id="relationShipmentPage" resultType="java.util.LinkedHashMap">
+    select v.id as revision_id,v.shipment_id,s.tracking_normalized,v.original_tracking,v.ship_date,v.status,
+     v.remote_authorized,v.scale_grams,v.length_cm,v.width_cm,v.height_cm,v.tariff_version_id,
+     t.start_date,t.end_date,t.terms::text as terms
+    from (
+     select id from parcel_shipment_revision
+     where space=#{space} and input_revision_id=#{input}
+     order by tracking_normalized limit #{limit} offset #{offset}
+    ) page
+    join parcel_shipment_revision v on v.space=#{space} and v.id=page.id
+    join parcel_shipment s on s.space=v.space and s.id=v.shipment_id
+    left join tariff_version t on t.space=v.space and t.id=v.tariff_version_id
+    order by s.tracking_normalized
+  </select>
+
+  <select id="relationRatingPage" resultType="java.util.LinkedHashMap">
+    select v.id as revision_id,v.shipment_id,v.status,v.remote_authorized,
+     v.scale_grams,v.length_cm,v.width_cm,v.height_cm,v.tariff_version_id
+    from parcel_shipment_revision v
+    where v.space=#{space} and v.input_revision_id=#{input}
+    order by v.shipment_id limit #{limit} offset #{offset}
+  </select>
+
+  <select id="relationRatingTariffs" resultType="java.util.LinkedHashMap">
+    select t.id,t.terms::text as terms
+    from tariff_version t
+    where t.space=#{space} and t.id in (
+      select distinct v.tariff_version_id from parcel_shipment_revision v
+      where v.space=#{space} and v.input_revision_id=#{input} and v.tariff_version_id is not null)
+  </select>
+
+  <select id="relationExpectedFor" resultType="java.util.LinkedHashMap">
+    select id,shipment_revision_id,fee_code,amount,formula::text as formula
+    from expected_charge where space=#{space} and run_id=#{run} and shipment_revision_id in
+    <foreach collection="revisions" item="r" open="(" separator="," close=")">#{r}</foreach>
+    order by shipment_revision_id,fee_code
+  </select>
+
+  <select id="relationObligationCharges" resultType="java.util.LinkedHashMap">
+    with input_lines as (
+     select c.charge_line_id,c.id as charge_revision_id,c.shipment_id,c.fee_code,c.line_kind,
+      c.original_amount,c.currency,c.original_tracking,c.revision,
+      l.external_line_id,st.statement_number,st.carrier,c.created_at as charge_created_at
+     from charge_revision c
+     join charge_line l on l.space=c.space and l.id=c.charge_line_id
+     join carrier_statement st on st.space=l.space and st.id=l.statement_id
+     where c.space=#{space} and c.shipment_id in
+      <foreach collection="shipments" item="s" open="(" separator="," close=")">#{s}</foreach>
+      and exists(select 1 from input_charge ic where ic.space=c.space
+       and ic.charge_revision_id=c.id and ic.input_revision_id=#{input})
+    ), history as (
+     select distinct on (c.charge_line_id)
+      c.charge_line_id,c.id as charge_revision_id,c.shipment_id,c.fee_code,c.line_kind,
+      c.original_amount,c.currency,c.original_tracking,c.revision,
+      l.external_line_id,st.statement_number,st.carrier,c.created_at as charge_created_at
+     from charge_revision c
+     join charge_line l on l.space=c.space and l.id=c.charge_line_id
+     join carrier_statement st on st.space=l.space and st.id=l.statement_id
+     where c.space=#{space} and c.shipment_id in
+      <foreach collection="shipments" item="s" open="(" separator="," close=")">#{s}</foreach>
+      and c.line_kind='ORIGINAL'
+     order by c.charge_line_id,c.revision desc
+    )
+    select * from input_lines
+    union all
+    select h.* from history h
+    where not exists(select 1 from input_lines i where i.charge_line_id=h.charge_line_id)
+    order by statement_number,external_line_id
+  </select>
+
+  <select id="relationObligationChargesPage" resultType="java.util.LinkedHashMap">
+    with page as materialized (select shipment_id from parcel_shipment_revision
+     where space=#{space} and input_revision_id=#{input} order by shipment_id limit #{limit} offset #{offset}),
+    input_lines as (
+     select c.charge_line_id,c.id as charge_revision_id,c.shipment_id,c.fee_code,c.line_kind,
+      c.original_amount,c.currency,c.original_tracking,c.revision,
+      l.external_line_id,st.statement_number,st.carrier,c.created_at as charge_created_at
+     from charge_revision c
+     join charge_line l on l.space=c.space and l.id=c.charge_line_id
+     join carrier_statement st on st.space=l.space and st.id=l.statement_id
+     where c.space=#{space} and c.shipment_id in (select shipment_id from page)
+      and exists(select 1 from input_charge ic where ic.space=c.space
+       and ic.charge_revision_id=c.id and ic.input_revision_id=#{input})
+    ), history as (
+     select distinct on (c.charge_line_id)
+      c.charge_line_id,c.id as charge_revision_id,c.shipment_id,c.fee_code,c.line_kind,
+      c.original_amount,c.currency,c.original_tracking,c.revision,
+      l.external_line_id,st.statement_number,st.carrier,c.created_at as charge_created_at
+     from charge_revision c
+     join charge_line l on l.space=c.space and l.id=c.charge_line_id
+     join carrier_statement st on st.space=l.space and st.id=l.statement_id
+     where c.space=#{space} and c.shipment_id in (select shipment_id from page) and c.line_kind='ORIGINAL'
+     order by c.charge_line_id,c.revision desc
+    )
+    select * from input_lines
+    union all
+    select h.* from history h
+    where not exists(select 1 from input_lines i where i.charge_line_id=h.charge_line_id)
+    order by statement_number,external_line_id
+  </select>
+
+  <select id="relationAssessmentsByExpected" resultType="java.util.LinkedHashMap">
+    with targets as materialized (
+     select e.id from expected_charge e where e.space=#{space} and e.run_id=#{run} and e.shipment_revision_id in
+      <foreach collection="revisions" item="r" open="(" separator="," close=")">#{r}</foreach>
+    )
+    select a.id,a.charge_revision_id,a.expected_charge_id,a.calculation_state,a.quality,a.conclusion,
+     a.eligibility,a.currency,a.net_billed,a.difference,e.fee_code as expected_fee,
+     c.shipment_id as charge_shipment,c.fee_code as charge_fee
+    from targets t
+    cross join lateral (
+     select x.* from charge_assessment x
+     where x.space=#{space} and x.run_id=#{run} and x.expected_charge_id=t.id offset 0
+    ) a
+    left join expected_charge e on e.space=a.space and e.id=a.expected_charge_id
+    left join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
+    order by a.id
+  </select>
+
+  <select id="relationAssessmentsByCharge" resultType="java.util.LinkedHashMap">
+    with targets as materialized (
+     select c.id from charge_revision c where c.space=#{space} and (c.shipment_id in
+      <foreach collection="charges" item="s" open="(" separator="," close=")">#{s}</foreach>)
+    )
+    select a.id,a.charge_revision_id,a.expected_charge_id,a.calculation_state,a.quality,a.conclusion,
+     a.eligibility,a.currency,a.net_billed,a.difference,e.fee_code as expected_fee,
+     c.shipment_id as charge_shipment,c.fee_code as charge_fee
+    from targets t
+    cross join lateral (
+     select x.* from charge_assessment x
+     where x.space=#{space} and x.run_id=#{run} and x.charge_revision_id=t.id offset 0
+    ) a
+    left join expected_charge e on e.space=a.space and e.id=a.expected_charge_id
+    left join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
+    order by a.id
+  </select>
+
+  <select id="relationFindingsFor" resultType="java.util.LinkedHashMap">
+    select assessment_id,code,reason,evidence_status from charge_finding
+    where space=#{space} and assessment_id in
+    <foreach collection="assessments" item="a" open="(" separator="," close=")">#{a}</foreach>
+    order by code
+  </select>
+
+  <select id="relationAssessmentsForCharges" resultType="java.util.LinkedHashMap">
+    select a.id,a.charge_revision_id,a.expected_charge_id,a.calculation_state,a.quality,a.conclusion,
+     a.eligibility,a.currency,a.net_billed,a.difference,e.fee_code as expected_fee,
+     c.shipment_id as charge_shipment,c.fee_code as charge_fee
+    from charge_assessment a
+    left join expected_charge e on e.space=a.space and e.id=a.expected_charge_id
+    left join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
+    where a.space=#{space} and a.run_id=#{run} and a.charge_revision_id in
+    <foreach collection="charges" item="c" open="(" separator="," close=")">#{c}</foreach>
+    order by a.id
+  </select>
+
+  <select id="relationUnmatchedCharges" resultType="java.util.LinkedHashMap">
+    select c.id as charge_revision_id,c.fee_code,c.line_kind,c.original_amount,c.currency,
+     l.external_line_id,st.statement_number
+    from charge_revision c
+    join input_charge ic on ic.space=c.space and ic.charge_revision_id=c.id and ic.input_revision_id=#{input}
+    join charge_line l on l.space=c.space and l.id=c.charge_line_id
+    join carrier_statement st on st.space=l.space and st.id=l.statement_id
+    where c.space=#{space} and c.shipment_id is null
+    order by st.statement_number,l.external_line_id
+  </select>
+
+  <select id="relationAdjustmentsDirect" resultType="java.util.LinkedHashMap">
+    <include refid="relationAdjustmentSelect"/>
+    a.shipment_id in
+    <foreach collection="shipments" item="s" open="(" separator="," close=")">#{s}</foreach>
+    order by sst.statement_number,sl.external_line_id
+  </select>
+
+  <select id="relationAdjustmentsPending" resultType="java.util.LinkedHashMap">
+    <include refid="relationAdjustmentSelect"/>
+    a.shipment_id is null and p.shipment_id in
+    <foreach collection="shipments" item="s" open="(" separator="," close=")">#{s}</foreach>
+    order by sst.statement_number,sl.external_line_id
+  </select>
+
+  <select id="relationDuplicateReviews" resultType="java.util.LinkedHashMap">
+    select charge_line_id,canonical_line_id,state,reason,reviewed_by,created_at
+    from charge_duplicate_review where space=#{space} and charge_line_id in
+    <foreach collection="lines" item="l" open="(" separator="," close=")">#{l}</foreach>
+  </select>
+
+  <select id="relationAdjustment" resultType="java.util.LinkedHashMap">
+    select a.id,a.state,a.kind,a.currency,a.shipment_id,a.reference_statement,a.reference_line,a.reason,
+     a.source_revision_id,a.target_revision_id,a.resolved_by,a.resolved_at,
+     s.charge_line_id as source_line_id,s.shipment_id as source_shipment,s.original_amount as source_amount,
+     s.fee_code as source_fee,s.original_tracking,s.line_kind as source_kind,
+     sl.external_line_id as source_line,sst.statement_number as source_statement,sst.carrier
+    from charge_adjustment a
+    join charge_revision s on s.space=a.space and s.id=a.source_revision_id
+    join charge_line sl on sl.space=s.space and sl.id=s.charge_line_id
+    join carrier_statement sst on sst.space=sl.space and sst.id=sl.statement_id
+    where a.space=#{space} and a.id=#{id}
+  </select>
+
+  <select id="relationResolveOriginal" resultType="java.util.LinkedHashMap">
+    select rc.id,rc.charge_line_id,rc.revision,rc.shipment_id,rc.currency,rc.fee_code,rc.original_amount,rc.line_kind
+    from carrier_statement rst
+    join charge_line rl on rl.space=rst.space and rl.statement_id=rst.id
+    join charge_revision rc on rc.space=rl.space and rc.charge_line_id=rl.id and rc.line_kind='ORIGINAL'
+    where rst.space=#{space} and rst.carrier=#{carrier} and rst.statement_number=#{statement} and rl.external_line_id=#{line}
+    order by rc.revision desc limit 1
+  </select>
+
+  <select id="relationRevision" resultType="java.util.LinkedHashMap">
+    select id,charge_line_id,revision,shipment_id,original_tracking,fee_code,line_kind,currency,
+     original_amount,reported_grams,source_document_id,source_anchor,origin,confirmed
+    from charge_revision where space=#{space} and id=#{revision}
+  </select>
+
+  <select id="relationRevisionRow" resultType="java.util.LinkedHashMap">
+    select id,charge_line_id,revision,shipment_id,original_tracking,fee_code,line_kind,currency,
+     original_amount,reported_grams,source_document_id,source_anchor,origin,confirmed
+    from charge_revision where space=#{space} and charge_line_id=#{line} order by revision desc limit 1
+  </select>
+
+  <select id="relationLockAdjustment" resultType="java.util.LinkedHashMap">
+    select id,state,target_revision_id,source_revision_id,shipment_id,currency,kind
+    from charge_adjustment where space=#{space} and id=#{id} for update
+  </select>
+
+  <select id="relationLockChargeLine" resultType="java.util.UUID">
+    select id from charge_line where space=#{space} and id=#{line} for update
+  </select>
+
+  <select id="relationConfirmedNet" resultType="java.math.BigDecimal">
+    select coalesce(sum(s.original_amount),0) from charge_adjustment a
+    join charge_revision s on s.space=a.space and s.id=a.source_revision_id
+    where a.space=#{space} and a.state='CONFIRMED' and a.target_revision_id in
+     (select id from charge_revision where space=#{space} and charge_line_id=#{line})
+  </select>
+
+  <update id="relationConfirmAdjustment">
+    update charge_adjustment set target_revision_id=#{targetRevision},shipment_id=#{shipment},state='CONFIRMED',
+     reason=case when #{reason}='' then reason else reason||E'\n处理：'||#{reason} end,
+     resolved_by=#{actor},resolved_at=now(),version=version+1
+    where space=#{space} and id=#{id} and state='PENDING'
+  </update>
+
+  <update id="relationRejectAdjustment">
+    update charge_adjustment set state='REJECTED',
+     reason=reason||E'\n处理：'||#{reason},resolved_by=#{actor},resolved_at=now(),version=version+1
+    where space=#{space} and id=#{id} and state='PENDING'
+  </update>
+
+  <select id="relationOldRevision" resultType="java.util.LinkedHashMap">
+    select * from charge_revision where space=#{space} and id=#{id}
+  </select>
+
+  <insert id="relationInsertRevision">
+    insert into charge_revision(id,space,charge_line_id,revision,shipment_id,original_tracking,fee_code,
+     line_kind,currency,original_amount,reported_grams,source_document_id,source_anchor,origin,confirmed)
+    values(#{id},#{space},#{line},#{revision},#{shipment},#{tracking},#{fee},#{kind},#{currency},#{amount},
+     #{grams},#{document},#{anchor},#{origin},#{confirmed})
+  </insert>
+
+  <update id="relationMovePendingAdjustments">
+    update charge_adjustment set source_revision_id=#{newRevision} where space=#{space} and source_revision_id=#{oldRevision} and state='PENDING'
+  </update>
+
+  <select id="relationInputsForShipment" resultType="java.util.UUID">
+    select distinct input_revision_id from parcel_shipment_revision
+    where space=#{space} and shipment_id in
+    <foreach collection="shipments" item="s" open="(" separator="," close=")">#{s}</foreach>
+  </select>
+
+  <select id="relationDuplicateCandidates" resultType="java.util.LinkedHashMap">
+    select * from (
+     select distinct on (c.charge_line_id)
+      c.charge_line_id,c.id as charge_revision_id,c.original_amount,c.currency,c.revision,
+      l.external_line_id,st.statement_number,c.created_at as charge_created_at
+     from charge_revision c
+     join charge_line l on l.space=c.space and l.id=c.charge_line_id
+     join carrier_statement st on st.space=l.space and st.id=l.statement_id
+     where c.space=#{space} and c.shipment_id=#{shipment} and c.line_kind='ORIGINAL' and upper(c.fee_code)=#{fee}
+     order by c.charge_line_id,c.revision desc
+    ) t order by charge_created_at,statement_number,external_line_id,charge_line_id
+  </select>
+
+  <select id="relationDuplicateReview" resultType="java.util.LinkedHashMap">
+    select charge_line_id,canonical_line_id,state,reason,reviewed_by,created_at
+    from charge_duplicate_review where space=#{space} and charge_line_id=#{line}
+  </select>
+
+  <insert id="relationInsertDuplicateReview">
+    insert into charge_duplicate_review(id,space,charge_line_id,canonical_line_id,state,reason,reviewed_by)
+    values(#{id},#{space},#{line},#{canonical},#{state},#{reason},#{actor}) on conflict(space,charge_line_id) do nothing
+  </insert>
+
+  <select id="relationDatasetId" resultType="java.util.UUID">
+    select id from dataset where space=#{space} and kind=#{kind} and sha256=#{sha}
+  </select>
+
+  <insert id="relationInsertDataset">
+    insert into dataset(id,name,kind,sha256,body,created_by,space) values(#{id},#{name},#{kind},#{sha},#{body}::jsonb,#{actor},#{space}) on conflict(space,kind,sha256) do nothing
+  </insert>
+
+  <select id="relationInputForDataset" resultType="java.util.UUID">
+    select id from parcel_input_revision where space=#{space} and dataset_id=#{dataset}
+  </select>
+
+  <insert id="relationInsertInput">
+    insert into parcel_input_revision(id,space,dataset_id,carrier,contract_number,route,service,currency,origin,created_by)
+    values(#{id},#{space},#{dataset},#{carrier},#{contract},'CN-US','STANDARD_PARCEL','CNY','FILE',#{actor})
+  </insert>
+
+  <select id="relationLatestInput" resultType="java.util.UUID">
+    select id from parcel_input_revision where space=#{space} and carrier=#{carrier} and contract_number=#{contract} and status='PUBLISHED'
+    order by published_at desc,id desc limit 1
+  </select>
+
+  <insert id="relationCopyShipmentRevisions">
+    insert into parcel_shipment_revision(id,space,input_revision_id,shipment_id,tracking_normalized,
+     original_tracking,ship_date,scale_grams,length_cm,width_cm,height_cm,mass_unit,dimension_unit,
+     remote_authorized,status,source_document_id,source_anchor,origin,tariff_version_id)
+    select gen_random_uuid(),space,#{target},shipment_id,tracking_normalized,original_tracking,ship_date,scale_grams,
+     length_cm,width_cm,height_cm,mass_unit,dimension_unit,remote_authorized,status,source_document_id,
+     source_anchor,origin,tariff_version_id
+    from parcel_shipment_revision where space=#{space} and input_revision_id=#{source}
+  </insert>
+
+  <select id="relationSourceDocument" resultType="java.util.UUID">
+    select id from source_document where space=#{space} and kind=#{kind} and sha256=#{sha} and content is not null
+  </select>
+
+  <insert id="relationInsertSourceDocument">
+    insert into source_document(id,space,kind,sha256,media_type,filename,byte_size,uploaded_by,content)
+    values(#{id},#{space},#{kind},#{sha},#{media},#{filename},#{size},#{actor},#{content})
+  </insert>
+
+  <select id="relationActiveRun" resultType="java.util.UUID">
+    select id from audit_run where space=#{space} and input_revision_id=#{input} and status in ('QUEUED','RUNNING')
+    order by created_at desc limit 1
+  </select>
+
+  <select id="relationLatestRun" resultType="java.util.UUID">
+    select id from audit_run where space=#{space} and input_revision_id=#{input} order by created_at desc,id desc limit 1
+  </select>
+
+  <select id="relationShipmentCount" resultType="int">
+    select count(*) from parcel_shipment_revision where space=#{space} and input_revision_id=#{input}
+  </select>
+
+  <select id="relationStartRun" resultType="java.util.UUID">
+    insert into audit_run(id,dataset_id,status,rule_version,as_of_date,initiated_by,space,input_revision_id,
+     input_digest,implementation_id,total_units,request_actor,request_organization_role,request_kind)
+    values(#{id},#{dataset},'QUEUED',#{ruleVersion},#{asOf},#{actor},#{space},#{input},#{inputDigest},#{implementation},#{totalUnits},#{requestActor},#{requestRole},#{kind})
+    on conflict(space,input_revision_id) where input_revision_id is not null
+     and status in ('QUEUED','RUNNING') do nothing returning id
+  </select>
+
+  <select id="relationLockInput" resultType="java.util.UUID">
+    select id from parcel_input_revision where space=#{space} and id=#{input} for update
+  </select>
+
+  <update id="relationSetInputManifest">
+    update audit_run set input_manifest=#{manifest}::jsonb where space=#{space} and id=#{run} and status='QUEUED' and input_manifest is null
+  </update>
+
+  <select id="relationManifest" resultType="java.lang.String">
+    select audit_reconciliation_manifest(#{space},#{input})::text
+  </select>
+
+  <select id="relationLockResources" affectData="true" flushCache="true" useCache="false" resultType="java.util.LinkedHashMap">
+    select audit_lock_reconciliation_resources(#{space},#{resources}::jsonb) as locked
+  </select>
+
+  <select id="relationRun" resultType="java.util.LinkedHashMap">
+    select r.id,r.input_revision_id,r.status,r.chunk_offset,r.total_units,r.fencing_token,r.lease_owner,
+     r.lease_expires_at,r.cancel_requested,r.error,r.input_digest,r.implementation_id,r.input_manifest::text,
+     r.request_actor,r.request_organization_role,r.request_kind,r.created_at,
+     r.started_at,r.finished_at,i.dataset_id,i.carrier,i.contract_number,d.sha256 as dataset_sha
+    from audit_run r join parcel_input_revision i on i.space=r.space and i.id=r.input_revision_id
+    join dataset d on d.space=i.space and d.id=i.dataset_id
+    where r.space=#{space} and r.id=#{run}
+  </select>
+
+  <select id="relationLockRun" resultType="java.util.LinkedHashMap">
+    select id,status,cancel_requested,fencing_token,chunk_offset,total_units,input_digest,
+     lease_owner,lease_expires_at,lease_expires_at>clock_timestamp() as lease_valid,
+     input_manifest->>'digest' as manifest_digest
+    from audit_run where space=#{space} and id=#{run} for update
+  </select>
+
+  <select id="relationClaim" resultType="java.util.LinkedHashMap">
+    update audit_run set status='RUNNING',fencing_token=fencing_token+1,lease_owner=#{owner},
+     lease_expires_at=clock_timestamp()+(#{leaseSeconds}*interval '1 second'),started_at=coalesce(started_at,now()),error=null,
+     request_actor=#{actor},request_organization_role=#{role},request_kind=coalesce(#{requestedKind}::text,request_kind),finished_at=null
+    where space=#{space} and id=#{run} and input_revision_id is not null
+     and (status in ('QUEUED','INTERRUPTED','FAILED')
+       or (status='RUNNING' and (lease_expires_at is null or lease_expires_at&lt;clock_timestamp())))
+    returning fencing_token,chunk_offset,total_units,input_manifest->>'digest' as manifest_digest,request_kind
+  </select>
+
+  <select id="relationAlignDispatchClaim" affectData="true" flushCache="true" useCache="false" resultType="java.lang.Boolean">
+    select audit_align_reconciliation_dispatch_claim(#{run},#{leaseSeconds})
+  </select>
+
+  <update id="relationCommitChunk">
+    update audit_run set chunk_offset=#{offset},completed_count=#{completed},lease_expires_at=clock_timestamp()+(#{leaseSeconds}*interval '1 second')
+    where space=#{space} and id=#{run} and status='RUNNING' and fencing_token=#{token} and lease_owner=#{owner}
+     and lease_expires_at>clock_timestamp() and chunk_offset&lt;=#{offset} and #{offset}>=0 and #{offset}&lt;=total_units
+  </update>
+
+  <update id="relationCancelConfirmed">
+    update audit_run set status='CANCELLED',cancel_requested=true,cancelled_at=now(),finished_at=now(),
+     lease_owner=null,lease_expires_at=null,error=#{message}
+    where space=#{space} and id=#{run} and status='RUNNING' and fencing_token=#{token} and lease_owner=#{owner}
+     and lease_expires_at>clock_timestamp() and cancel_requested
+  </update>
+
+  <update id="relationFailRun">
+    update audit_run set status='FAILED',error=#{reason},finished_at=now(),lease_owner=null,lease_expires_at=null
+    where space=#{space} and id=#{run} and status='RUNNING' and fencing_token=#{token} and lease_owner=#{owner}
+     and lease_expires_at>clock_timestamp()
+  </update>
+
+  <update id="relationRejectQueued">
+    update audit_run set status='FAILED',finished_at=now(),
+     error='AUTHORIZATION_REVOKED：复算请求者权限已撤销，请授权用户重新提交'
+    where space=#{space} and id=#{run} and input_revision_id=#{input} and status='QUEUED'
+     and request_actor=#{actor} and lease_owner is null
+  </update>
+
+  <update id="relationCompleteRun">
+    update audit_run set status='COMPLETED',completed_count=#{completed},statistics=#{statistics}::jsonb,finished_at=now(),
+     lease_owner=null,lease_expires_at=null,chunk_offset=total_units,error=null
+    where space=#{space} and id=#{run} and status='RUNNING' and fencing_token=#{token} and lease_owner=#{owner}
+     and lease_expires_at>clock_timestamp() and not cancel_requested
+     and input_revision_id=#{input} and chunk_offset=total_units and total_units=#{completed}
+     and total_units=(select count(*) from parcel_shipment_revision v where v.space=audit_run.space
+        and v.input_revision_id=audit_run.input_revision_id)
+  </update>
+
+  <update id="relationPublishInput">
+    update parcel_input_revision set status='PUBLISHED',published_at=coalesce(published_at,now()),published_run_id=#{run}
+    where space=#{space} and id=#{input}
+  </update>
+
+  <select id="relationCancelRunLock" resultType="java.util.LinkedHashMap">
+    select status,cancel_requested from audit_run where space=#{space} and id=#{run} for update
+  </select>
+
+  <update id="relationRequestCancel">
+    update audit_run set cancel_requested=true where space=#{space} and id=#{run}
+  </update>
+
+  <update id="relationCancelRun">
+    update audit_run set status='CANCELLED',cancel_requested=true,cancelled_at=now(),finished_at=now(),
+     error='用户取消，未发布任何结果'
+    where space=#{space} and id=#{run}
+  </update>
+
+  <select id="relationResultDigest" resultType="java.lang.String">
+    select md5(
+      coalesce((select string_agg('E|'||shipment_revision_id||'|'||fee_code||'|'||amount,',' order by shipment_revision_id,fee_code)
+        from expected_charge where space=#{space} and run_id=#{run}),'')||'#'||
+      coalesce((select string_agg('A|'||coalesce(charge_revision_id::text,'-')||'|'||calculation_state||'|'||quality||'|'
+        ||conclusion||'|'||eligibility||'|'||coalesce(net_billed::text,'-')||'|'||coalesce(difference::text,'-'),
+        ',' order by coalesce(charge_revision_id::text,'-'),calculation_state,conclusion,quality) from charge_assessment where space=#{space} and run_id=#{run}),''))
+  </select>
+
+  <select id="relationOpenRuns" resultType="java.util.LinkedHashMap">
+    select id,space from audit_open_runs()
+  </select>
+
+  <select id="relationLockExpiredRun" resultType="java.util.UUID">
+    select id from audit_run where space=#{space} and id=#{id} and input_revision_id is not null
+     and status='RUNNING' and (lease_expires_at is null or lease_expires_at&lt;clock_timestamp())
+    for update skip locked
+  </select>
+
+  <update id="relationRecoverCancel">
+    update audit_run set status='CANCELLED',cancelled_at=now(),finished_at=now(),
+     lease_owner=null,lease_expires_at=null,error='运行中收到取消请求，已停止且未发布半批结果'
+    where space=#{space} and id=#{id} and input_revision_id is not null and status='RUNNING' and cancel_requested
+  </update>
+
+  <update id="relationRecoverInterrupted">
+    update audit_run set status='INTERRUPTED',error='进程中断，检查点已保留，可从上次提交继续复算',
+     lease_owner=null,lease_expires_at=null
+    where space=#{space} and id=#{id} and input_revision_id is not null and status='RUNNING'
+     and (lease_expires_at is null or lease_expires_at&lt;clock_timestamp())
+  </update>
+
+  <select id="relationFindShipment" resultType="java.util.UUID">
+    select id from parcel_shipment where space=#{space} and carrier=#{carrier} and tracking_normalized=#{normalized}
+  </select>
+
+  <insert id="relationInsertShipment">
+    insert into parcel_shipment(id,space,carrier,tracking_normalized) values(#{id},#{space},#{carrier},#{normalized}) on conflict(space,carrier,tracking_normalized) do nothing
+  </insert>
+
+  <select id="relationFindStatement" resultType="java.util.UUID">
+    select id from carrier_statement where space=#{space} and carrier=#{carrier} and statement_number=#{number}
+  </select>
+
+  <insert id="relationInsertStatement">
+    insert into carrier_statement(id,space,carrier,statement_number) values(#{id},#{space},#{carrier},#{number}) on conflict(space,carrier,statement_number) do nothing
+  </insert>
+
+  <select id="relationFindChargeLine" resultType="java.util.UUID">
+    select id from charge_line where space=#{space} and statement_id=#{statement} and external_line_id=#{externalLine}
+  </select>
+
+  <insert id="relationInsertChargeLine">
+    insert into charge_line(id,space,statement_id,external_line_id,identity_status) values(#{id},#{space},#{statement},#{externalLine},'CONFIRMED')
+  </insert>
+
+  <select id="relationLatestCharge" resultType="java.util.LinkedHashMap">
+    select id,fee_code,line_kind,original_amount,currency,shipment_id
+    from charge_revision where space=#{space} and charge_line_id=#{line} order by revision desc limit 1
+  </select>
+
+  <insert id="relationInsertChargeRevision">
+    insert into charge_revision(id,space,charge_line_id,revision,shipment_id,original_tracking,fee_code,line_kind,
+     currency,original_amount,source_document_id,source_anchor,origin,confirmed)
+    values(#{id},#{space},#{line},#{revision},#{shipment},#{tracking},#{fee},#{kind},#{currency},#{amount},#{document},#{anchor},'FILE',true)
+  </insert>
+
+  <insert id="relationInsertInputCharge">
+    insert into input_charge(space,input_revision_id,charge_revision_id) values(#{space},#{input},#{charge}) on conflict do nothing
+  </insert>
+
+  <insert id="relationInsertPendingAdjustment">
+    insert into charge_adjustment(id,space,source_revision_id,target_revision_id,kind,target_kind,shipment_id,
+     currency,state,reason,reference_statement,reference_line)
+    values(#{id},#{space},#{source},null,#{kind},'ORIGINAL',#{shipment},#{currency},'PENDING',#{reason},#{referenceStatement},#{referenceLine})
+    on conflict(space,source_revision_id) do nothing
+  </insert>
+
+  <insert id="relationInsertExpected">
+    insert into expected_charge(id,space,run_id,shipment_revision_id,tariff_version_id,fee_code,currency,amount,formula)
+    values(#{id},#{space},#{run},#{revision},#{tariff},#{fee},'CNY',#{amount},#{formula}::jsonb)
+  </insert>
+
+  <insert id="relationInsertAssessment">
+    insert into charge_assessment(id,space,run_id,expected_charge_id,charge_revision_id,calculation_state,quality,
+     conclusion,eligibility,currency,net_billed,difference)
+    values(#{id},#{space},#{run},#{expected},#{charge},#{calculation},#{quality},#{conclusion},#{eligibility},#{currency},#{net},#{difference})
+  </insert>
+
+  <insert id="relationInsertFinding">
+    insert into charge_finding(id,space,assessment_id,code,reason,evidence_status) values(#{id},#{space},#{assessment},#{code},#{reason},#{evidence})
+  </insert>
+
+  <insert id="relationEvent">
+    insert into audit_event(actor,action,resource_id,detail,space) values(#{actor},#{action},#{resource},#{detail}::jsonb,#{space})
+  </insert>
+
+  <select id="relationShipmentIds" resultType="java.util.LinkedHashMap">
+    select id,tracking_normalized from parcel_shipment where space=#{space} and carrier=#{carrier}
+    and tracking_normalized in
+    <foreach collection="values" item="v" open="(" separator="," close=")">#{v}</foreach>
+  </select>
+
+  <insert id="relationInsertShipments">
+    insert into parcel_shipment(id,space,carrier,tracking_normalized) values
+    <foreach collection="rows" item="r" separator=",">
+      (#{r.id},#{r.space},#{r.carrier},#{r.normalized})
+    </foreach>
+    on conflict(space,carrier,tracking_normalized) do nothing
+  </insert>
+
+  <insert id="relationInsertShipmentRevisions">
+    insert into parcel_shipment_revision(id,space,input_revision_id,shipment_id,tracking_normalized,
+     original_tracking,ship_date,scale_grams,length_cm,width_cm,height_cm,mass_unit,dimension_unit,
+     remote_authorized,status,source_document_id,source_anchor,origin,tariff_version_id) values
+    <foreach collection="rows" item="r" separator=",">
+      (#{r.id},#{r.space},#{r.input},#{r.shipment},#{r.trackingNormalized},#{r.originalTracking},#{r.shipDate},
+       #{r.scaleGrams},#{r.lengthCm},#{r.widthCm},#{r.heightCm},'g','cm',#{r.remoteAuthorized},#{r.status},
+       #{r.sourceDocument},#{r.anchor},'FILE',#{r.tariffVersionId})
+    </foreach>
+  </insert>
+
+  <select id="relationStatementIds" resultType="java.util.LinkedHashMap">
+    select id,statement_number from carrier_statement where space=#{space} and carrier=#{carrier}
+    and statement_number in
+    <foreach collection="values" item="v" open="(" separator="," close=")">#{v}</foreach>
+  </select>
+
+  <insert id="relationInsertStatements">
+    insert into carrier_statement(id,space,carrier,statement_number) values
+    <foreach collection="rows" item="r" separator=",">
+      (#{r.id},#{r.space},#{r.carrier},#{r.number})
+    </foreach>
+    on conflict(space,carrier,statement_number) do nothing
+  </insert>
+
+  <select id="relationChargeLineIds" resultType="java.util.LinkedHashMap">
+    select c.id,c.statement_id,c.external_line_id
+    from charge_line c
+    where c.space=#{space} and (c.statement_id,c.external_line_id) in
+    <foreach collection="pairs" item="p" open="(" separator="," close=")">(#{p.statementId},#{p.externalLineId})</foreach>
+  </select>
+
+  <insert id="relationInsertChargeLines">
+    insert into charge_line(id,space,statement_id,external_line_id,identity_status) values
+    <foreach collection="rows" item="r" separator=",">
+      (#{r.id},#{r.space},#{r.statement},#{r.externalLine},'CONFIRMED')
+    </foreach>
+    on conflict do nothing
+  </insert>
+
+  <select id="relationLatestCharges" resultType="java.util.LinkedHashMap">
+    select distinct on (charge_line_id)
+     id,charge_line_id,revision,fee_code,line_kind,original_amount,shipment_id,currency
+    from charge_revision where space=#{space} and charge_line_id in
+    <foreach collection="lines" item="l" open="(" separator="," close=")">#{l}</foreach>
+    order by charge_line_id,revision desc
+  </select>
+
+  <insert id="relationInsertChargeRevisions">
+    insert into charge_revision(id,space,charge_line_id,revision,shipment_id,original_tracking,fee_code,line_kind,
+     currency,original_amount,source_document_id,source_anchor,origin,confirmed) values
+    <foreach collection="rows" item="r" separator=",">
+      (#{r.id},#{r.space},#{r.line},#{r.revision},#{r.shipment},#{r.tracking},#{r.fee},#{r.kind},#{r.currency},#{r.amount},#{r.document},#{r.anchor},'FILE',true)
+    </foreach>
+  </insert>
+
+  <insert id="relationInsertInputCharges">
+    insert into input_charge(space,input_revision_id,charge_revision_id) values
+    <foreach collection="rows" item="r" separator=",">
+      (#{r.space},#{r.input},#{r.charge})
+    </foreach>
+    on conflict do nothing
+  </insert>
+
+  <insert id="relationInsertPendingAdjustments">
+    insert into charge_adjustment(id,space,source_revision_id,target_revision_id,kind,target_kind,shipment_id,
+     currency,state,reason,reference_statement,reference_line) values
+    <foreach collection="rows" item="r" separator=",">
+      (#{r.id},#{r.space},#{r.source},null,#{r.kind},'ORIGINAL',#{r.shipment},#{r.currency},'PENDING',#{r.reason},#{r.referenceStatement},#{r.referenceLine})
+    </foreach>
+    on conflict(space,source_revision_id) do nothing
+  </insert>
+
+  <insert id="relationInsertExpectedBatch">
+    insert into expected_charge(id,space,run_id,shipment_revision_id,tariff_version_id,fee_code,currency,amount,formula) values
+    <foreach collection="rows" item="r" separator=",">
+      (#{r.id},#{r.space},#{r.run},#{r.revision},#{r.tariff},#{r.fee},'CNY',#{r.amount},#{r.formula}::jsonb)
+    </foreach>
+  </insert>
+
+  <insert id="relationInsertAssessments">
+    insert into charge_assessment(id,space,run_id,expected_charge_id,charge_revision_id,calculation_state,quality,
+     conclusion,eligibility,currency,net_billed,difference) values
+    <foreach collection="rows" item="r" separator=",">
+      (#{r.id},#{r.space},#{r.run},#{r.expected},#{r.charge},#{r.calculation},#{r.quality},#{r.conclusion},#{r.eligibility},#{r.currency},#{r.net},#{r.difference})
+    </foreach>
+  </insert>
+
+  <insert id="relationInsertFindings">
+    insert into charge_finding(id,space,assessment_id,code,reason,evidence_status) values
+    <foreach collection="rows" item="r" separator=",">
+      (#{r.id},#{r.space},#{r.assessment},#{r.code},#{r.reason},#{r.evidence})
+    </foreach>
+  </insert>
+</mapper>

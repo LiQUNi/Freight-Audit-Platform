@@ -79,7 +79,7 @@ class TariffRateAttachmentTest {
         try{
             var admin=new JdbcTemplate(scope.owner());
             var alice=DocumentTaskTest.login(scope.access(),"d08a_alice");
-            var repository=new TariffRateAttachmentRepository(scope.jdbc(),scope.tx());
+            var repository=new TariffRateAttachmentRepository(scope.mappers().rateAttachments(),scope.tx());
             var service=new TariffRateAttachmentService(repository,scope.parser(),scope.access());
             byte[] bytes=workbook("28.00");
             Files.createDirectories(java.nio.file.Path.of("reports/r4/R4-03-03"));
@@ -139,7 +139,7 @@ class TariffRateAttachmentTest {
         try{
             var admin=new JdbcTemplate(scope.owner());
             var alice=DocumentTaskTest.login(scope.access(),"d08b_alice");
-            var repository=new TariffRateAttachmentRepository(scope.jdbc(),scope.tx());
+            var repository=new TariffRateAttachmentRepository(scope.mappers().rateAttachments(),scope.tx());
             var service=new TariffRateAttachmentService(repository,scope.parser(),scope.access());
             var terms=terms(null,LocalDate.of(2026,1,1),LocalDate.of(2026,6,30),2800);
             UUID version=scope.contracts().draft(alice,UUID.randomUUID(),terms,write(terms.toJson()));

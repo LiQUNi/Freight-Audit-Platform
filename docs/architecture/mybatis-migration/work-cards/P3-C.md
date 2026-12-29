@@ -1,0 +1,41 @@
+# 工作卡 P3-C 源事实集合批量、闭包与已发布结果验证
+
+- 阶段/批次ID、状态：P3 / P3-C；**PASSED**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「完整授权02，03阶段开发，进行完02阶段后自动继续进行03开发，03完成后停止」。含 P3 各批及门禁后逐文件本地提交；push/merge/tag/release、真实实例部署、真实外发、付费模型、用户 8086/8087 与在用库操作**未**授权。
+- 分支/base HEAD：`v3/mybatis-migration` / `360dec2`（P3-B 本地提交）。用户保护未提交内容 `docs/v3/ledger.md`(M)、`docs/v3/handoff/mybatis-migration-audit.md`(??) 不覆盖、不暂存、不清理。
+- 阶段前置：P3-A PASSED（`6ed10f2`）、P3-B PASSED（`360dec2`）；audit 全量通过；P3-01/P3-02 已由 A/B 覆盖。
+- 业务问题/真实入口→调用者→事务/SQL/下游：
+  - 集合批量 `ParcelRelationRepository` J0632–J0642（`shipmentIds/insertShipments/batchShipmentRevisions/statementIds/insertStatements/chargeLineIds/insertChargeLines/latestCharges/batchChargeRevisions/batchInputCharges/batchPendingAdjustments`）：入口 `ParcelRelationImportService`（CSV/XLSX/PDF/图片账单导入、确认与重算的源事实装载），调用方 `inWrite`/`inRead` 事务；保留原锁序、幂等 `on conflict do nothing`、`charge_revision` 追加不可变、待处理调整随新修订/冲突保留首次；批量按 500 行分块（`BATCH_ROWS=500`），整域失败随调用方事务回滚。
+  - 已发布结果与旧事实（P3-04）：入口 `ParcelRelationImportService.confirm/recalculate`、`ParcelRelationImportService.detail`；正式 run 生命周期/totals/page/expected/assessment 等仍由 `ParcelRelationRepository`/`AuditStore` 原 JDBC 路径承担，与 MyBatis 批量写混用；`AuditRunAuthorityTest` 覆盖 1200 行（3 块：500+500+200）确认、同源复算 digest 一致、历史 run 统计/明细/差额汇总不变、旧结果可见且 `published_run_id` 指向新 run、JDBC `relations.resultDigest` 与 MyBatis 批量写结果一致。
+- 本批输入/输出、状态/错误/超时/幂等语义：输入为已验证租户上下文/载荷；输出 Map/记录类型与 JDBC oracle 一致（UUID/日期/BigDecimal/NULL/行数/键）；数组成对绑定 `uuid[]`/`text[]`（`UuidListTypeHandler`/`TextListTypeHandler`，`createArrayOf` + `unnest` 成对关联，避免交叉 IN 错配）；`shipmentIds` 采用 `join unnest(...::text[])`，`statementIds` 采用 `= any(...::text[])`，`latestCharges` 保持 `in (...)` 以保留 `distinct on` 索引计划；`chargeLineIds` 等读结果用构造器记录映射减少 Map 自动映射开销；不新增写路径、不改事务边界/锁/金额/币种/API 契约。
+- 数据 owner/受影响契约版本与消费者：audit 拥有 `parcel_shipment`、`parcel_shipment_revision`、`carrier_statement`、`charge_line`、`charge_revision`、`input_charge`、`charge_adjustment`、`parcel_input_revision`、`audit_run`、`charge_assessment`；不改跨服务契约/信封/DTO。
+- 允许文件（显式清单）：
+  - `docs/architecture/mybatis-migration/ledger.md`、`work-cards/P3-C.md`
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/reconciliation/mapper/SourceFactMapper.java`（集合方法/构造器记录）
+  - `services/audit-service/src/main/resources/mappers/SourceFactMapper.xml`（集合 SQL/resultMap）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/reconciliation/mapper/UuidListTypeHandler.java`、`TextListTypeHandler.java`（新）
+  - `services/audit-service/src/main/java/com/example/freightaudit/audit/reconciliation/ParcelRelationRepository.java`（仅 J0632–J0642 及分块/映射）
+  - `services/audit-service/src/test/java/com/example/freightaudit/audit/AuditSourceFactBatchMigrationTest.java`（新，真实 PG 非 owner 运行账号批量等价/回滚/RLS）
+  - `services/audit-service/src/test/java/com/example/freightaudit/audit/AuditSourceFactBatchPerformanceTest.java`（新，`-Daudit.performance=true`，P01/P02/P06 双路径交替测量）
+  - `services/audit-service/src/test/java/com/example/freightaudit/audit/ingestion/AuditRunAuthorityTest.java`（P3-04 对账断言增强）
+- 排除项：不改迁移/表结构/触发器/RLS/角色授权；不改信封/Session/CSRF；不改 API 路径与错误码；不改 P4 运行生命周期/totals/page/expected/assessment 语句；不改 legacy-host。
+- 白名单外必要修复：无。
+- 全局不变量、spec 验收 ID 及映射：P3-03（T02/R06/F01/P01/P02/P06：锁序/源 revision/sourceVersion/准入竞争由 P3-B 测试覆盖；本批验证集合批量等价、成对数组、批量失败整域回滚、跨租户 RLS、SQL/往返/延迟/吞吐/堆）；P3-04（R01/R06：1200 行确认+复算 digest 对照、历史结果可见性与不变性、JDBC 读与 MyBatis 批量写混用）。P3-01/P3-02 由 P3-A/B 覆盖。
+- AUTH/FIN 决策状态：不改变身份/权限/资金/准入语义；无待用户决定项。
+- 隔离环境：Testcontainers 临时 `postgres:16-alpine`（沙箱外运行，结束自动删除）；运行账号非 owner/nosuperuser/nobypassrls；不操作既有 `audit-v3-03-c-pg`、用户 8086/8087 或在用库；无模型调用、无真实外发、未读真实凭据。
+- 基线/失败反例及原始输入：原 JDBC 批量 SQL/数组查询保留在测试作为 oracle；失败反例包括重复批量幂等、620 行跨块、成对 unnest 交叉陷阱（(A,X1),(B,X2) 只返回 2 行）、520 对+20 缺失只返回 520、第二块唯一冲突导致整域 0 行残留、跨租户写入隔离；`charge_adjustment` 批量在未 ANALYZE 时因 `audit_reconciliation_source_guard` 语句级触发器在运行账号 RLS 下走 generic plan 导致每行 60–100ms（旧 JDBC batch 21 行 2145ms vs MyBatis 多行 21 行 1489ms，非 MyBatis 回归）；测试与性能基线在 seed 后执行 `ANALYZE` 使统计稳定（520 行批量 340ms）。
+- 实施步骤：集合 SQL/TypeHandler/记录映射 → `ParcelRelationRepository` 替换与 500 行分块 → 批量等价/回滚/RLS 测试 → P3-04 对账断言 → P3-C 性能测试（P01/P02/P06，交替采样）→ audit 全量 → 根 reactor `clean verify` → 证据/台账/工作卡 → 逐文件提交。
+- 回退：仅替换 SQL 执行层；回退为恢复原 JDBC 批量/数组语句与构造参数；无 schema/数据变更。
+- 退出条件：P3-03/P3-04 证据齐全；audit 全量与根 reactor 验证通过；证据与源码一致；未达则记录并修复/停工。
+- 实际执行记录：
+  - 集合 SQL：`SourceFactMapper`/XML 新增 `shipmentIds/insertShipments/batchShipmentRevisions/statementIds/insertStatements/chargeLineIds/insertChargeLines/latestCharges/batchChargeRevisions/batchInputCharges/batchPendingAdjustments`；`<foreach>` 多行 VALUES + `on conflict`；`chargeLineIds` 以 `unnest(uuid[],text[])` 成对关联；`shipmentIds` 以 `unnest(text[])` 关联、`statementIds` 以 `= any(text[])`、`latestCharges` 以 `in (...)` + `distinct on` 保留索引计划；读结果以构造器记录 `ShipmentIdRow/StatementIdRow/ChargeLineIdRow/LatestChargeRow` 映射。
+  - `ParcelRelationRepository`：J0632–J0642 全量改由 `SourceFactMapper` 执行，`List<Object[]>`→Map 转换，`chunks()` 500 行分块；`latestCharges` 还原为键集 `id/charge_line_id/revision/fee_code/line_kind/original_amount/shipment_id/currency` 的 Map 供 `ParcelRelationImportService.reuseOrRevise` 使用。
+  - 测试分母与结果（沙箱外，真实 PG 16，非 owner/nosuperuser/nobypassrls 运行账号）：
+    - `AuditSourceFactBatchMigrationTest` 1/1 通过（8.4s）：620 行 shipments 跨块/重复幂等/`shipmentIds` 等价；620 行 revisions 含 NULL `tariff_version_id`；620 statements；520 charge_lines 幂等与成对 unnest 交叉陷阱；520 对+20 缺失返回 520；1040 charge_revisions 与 `latestCharges` oracle 等价；`input_charge` 520 幂等；520 条 pending adjustments 含重复 source 保留首次；501 行第二块唯一冲突整域回滚（0 行残留）；跨租户 RLS 隔离与独立写入。
+    - `AuditRunAuthorityTest` 4/4 通过（20.6s）：含 P3-04 新增断言——1200 行（3 块）确认后 `parcel_shipment/parcel_shipment_revision/carrier_statement/charge_line/charge_revision/input_charge` 行数 1200/1200/1/1200/1200/1200；`relations.resultDigest`（JDBC）与 MyBatis 批量写后统计一致；同源复算 digest 相同、`published_run_id` 指向新 run；旧 run 统计 jsonb、评估行数与差额汇总不变；新 run 1200 评估与 digest 一致。
+    - `AuditSourceFactBatchPerformanceTest` 1/1 通过（102.3s，`-Daudit.performance=true`，`reports/v3-microservices/mybatis-migration/P3-C/20261229T032500Z/perf/`）：交替采样 500/40/30 样本；批量写 `batch_shipment_revisions` p95 0.31x、语句 504→5、rows/s 1920→7338；`batch_charge_revisions` p95 0.42x、语句 504→5、rows/s 1335→3258；`batch_pending_adjustments` p95 0.60x、语句 104→5、rows/s 1089→1949；读集合 `charge_line_ids` p95 1.0561x / p99 1.0364x、`latest_charges` p95 1.0515x / p99 1.0498x、`shipment_ids` p95 0.8869x / p99 0.9156x；全部操作语句/协议往返中位数不增（写 5/5、读 4/4）；全部操作 p95≤1.10x、p99≤1.15x；堆增长 < 192MB 断言通过（env.txt 记录实际值）。
+    - `services/audit-service` 全量：66 运行 0 失败 0 错误 2 跳过（`AuditReadPerformanceTest`、`AuditSourceFactBatchPerformanceTest` 守卫）；证据 `reports/v3-microservices/mybatis-migration/P3-C/20261229T032500Z/audit-full-test.log`。
+  - P3 阶段出口根 reactor：`.\mvnw.cmd -B clean verify "-Daudit.testcontainers=true"`（沙箱外）BUILD SUCCESS，总耗时 11:44；legacy-host 207 运行 0 失败 8 跳过；document-service 43 运行 0 失败 1 跳过；identity-service 23 运行 0 失败 0 跳过；audit-service 66 运行 0 失败 2 跳过；dispute-service 34 运行 0 失败 1 跳过；gateway 6 运行 0 失败 0 跳过；合计 379 运行 0 失败 12 跳过。证据 `reports/v3-microservices/mybatis-migration/P3-exit/20261229T033500Z/root-verify.log`。根 verify 后仅将性能测试读集合门槛收紧至 1.10x/1.15x 并重跑 `AuditSourceFactBatchPerformanceTest` 通过（上述最终数值），未改主代码。
+  - 未验项：P03/P06 的 500/5千/5万/10万票全量规模、多并发（2/4/8）、WAL/GC 明细与 explain plan 采集未执行（本批以 500 行批量与 100 行调整批量单线程隔离 PG 测量代替，记录实际样本）；未跑普通账号浏览器、隔离升级/回退（属阶段出口/后续阶段）；本批未改迁移/RLS/触发器/API 契约；未 push/部署/真实外发/付费模型。
+- Git：待逐文件暂存后本地提交（禁止 `git add .`/`-A`；用户保护文件 `docs/v3/ledger.md`、`docs/v3/handoff/mybatis-migration-audit.md` 不暂存）。
+- 下一动作：P3-C 本地提交 → P3 阶段完成，按用户指令停止（不进入 P4）。

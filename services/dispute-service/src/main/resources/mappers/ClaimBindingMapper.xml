@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.dispute.domain.mapper.ClaimBindingMapper">
+
+  <!-- P5-B：准入绑定事实；claimKey/attemptKey 幂等与 binding_work 收敛语义逐字保留。 -->
+  <select id="byAttempt" resultType="java.util.LinkedHashMap">
+    select claim_key,attempt_key,case_id,allocation_id,source_version,state,release_reason
+    from claim_binding where space=#{space} and attempt_key=#{attemptKey}
+  </select>
+
+  <select id="byClaim" resultType="java.util.LinkedHashMap">
+    select claim_key,attempt_key,case_id,allocation_id,source_version,state,release_reason
+    from claim_binding where space=#{space} and claim_key=#{claimKey}
+  </select>
+
+  <select id="byCase" resultType="java.util.LinkedHashMap">
+    select claim_key,attempt_key,case_id,allocation_id,source_version,state,release_reason
+    from claim_binding where space=#{space} and case_id=#{caseId} order by created_at
+  </select>
+
+  <insert id="insertBinding" flushCache="true">
+    insert into claim_binding(space,claim_key,attempt_key,case_id,allocation_id,source_version,guard_token,state)
+    values(#{space},#{claimKey},#{attemptKey},#{caseId},#{allocationId},#{sourceVersion},#{guardToken},'PENDING_BIND')
+  </insert>
+
+  <insert id="ensureWork" flushCache="true">
+    insert into binding_work(space) values(#{space}) on conflict do nothing
+  </insert>
+
+  <update id="markBound" flushCache="true">
+    update claim_binding set state='BOUND',updated_at=now() where space=#{space} and claim_key=#{claimKey} and state='PENDING_BIND'
+  </update>
+
+  <update id="markReleasePending" flushCache="true">
+    update claim_binding set state='RELEASE_PENDING',release_reason=#{reason},updated_at=now()
+    where space=#{space} and claim_key=#{claimKey} and state in ('PENDING_BIND','BOUND')
+  </update>
+
+  <update id="markReleased" flushCache="true">
+    update claim_binding set state='RELEASED',updated_at=now() where space=#{space} and claim_key=#{claimKey} and state='RELEASE_PENDING'
+  </update>
+
+  <delete id="clearWork" flushCache="true">
+    delete from binding_work w where w.space=#{space} and not exists(
+      select 1 from claim_binding b where b.space=w.space and b.state in ('PENDING_BIND','RELEASE_PENDING'))
+  </delete>
+
+  <select id="pending" resultType="java.util.LinkedHashMap">
+    select claim_key,attempt_key,case_id,allocation_id,source_version,state,release_reason
+    from claim_binding where space=#{space} and state=#{state} order by created_at limit #{limit}
+  </select>
+
+  <select id="spacesWithPending" resultType="java.lang.String">
+    select space from binding_work order by created_at limit 50
+  </select>
+</mapper>

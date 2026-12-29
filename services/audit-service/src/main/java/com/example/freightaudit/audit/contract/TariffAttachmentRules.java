@@ -7,8 +7,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import com.example.freightaudit.audit.contract.mapper.TariffAttachmentMapper;
 import com.example.freightaudit.audit.security.TenantContext;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * 发布/复核的附件费率一致性守卫。附件原件与解析行归 document；audit 只保留
@@ -57,17 +57,10 @@ public final class TariffAttachmentRules {
     }
 
     /** 已登记附件存在时，逐字段要求映射唯一且与合同参数一致。 */
-    public static void requireConsistent(JdbcTemplate jdbc,TenantContext tenant,java.util.UUID version,ContractTerms terms){
-        int attachments=jdbc.queryForObject("""
-            select count(*) from tariff_version_attachment l
-            where l.space=? and l.version_id=?
-            """,Integer.class,tenant.tenant(),version);
+    public static void requireConsistent(TariffAttachmentMapper mapper,TenantContext tenant,java.util.UUID version,ContractTerms terms){
+        int attachments=mapper.countAttachments(tenant.tenant(),version);
         if(attachments==0)return;
-        var mappings=jdbc.queryForList("""
-            select m.field,m.value_text,m.raw_text from tariff_rate_mapping m
-            join tariff_version_attachment l on l.space=m.space and l.attachment_id=m.attachment_id
-            where m.space=? and l.version_id=? order by m.field,m.attachment_id
-            """,tenant.tenant(),version);
+        var mappings=mapper.consistentMappings(tenant.tenant(),version);
         requireConsistent(true,mappings,terms);
     }
 

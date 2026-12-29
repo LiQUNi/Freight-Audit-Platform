@@ -3,6 +3,8 @@ package com.example.freightaudit.audit.domain;
 import static com.example.freightaudit.audit.Json.write;
 
 import com.example.freightaudit.audit.Json;
+import com.example.freightaudit.audit.domain.mapper.ClaimGuardMapper;
+import com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper;
 import com.example.freightaudit.audit.security.AuditApiException;
 import com.example.freightaudit.audit.security.TenantContext;
 import com.example.freightaudit.audit.security.TenantScope;
@@ -17,7 +19,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 /**
@@ -31,13 +32,14 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class ClaimGuardRepository {
     private static final DateTimeFormatter ISO=DateTimeFormatter.ISO_INSTANT;
-    private final JdbcTemplate db;
+    private final ClaimGuardMapper guards;
+    private final AuditEventMapper events;
     private final TenantScope scope;
     private final int ttlSeconds;
 
-    public ClaimGuardRepository(JdbcTemplate db,TenantScope scope,
+    public ClaimGuardRepository(ClaimGuardMapper guards,AuditEventMapper events,TenantScope scope,
             @Value("${audit.claim.ttl-seconds:120}") int ttlSeconds){
-        this.db=db;this.scope=scope;this.ttlSeconds=ttlSeconds;
+        this.guards=guards;this.events=events;this.scope=scope;this.ttlSeconds=ttlSeconds;
     }
 
     /** 准入请求；claimKey 覆盖 space+chargeLine+obligation（调用方生成，服务端只校验稳定与唯一）。 */
@@ -79,10 +81,7 @@ public class ClaimGuardRepository {
             long version=currentVersion(tenant,line);
             requireNoPendingAdjustment(tenant,line);
             // 过期只作用于未绑定 ACTIVE；BOUND 永不因过期被释放。
-            db.update("""
-                update source_claim_guard set state='EXPIRED',updated_at=now()
-                where space=? and charge_line_id=? and obligation_key=? and state='ACTIVE' and expires_at<=now()
-                """,tenant.space(),line,request.obligationKey());
+            guards.expireForObligation(tenant.space(),line,request.obligationKey());
             var existing=guard(tenant,line,request.obligationKey(),true);
             if(existing!=null){
                 String state=String.valueOf(existing.get("state"));
@@ -100,18 +99,11 @@ public class ClaimGuardRepository {
             Instant expires=Instant.now().plusSeconds(ttlSeconds);
             String token="g:"+UUID.randomUUID().toString().replace("-","");
             if(existing==null){
-                db.update("""
-                    insert into source_claim_guard(space,charge_line_id,obligation_key,claim_key,guard_token,
-                     source_version,state,expires_at) values(?,?,?,?,?,?,'ACTIVE',?)
-                    """,tenant.space(),line,request.obligationKey(),request.claimKey(),token,version,
+                guards.insertGuard(tenant.space(),line,request.obligationKey(),request.claimKey(),token,version,
                     OffsetDateTime.ofInstant(expires,ZoneOffset.UTC));
             }else{
-                db.update("""
-                    update source_claim_guard set claim_key=?,guard_token=?,source_version=?,state='ACTIVE',
-                     expires_at=?,bound_case_id=null,bound_allocation_id=null,release_reason=null,updated_at=now()
-                    where space=? and charge_line_id=? and obligation_key=?
-                    """,request.claimKey(),token,version,OffsetDateTime.ofInstant(expires,ZoneOffset.UTC),
-                    tenant.space(),line,request.obligationKey());
+                guards.reactivateGuard(tenant.space(),line,request.obligationKey(),request.claimKey(),token,version,
+                    OffsetDateTime.ofInstant(expires,ZoneOffset.UTC));
             }
             event(tenant,"CLAIM_ACQUIRED",request.claimKey(),
                 Map.of("line",line.toString(),"obligation",request.obligationKey(),"sourceVersion",version,
@@ -138,10 +130,7 @@ public class ClaimGuardRepository {
             if(!"ACTIVE".equals(state))throw AuditApiException.inactive("许可已释放或过期，请重新取得资格");
             if(((Number)guard.get("source_version")).longValue()!=version)
                 throw AuditApiException.versionConflict(version);
-            db.update("""
-                update source_claim_guard set state='BOUND',bound_case_id=?,bound_allocation_id=?,updated_at=now()
-                where space=? and claim_key=? and state='ACTIVE'
-                """,caseId,allocationId,tenant.space(),claimKey);
+            guards.bind(tenant.space(),claimKey,caseId,allocationId);
             event(tenant,"CLAIM_BOUND",claimKey,Map.of("case",caseId.toString(),
                 "allocation",allocationId==null?"":allocationId.toString(),"sourceVersion",version));
             var updated=byClaim(tenant,claimKey,false);
@@ -161,10 +150,7 @@ public class ClaimGuardRepository {
             if(clean.length()>200)throw AuditApiException.validation("释放原因不能超过 200 字");
             if("BOUND".equals(state)&&clean.isBlank())
                 throw AuditApiException.validation("释放已绑定许可必须填写原因（案件取消）");
-            db.update("""
-                update source_claim_guard set state='RELEASED',release_reason=?,bound_case_id=null,
-                 bound_allocation_id=null,updated_at=now() where space=? and claim_key=? and state in ('ACTIVE','BOUND')
-                """,clean.isBlank()?null:clean,tenant.space(),claimKey);
+            guards.release(tenant.space(),claimKey,clean.isBlank()?null:clean);
             event(tenant,"CLAIM_RELEASED",claimKey,Map.of("prior",state,"reason",clean));
             return result("RELEASED","RELEASED",claimKey,String.valueOf(guard.get("guard_token")),
                 ((Number)guard.get("source_version")).longValue(),instant(guard.get("expires_at")),null);
@@ -176,8 +162,7 @@ public class ClaimGuardRepository {
             var guard=byClaim(tenant,claimKey,true);
             if(guard==null)throw AuditApiException.notFound("索赔准入不存在");
             if("ACTIVE".equals(guard.get("state"))&&instant(guard.get("expires_at")).isBefore(Instant.now())){
-                db.update("update source_claim_guard set state='EXPIRED',updated_at=now() where space=? and claim_key=? and state='ACTIVE'",
-                    tenant.space(),claimKey);
+                guards.expireClaim(tenant.space(),claimKey);
                 guard=byClaim(tenant,claimKey,false);
             }
             String state=String.valueOf(guard.get("state"));
@@ -195,23 +180,8 @@ public class ClaimGuardRepository {
      */
     public Map<String,Object> assessmentSnapshot(TenantContext tenant,UUID assessmentId){
         return scope.read(tenant,()->{
-            var rows=db.queryForList("""
-                select a.id as assessment_id,a.run_id,a.difference,a.currency,a.calculation_state,a.quality,
-                 a.eligibility,a.expected_charge_id,cr.id as charge_revision_id,cr.revision,cr.fee_code,
-                 cr.original_amount,cr.original_tracking,cr.shipment_id,cl.id as charge_line_id,
-                 cl.identity_status,cl.source_version,cl.external_line_id,
-                 coalesce(st.statement_number,cl.statement_number) as statement_number,
-                 ps.tracking_normalized,r.status as run_status
-                from charge_assessment a
-                join audit_run r on r.space=a.space and r.id=a.run_id
-                join charge_revision cr on cr.space=a.space and cr.id=a.charge_revision_id
-                join charge_line cl on cl.space=cr.space and cl.id=cr.charge_line_id
-                left join carrier_statement st on st.space=cl.space and st.id=cl.statement_id
-                left join parcel_shipment ps on ps.space=cr.space and ps.id=cr.shipment_id
-                where a.space=? and a.id=?
-                """,tenant.space(),assessmentId);
-            if(rows.isEmpty())throw AuditApiException.notFound("评估或来源收费不可见");
-            var row=rows.getFirst();
+            var row=guards.assessmentSnapshot(tenant.space(),assessmentId);
+            if(row==null)throw AuditApiException.notFound("评估或来源收费不可见");
             var out=new LinkedHashMap<String,Object>();
             out.put("schemaVersion","1.0");
             out.put("assessmentId",String.valueOf(row.get("assessment_id")));
@@ -244,14 +214,8 @@ public class ClaimGuardRepository {
     /** LEGACY 结果快照：run 状态、可申诉金额/币种、质量问题、登记指纹（同 body 的 sha256）。 */
     public Map<String,Object> resultSnapshot(TenantContext tenant,UUID run,String tracking){
         return scope.read(tenant,()->{
-            var rows=db.queryForList("""
-                select r.status as run_status,s.recoverable,s.currency,s.status as result_status,
-                 s.claim_fingerprint,coalesce(s.body->'qualityIssues','[]'::jsonb)::text as quality_issues
-                from audit_run r join shipment_result s on s.run_id=r.id
-                where r.space=? and r.id=? and s.tracking_id=?
-                """,tenant.space(),run,tracking);
-            if(rows.isEmpty())throw AuditApiException.notFound("运单结果不可见");
-            var row=rows.getFirst();
+            var row=guards.resultSnapshot(tenant.space(),run,tracking);
+            if(row==null)throw AuditApiException.notFound("运单结果不可见");
             String fingerprint=String.valueOf(row.get("claim_fingerprint"));
             var out=new LinkedHashMap<String,Object>();
             out.put("schemaVersion","1.0");
@@ -274,34 +238,15 @@ public class ClaimGuardRepository {
      */
     public Map<String,Object> eligibilityPage(TenantContext tenant,UUID input,int offset,int limit){
         return scope.read(tenant,()->{
-            var runs=db.queryForList("""
-                select id from audit_run where space=? and input_revision_id=? and status='COMPLETED'
-                order by created_at desc limit 1
-                """,UUID.class,tenant.space(),input);
+            UUID run=guards.latestCompletedRun(tenant.space(),input);
             var out=new LinkedHashMap<String,Object>();
             out.put("schemaVersion","1.0");
             out.put("inputRevisionId",input.toString());
-            if(runs.isEmpty()){
+            if(run==null){
                 out.put("rows",List.of());
                 return out;
             }
-            var rows=db.queryForList("""
-                select a.id as assessment_id,a.run_id,cr.charge_line_id,a.difference,a.currency,a.expected_charge_id,
-                 cr.id as charge_revision_id,cr.fee_code,cr.original_amount,cr.original_tracking,cr.shipment_id,
-                 ps.tracking_normalized,cl.external_line_id,
-                 coalesce(st.statement_number,cl.statement_number) as statement_number
-                from charge_assessment a
-                join charge_revision cr on cr.space=a.space and cr.id=a.charge_revision_id
-                join charge_line cl on cl.space=cr.space and cl.id=cr.charge_line_id
-                left join carrier_statement st on st.space=cl.space and st.id=cl.statement_id
-                left join parcel_shipment ps on ps.space=cr.space and ps.id=cr.shipment_id
-                where a.space=? and a.run_id=? and a.eligibility='ELIGIBLE' and a.charge_revision_id is not null
-                 and cr.shipment_id in (
-                   select v.shipment_id from parcel_shipment_revision v
-                   where v.space=a.space and v.input_revision_id=?
-                   order by v.tracking_normalized limit ? offset ?)
-                order by cr.original_tracking,cr.fee_code
-                """,tenant.space(),runs.getFirst(),input,limit,offset);
+            var rows=guards.eligibilityRows(tenant.space(),run,input,limit,offset);
             var items=new java.util.ArrayList<Map<String,Object>>();
             for(var row:rows){
                 var item=new LinkedHashMap<String,Object>();
@@ -336,17 +281,8 @@ public class ClaimGuardRepository {
     /* ---------- helpers ---------- */
 
     private Map<String,Object> sourceFor(TenantContext tenant,ClaimRequest request){
-        var rows=db.queryForList("""
-            select a.id,a.run_id,a.charge_revision_id,a.difference,a.currency,a.calculation_state,a.quality,
-             a.eligibility,r.status as run_status,cr.charge_line_id,cl.identity_status
-            from charge_assessment a
-            join audit_run r on r.space=a.space and r.id=a.run_id
-            join charge_revision cr on cr.space=a.space and cr.id=a.charge_revision_id
-            join charge_line cl on cl.space=cr.space and cl.id=cr.charge_line_id
-            where a.space=? and a.id=?
-            """,tenant.space(),UUID.fromString(request.assessmentId()));
-        if(rows.isEmpty())throw AuditApiException.notFound("评估或来源收费不可见");
-        var source=rows.getFirst();
+        var source=guards.sourceFor(tenant.space(),UUID.fromString(request.assessmentId()));
+        if(source==null)throw AuditApiException.notFound("评估或来源收费不可见");
         if(!"COMPLETED".equals(source.get("run_status")))throw AuditApiException.notEligible("复算批次尚未完成，不能建案");
         if(!"RATED".equals(source.get("calculation_state"))||!"VALID".equals(source.get("quality"))
                 ||!"ELIGIBLE".equals(source.get("eligibility")))
@@ -366,29 +302,21 @@ public class ClaimGuardRepository {
         return source;
     }
     private void requireNoPendingAdjustment(TenantContext tenant,UUID line){
-        int pending=db.queryForObject("""
-            select count(*) from charge_adjustment a
-            join charge_revision r on r.space=a.space and r.id=a.source_revision_id
-            where a.space=? and a.state='PENDING' and r.charge_line_id=?
-            """,Integer.class,tenant.space(),line);
+        int pending=guards.pendingAdjustments(tenant.space(),line);
         if(pending>0)throw AuditApiException.notEligible("该收费存在未关联的补收/冲销，请先在复算页面处理");
     }
     private void lockLine(TenantContext tenant,UUID line){
-        var rows=db.queryForList("select id from charge_line where space=? and id=? for update",UUID.class,tenant.space(),line);
-        if(rows.isEmpty())throw AuditApiException.notFound("稳定收费行不可见");
+        if(guards.lockLine(tenant.space(),line)==null)throw AuditApiException.notFound("稳定收费行不可见");
     }
     private long currentVersion(TenantContext tenant,UUID line){
-        return db.queryForObject("select source_version from charge_line where space=? and id=?",Long.class,tenant.space(),line);
+        return guards.sourceVersion(tenant.space(),line);
     }
     private Map<String,Object> guard(TenantContext tenant,UUID line,String obligation,boolean lock){
-        var rows=db.queryForList("select * from source_claim_guard where space=? and charge_line_id=? and obligation_key=?"
-            +(lock?" for update":""),tenant.space(),line,obligation);
-        return rows.isEmpty()?null:rows.getFirst();
+        return lock?guards.lockGuardForLine(tenant.space(),line,obligation)
+            :guards.guardForLine(tenant.space(),line,obligation);
     }
     private Map<String,Object> byClaim(TenantContext tenant,String claimKey,boolean lock){
-        var rows=db.queryForList("select * from source_claim_guard where space=? and claim_key=?"
-            +(lock?" for update":""),tenant.space(),claimKey);
-        return rows.isEmpty()?null:rows.getFirst();
+        return lock?guards.lockGuardByClaim(tenant.space(),claimKey):guards.guardByClaim(tenant.space(),claimKey);
     }
     private Map<String,Object> allow(Map<String,Object> guard,long version,String claimKey){
         String state=String.valueOf(guard.get("state"));
@@ -418,7 +346,6 @@ public class ClaimGuardRepository {
         return Instant.parse(String.valueOf(value));
     }
     private void event(TenantContext tenant,String action,String resource,Object detail){
-        db.update("insert into audit_event(actor,action,resource_id,detail,space) values(?,?,?,?::jsonb,?)",
-            tenant.actor(),action,resource,write(detail),tenant.space());
+        events.insert(tenant.space(),tenant.actor(),action,resource,write(detail));
     }
 }

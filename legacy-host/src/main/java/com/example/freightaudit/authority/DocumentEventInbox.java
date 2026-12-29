@@ -1,6 +1,7 @@
 package com.example.freightaudit.authority;
 
 import com.example.freightaudit.Json;
+import com.example.freightaudit.authority.mapper.DocumentInboxMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -11,7 +12,6 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 /**
@@ -22,21 +22,21 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class DocumentEventInbox {
-    private final JdbcTemplate jdbc;
+    private final DocumentInboxMapper inbox;
     private final byte[] secret;
     private final com.example.freightaudit.auditremote.AuditServiceClient audit;
     private final com.example.freightaudit.auditremote.AuditReplies replies;
     private final com.example.freightaudit.security.TenantAccess tenants;
-    public DocumentEventInbox(JdbcTemplate jdbc,@Value("${audit.internal.secret:}") String secret){
-        this(jdbc,secret,null,null,null,false);
+    public DocumentEventInbox(DocumentInboxMapper inbox,@Value("${audit.internal.secret:}") String secret){
+        this(inbox,secret,null,null,null,false);
     }
     @org.springframework.beans.factory.annotation.Autowired
-    public DocumentEventInbox(JdbcTemplate jdbc,@Value("${audit.internal.secret:}") String secret,
+    public DocumentEventInbox(DocumentInboxMapper inbox,@Value("${audit.internal.secret:}") String secret,
             com.example.freightaudit.auditremote.AuditServiceClient audit,
             com.example.freightaudit.auditremote.AuditReplies replies,
             com.example.freightaudit.security.TenantAccess tenants,
             @Value("${audit.remote.enabled:false}") boolean auditRemoteEnabled){
-        this.jdbc=jdbc;this.secret=secret.getBytes(StandardCharsets.UTF_8);
+        this.inbox=inbox;this.secret=secret.getBytes(StandardCharsets.UTF_8);
         this.audit=auditRemoteEnabled?audit:null;this.replies=replies;this.tenants=tenants;
     }
     private boolean auditRemote(){return audit!=null&&audit.enabled();}
@@ -66,10 +66,7 @@ public class DocumentEventInbox {
         String digest=sha256(body);
         int inserted=0;
         try{
-            inserted=jdbc.update("""
-                insert into document_event_inbox(event_id,consumer,space,event_type,aggregate_id,payload_digest,payload)
-                values(?,?,?,?,?,?,?::jsonb) on conflict(event_id) do nothing
-                """,java.util.UUID.fromString(eventId),"audit-review",space,eventType,
+            inserted=inbox.inboxInsertEvent(java.util.UUID.fromString(eventId),space,eventType,
                 java.util.UUID.fromString(aggregate),digest,new String(body,StandardCharsets.UTF_8));
         }catch(DataAccessException failure){
             throw new InternalCallException(400,"VALIDATION","事件字段与 inbox 约束不符");
@@ -78,7 +75,7 @@ public class DocumentEventInbox {
             project(space,payload);
             return result("CONSUMED",eventId);
         }
-        var digests=jdbc.queryForList("select payload_digest from document_event_inbox where event_id=?::uuid",String.class,eventId);
+        var digests=inbox.inboxDigests(java.util.UUID.fromString(eventId));
         if(digests.isEmpty())throw new InternalCallException(409,"DUPLICATE_EVENT","同事件标识已存在但不可读");
         if(!digests.getFirst().equals(digest))
             throw new InternalCallException(409,"DUPLICATE_REQUEST","同事件标识载荷不同，拒绝覆盖");
@@ -101,12 +98,7 @@ public class DocumentEventInbox {
         String sourceKind=payload.path("sourceKind").asText("PDF");
         if(!java.util.Set.of("PDF","DOCX","IMAGE").contains(sourceKind))sourceKind="PDF";
         String purpose="BILL".equals(payload.path("purpose").asText(""))?"BILL":"CONTRACT";
-        jdbc.update("""
-            insert into tariff_candidate(id,space,actor,source_hash,masked_source,prediction,model,prompt_version,source_filename,
-             source_bytes,parse_status,parse_diagnostic,parse_metrics,source_kind,purpose)
-            values(?,?,?,?,'','{}'::jsonb,'document','handoff-1',null,null,?,'','{}'::jsonb,?,?)
-            on conflict(space,id) do nothing
-            """,java.util.UUID.fromString(candidate),space,actor,sourceHash,parseStatus,sourceKind,purpose);
+        inbox.inboxInsertCandidateRef(space,java.util.UUID.fromString(candidate),actor,sourceHash,parseStatus,sourceKind,purpose);
     }
 
     /** 远程消费：audit 是唯一 inbox/候选投影写者；失败关闭，不落宿主本地事实。 */
@@ -137,8 +129,7 @@ public class DocumentEventInbox {
             var body=replies.object(audit.candidateDelivered(tenants.current(),java.util.UUID.fromString(candidateId)));
             return Boolean.TRUE.equals(body.get("delivered"));
         }
-        return !jdbc.queryForList("select 1 from document_event_inbox where space=? and payload->'payload'->>'candidateId'=?",
-            Integer.class,space,candidateId).isEmpty();
+        return !inbox.inboxDeliveredExists(space,candidateId).isEmpty();
     }
     public String sourceCandidate(String space,String sourceDocumentId){
         if(auditRemote()){
@@ -146,10 +137,7 @@ public class DocumentEventInbox {
             Object candidate=body.get("candidateId");
             return candidate==null?null:String.valueOf(candidate);
         }
-        var rows=jdbc.queryForList("""
-            select payload->'payload'->>'candidateId' from document_event_inbox
-             where space=? and payload->'payload'->>'sourceDocumentId'=? order by received_at desc limit 1
-            """,String.class,space,sourceDocumentId);
+        var rows=inbox.inboxSourceCandidate(space,sourceDocumentId);
         return rows.isEmpty()?null:rows.getFirst();
     }
     private static Map<String,Object> result(String status,String eventId){

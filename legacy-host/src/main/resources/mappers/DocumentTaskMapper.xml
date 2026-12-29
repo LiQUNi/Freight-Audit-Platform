@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.contract.mapper.DocumentTaskMapper">
+
+  <select id="taskExisting" resultType="java.util.LinkedHashMap">
+    select * from document_task where space=#{space} and kind=#{kind} and sha256=#{sha256} and status in ('QUEUED','RUNNING','READY')
+  </select>
+
+  <select id="taskPendingCount" resultType="int">
+    select count(*) from document_task where space=#{space} and status in ('QUEUED','RUNNING')
+  </select>
+
+  <select id="taskSavedCount" resultType="int">
+    select count(*) from document_task where space=#{space} and status in ('QUEUED','RUNNING','READY')
+  </select>
+
+  <select id="taskUsedBytes" resultType="long">
+    select coalesce(sum(byte_size),0) from source_document where space=#{space}
+  </select>
+
+  <select id="taskBacklog" resultType="int">
+    select audit_document_backlog()
+  </select>
+
+  <select id="taskInstanceBytes" resultType="long">
+    select audit_source_document_bytes()
+  </select>
+
+  <select id="taskSourceId" resultType="java.util.UUID">
+    select id from source_document where space=#{space} and kind=#{kind} and sha256=#{sha256} and content is not null
+  </select>
+
+  <insert id="taskInsertSource">
+    insert into source_document(id,space,kind,sha256,media_type,filename,byte_size,uploaded_by,content)
+    values(#{id},#{space},#{kind},#{sha256},#{mediaType},#{filename},#{size},#{actor},#{content})
+  </insert>
+
+  <insert id="taskInsertTask">
+    insert into document_task(id,space,kind,sha256,filename,media_type,byte_size,source_document_id,created_by,created_role,context)
+    values(#{id},#{space},#{kind},#{sha256},#{filename},#{mediaType},#{size},#{source},#{actor},#{role},#{context}::jsonb)
+  </insert>
+
+  <insert id="taskInsertTaskImage">
+    insert into document_task_image(space,task_id,ordinal,source_document_id) values(#{space},#{task},#{ordinal},#{source})
+  </insert>
+
+  <select id="taskImageParts" resultType="java.util.UUID">
+    select source_document_id from document_task_image where space=#{space} and task_id=#{task} order by ordinal
+  </select>
+
+  <select id="taskContext" resultType="java.lang.String">
+    select context::text from document_task where space=#{space} and id=#{task}
+  </select>
+
+  <select id="taskSourceContent" resultType="java.util.LinkedHashMap">
+    select content from source_document where space=#{space} and id=#{source} and content is not null
+  </select>
+
+  <select id="taskFind" resultType="java.util.LinkedHashMap">
+    select * from document_task where space=#{space} and id=#{id}
+  </select>
+
+  <select id="taskRecent" resultType="java.util.LinkedHashMap">
+    select id,kind,status,filename,byte_size,progress_done,progress_total,diagnostic,candidate_id,created_at,started_at,finished_at,attempts
+    from document_task where space=#{space} order by created_at desc,id limit #{limit}
+  </select>
+
+  <update id="taskClaim">
+    update document_task set status='RUNNING',started_at=coalesce(started_at,now()),attempts=attempts+1,
+     lease_owner=#{owner},lease_expires_at=now()+(#{leaseSeconds}*interval '1 second')
+    where space=#{space} and id=#{id} and status='QUEUED'
+  </update>
+
+  <update id="taskProgress">
+    update document_task set progress_done=#{done},progress_total=#{total} where space=#{space} and id=#{id} and status='RUNNING'
+  </update>
+
+  <update id="taskReady">
+    update document_task set status='READY',candidate_id=#{candidate},progress_done=#{pages},progress_total=#{pages},metrics=#{metrics}::jsonb,
+     finished_at=now(),lease_owner=null,lease_expires_at=null,diagnostic=''
+    where space=#{space} and id=#{id} and status='RUNNING'
+  </update>
+
+  <update id="taskFail">
+    update document_task set status='FAILED',diagnostic=#{reason},metrics=#{metrics}::jsonb,finished_at=now(),
+     lease_owner=null,lease_expires_at=null
+    where space=#{space} and id=#{id} and status='RUNNING'
+  </update>
+
+  <update id="taskCompleteCancel">
+    update document_task set status='CANCELLED',finished_at=now(),cancelled_at=coalesce(cancelled_at,now()),
+     lease_owner=null,lease_expires_at=null
+    where space=#{space} and id=#{id} and status='RUNNING'
+  </update>
+
+  <select id="taskSourceForCandidate" resultType="java.util.UUID">
+    select source_document_id from document_task where space=#{space} and candidate_id=#{candidate} order by created_at desc limit 1
+  </select>
+
+  <update id="taskCancelQueued">
+    update document_task set status='CANCELLED',finished_at=now(),cancelled_by=#{actor},cancelled_at=now() where space=#{space} and id=#{id} and status='QUEUED'
+  </update>
+
+  <update id="taskRequestCancelRunning">
+    update document_task set cancel_requested=true,cancelled_by=#{actor} where space=#{space} and id=#{id} and status='RUNNING'
+  </update>
+
+  <select id="taskCancellationRequested" resultType="java.lang.Boolean">
+    select cancel_requested from document_task where space=#{space} and id=#{id}
+  </select>
+
+  <select id="taskCancelOutsideTenant" resultType="java.lang.Boolean">
+    select audit_cancel_document_task(#{task},#{reason})
+  </select>
+
+  <select id="taskQueued" resultType="java.util.LinkedHashMap">
+    select * from audit_document_queue()
+  </select>
+
+  <select id="taskRecover" resultType="java.lang.Integer">
+    select audit_recover_document_tasks(#{force})
+  </select>
+
+  <select id="taskAlertState" resultType="java.util.LinkedHashMap">
+    select status,diagnostic,kind,filename from document_task where space=#{space} and id=#{id}
+  </select>
+
+  <insert id="taskEvent">
+    insert into audit_event(actor,action,resource_id,detail,space) values(#{actor},#{action},#{resourceId},#{detail}::jsonb,#{space})
+  </insert>
+</mapper>

@@ -1,0 +1,45 @@
+# 工作卡 P2-C document 原件、候选与费率附件迁移
+
+- 阶段/批次ID、状态：P2 / P2-C；**PASSED**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「完整授权02，03阶段开发，进行完02阶段后自动继续进行03开发，03完成后停止」。授权含 P2/P3 全部小批次及门禁后逐文件本地提交；push/部署/真实外发/付费模型/用户 8086/8087 与在用库未授权。
+- 分支/base HEAD：`v3/mybatis-migration` / `567f5f3`（P2-B 本地提交）。用户保护未提交内容 `docs/v3/ledger.md`(M)、`docs/v3/handoff/mybatis-migration-audit.md`(??) 不覆盖不暂存。
+- 阶段前置：P0 PASSED、P1 PASSED、P2-A PASSED、P2-B PASSED（identity 23 运行 0 失败；legacy 8 + gateway 6 通过）。
+- 业务问题/真实入口→调用者→事务/SQL/下游：
+  - `DocumentRepository`（J0822–J0870）：入口 `/internal/documents/receipts`、图片组/原件登记/任务查询/取消/下载/候选页块/任务恢复与交接队列；每个操作经 `TenantScope` 在事务内由既有 `TenantContextMapper.bindScope` 绑定 `audit.tenant/audit.actor`；原件 `content`、候选 `source_bytes`、页图/块图保持 bytea 流式读写；配额（每空间 3 待处理/100 未确认、1 GiB/空间、10 GiB/实例）与 `queueFull`/`fileLimit`/`notFound`/`validation` 语义不变；重复上传复用任务/原件、任务领取/进度/READY/失败/取消均带 `status`/`lease_owner`/`cancel_requested` 条件；`cancelOutsideTenant`/`recover`/`handoffQueue` 仍调用原 security definer 函数；`document_outbox` 插入与候选/任务同事务。
+  - `BillExtractionService`（J0795–J0802）：入口 `/internal/documents/extractions`（粘贴文本/文本 PDF）；模型与脱敏调用仍在事务外，`extraction` 先落 `EXTRACTING`，结果 `VALIDATED/QUARANTINED/FAILED`，失败保留候选与错误；`saved/bytes/list` 租户内读取。
+  - `CandidateWriter`（J0803–J0813）：候选行、页/块证据、同步候选原件 `source_document(candidate_id)`、账单候选信封与 `audit_event`；页/块图片用 `Files.newInputStream` + `BinaryContent` 流式写入；只由 `DocumentRepository.finish` 事务内调用。
+  - `RateAttachmentService`（J0872–J0885）：入口 `/internal/documents/rate-attachments`；原件 `content` 复用、附件头、解析行每 500 行一批写入、诊断冻结与摘要/分页/原件读取；行批量写入改用单条 `jsonb_to_recordset` 集合插入（原 `jdbc.batchUpdate` 语义：每 500 行独立事务、行不可变；减少 MyBatis foreach 参数映射分配）。
+- 本批输入/输出、状态/错误/超时/幂等语义：输入输出字段、状态机、错误码/HTTP 状态、租约 fencing、取消/交接幂等、配额拒绝与原 JDBC 一致；保留显式租户条件与 RLS；流式读取不在内存整块加载（`ResultHandler<BinaryStream>` + 驱动 `getBinaryStream`）；流式写入 `setBinaryStream`；异常在 ResultHandler 外统一抛出，保持 `DocumentApiException`/`UncheckedIOException` 原类型（避免 MyBatis 包装）。
+- 数据 owner/受影响契约版本与消费者：document 拥有 extraction/tariff_candidate/page/block/source_document/document_task/image/tariff_rate_attachment/row/bill_candidate/audit_event/document_outbox 等；不改 V1–V4 迁移、函数、RLS、角色授权；不改内部 API/信封/动作清单；消费者 legacy-host 不变。
+- 允许文件（显式清单）：
+  - `docs/architecture/mybatis-migration/ledger.md`、`work-cards/P2-C.md`
+  - `services/document-service/src/main/java/com/example/freightaudit/document/security/MyBatisPersistenceConfiguration.java`（MapperScan 加 `document.domain.mapper`、`callSettersOnNulls=true`）
+  - `services/document-service/src/main/java/com/example/freightaudit/document/domain/mapper/BinaryStream.java`、`BinaryStreamTypeHandler.java`、`BinaryContent.java`、`BinaryContentTypeHandler.java`（新）
+  - `services/document-service/src/main/java/com/example/freightaudit/document/domain/mapper/DocumentRepositoryMapper.java` + `resources/mappers/DocumentRepositoryMapper.xml`（新）
+  - `services/document-service/src/main/java/com/example/freightaudit/document/domain/mapper/BillExtractionMapper.java` + `resources/mappers/BillExtractionMapper.xml`（新）
+  - `services/document-service/src/main/java/com/example/freightaudit/document/domain/mapper/CandidateWriterMapper.java` + `resources/mappers/CandidateWriterMapper.xml`（新）
+  - `services/document-service/src/main/java/com/example/freightaudit/document/domain/mapper/RateAttachmentMapper.java` + `resources/mappers/RateAttachmentMapper.xml`（新）
+  - `services/document-service/src/main/java/com/example/freightaudit/document/domain/DocumentRepository.java`、`BillExtractionService.java`、`CandidateWriter.java`、`RateAttachmentService.java`
+  - `services/document-service/src/test/java/com/example/freightaudit/document/DocumentPersistenceMigrationTest.java`（新，真实 PG 非 owner 运行账号 + 原 JDBC oracle/RLS/流式/配额/回滚/租约/取消/交接/提取/附件）
+  - `services/document-service/src/test/java/com/example/freightaudit/document/DocumentPersistencePerformanceTest.java`（新，`document.performance=true` 时比较流式读取与批量行写入）
+- 排除项：不改迁移/函数/RLS/角色；不改 API/信封/动作清单；不迁移 `DocumentEventPublisher`/`DocumentTaskWorker`/`EnvelopeVerifier`（P2-D）；不转对象存储；不新增缓存/事务边界。
+- 白名单外必要修复：无。
+- 全局不变量、spec 验收 ID 及映射：P2-03（G03/Q01）：原件 SHA/长度/bytea 流、候选/附件、配额失败拒绝、写入异常整体回滚、任务 READY/handoff 同事务、租约/取消正确；P2-04（P01/P02/P04/P05/P06）：流与批量资源占用比较、无新增 N+1、外部模型/解析调用保持事务外。
+- AUTH/FIN 决策状态：不改变身份/权限/文档契约；无待用户决定项。
+- 隔离环境：Testcontainers 临时 `postgres:16-alpine`（沙箱外运行，结束自动删除）；运行账号非 superuser、非 BYPASSRLS、非表 owner；既有容器与用户 8086/8087 不触碰；无模型/真实外发/真实凭据。
+- 基线/失败反例及原始输入：迁移前 JDBC 查询保留为测试内 oracle；既有 document 37 测试作为行为回归分母。
+- 实施步骤：建 Mapper/XML 与流式处理器 → 替换四个调用者（保持事务/校验/错误/配额/租约）→ 新增等价/RLS/流式/配额/回滚/性能测试 → 定向与 document 全量回归 → 证据落盘 → 台账/工作卡 → 逐文件提交。
+- 回退：仅替换 SQL 执行层；回退为恢复原 JDBC 语句并移除 Mapper 注入；无 schema/数据变更。
+- 退出条件：P2-03/P2-04 证据齐全且断言通过；document 全部测试通过；证据与源码一致。
+- 实际执行记录：
+  - 新增 `document.domain.mapper` 四组 Mapper/XML 与 `BinaryStream`/`BinaryContent` 流式处理器；`MyBatisPersistenceConfiguration` 扩包并开启 `callSettersOnNulls`。
+  - `DocumentRepository`：读路径改 Mapper；流式原件/候选/页图/块图用 `ResultHandler<BinaryStream>`；写入用 `BinaryContent`；异常在回调外抛出保持原类型；`context` 零行仍抛 `EmptyResultDataAccessException`。
+  - `BillExtractionService`/`CandidateWriter`：去 `JdbcTemplate` 改 Mapper；保持脱敏/模型事务外、候选/原件/页块/事件同事务；`rawBytes` 通过 Map 取 `byte[]` 验证与 PG 类型映射。
+  - `RateAttachmentService`：去 `JdbcTemplate`；行批量改单条 `jsonb_to_recordset` 插入（每 500 行独立事务），减少 foreach 参数映射分配；流式原件读取异常在回调外重抛。
+  - 测试分母与结果（沙箱外，真实 PG 16）：
+    - `services/document-service` 全量：41 运行 0 失败 1 跳过（跳过为 `DocumentPersistencePerformanceTest` 非性能模式）；新增 `DocumentPersistenceMigrationTest` 3 用例通过（真实 PG + 非 owner nobypassrls 运行账号；覆盖流式读写字节/长度、重复上传、storeOriginal、图片组顺序、写入异常回滚、3 待处理配额 `QUEUE_FULL`、租约 fencing、取消/运行中取消标记、`cancelOutsideTenant`/`recover`/`handoffQueue`、页/块候选与图片流、同步候选原件回落、账单候选信封、交接 outbox、跨空间 404/空列表/无上下文 0 行、提取成功/失败保留候选、附件真实解析与摘要/分页/原件读取及 JDBC oracle 对照）。
+    - 性能（`document.performance=true`，同隔离 PG/运行账号/数据，交替执行）：流式读取 2 MiB 原件 500 样本（150 预热）：baseline p50/p95/p99=15.280/20.454/22.673 ms，target=15.492/21.429/23.627 ms，ratio=1.014/1.048/1.042（门槛 p95≤1.10、p99≤1.15）；费率行批量 500 行/批、25 轮×10 批=250 样本：baseline p50/p95/p99=24.884/29.281/34.117 ms，target=16.691/19.527/29.844 ms，ratio=0.671/0.667/0.875；每批分配字节约 target 451 KB vs baseline 259 KB（集合 JSON 序列化+MyBatis 元数据，无保留增长）；结果行数每附件 5000 行一致。
+  - 证据：`reports/v3-microservices/mybatis-migration/P2-C/20261229T021800Z/`（`document-full-test.log`、`document-parity-test.log`、`document-perf-summary.json`、`mvn-perf.log`、`env.txt`）。
+  - 未验项：P2-D 任务与交付（DocumentTaskWorker/DocumentEventPublisher/EnvelopeVerifier）未迁；P03/P06 全量场景（500/5千/5万/10万票 chunk）不属 P2-C；未跑 P2 阶段出口完整 reactor verify（P2-D 后执行）。
+- Git：本批待逐文件暂存后本地提交（禁止 `git add .`/`-A`；用户保护文件不暂存）。
+- 下一动作：P2-D document 任务与交付迁移。

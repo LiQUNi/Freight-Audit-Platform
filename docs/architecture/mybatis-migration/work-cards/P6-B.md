@@ -1,0 +1,46 @@
+# 工作卡 P6-B legacy 读模型与复算
+
+- 阶段/批次ID、状态：P6 / P6-B；**IN_PROGRESS**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「授权 P6 阶段开发」。含门禁后逐文件本地提交；push/merge/tag/release、真实实例部署、真实外发、付费模型、用户 8086/8087 与在用库操作**未**授权。
+- 分支/base HEAD：`v3/mybatis-migration` / `b8bdc7c`（P6-A 本地提交）。用户保护未提交内容（`docs/v3/ledger.md`、`docs/v3/handoff/*`）不覆盖/不暂存/不清理。
+- 阶段前置：P5 PASSED；P6-A PASSED（legacy-host 全量 211 运行 0 失败 8 跳过）。
+- 业务问题/真实入口→调用者→事务/SQL/下游：
+  - `AuditStore`：数据集导入幂等（`on conflict do nothing` + 回查）、数据集/结果读取、旧数据集 `shipment_result` 结果分块 upsert、`audit_event` 记录；`requireRun/requireCase` 租户归属校验；`jdbc()` 转发访问器在 P6-B 调用者迁移后移除（`DisputeService` 临时改注入 `JdbcTemplate`，SQL 留待 P6-C 迁移）。
+  - `AuditBatch`：旧数据集 Spring Batch `freightAudit` 作业 tasklet 分块（100 行）写结果与进度、统计完成；run 创建/执行/失败标记；启动孤儿恢复（`audit_open_runs()`、仅 `input_revision_id is null` 的 legacy run）；每日调度（`audit_due_datasets()`）与三次重试。
+  - `AuditApplicationService`：详情/结果页/发布检查/重启/提取读取/下载草稿/案件跳转；健康探针 `select 1`（2 秒超时）；远程模式分支与 `audit.remote.enabled`/`audit.document.remote-enabled` 默认路径不变。
+  - `ParcelImportApplicationService`：无费率表上传时按已发布合同读取 `terms`；`store.importDataset` 保持幂等。
+  - `QueueRepository`：`COMPLETED` 校验、快照（repeatable read）内分页行/总数/汇总/图表/统计，10 个筛选键与 `pending`/`proof` scope；动态片段仅由白名单键与 `ChineseLabels.LABELS` 常量生成，用户值全部 `#{}` 绑定。
+  - `QueueComposer`：远程模式队列叠加本地案件状态（`dispute_case`+`claim_registration`）；远程不可达抛出 503 语义不变。
+  - `WorkspaceRepository`：工作台快照（数据集/运行/承运商/提取/事件/案件/用户/企业名）、`home` 发布校验、`schedule` 0 行抛 `EmptyResultDataAccessException(1)`、`carrier` upsert、事件同事务。
+  - `ParcelRelationRepository`：合同/输入/明细/对账读模型（动态 IN、`unnest` 对改 `foreach` 等值列表、分页、CTE/LATERAL）、调整/重复审核/导入写（单行与 5000 行批次按 500 行分块多值插入）、输入清单冻结/校验（advisory 锁函数、`for update` 行锁、manifest 摘要）、run 领取 `update ... returning`（fencing token/offset/total/manifestDigest/requestKind）、chunk 提交/CAS/取消/失败/完成发布、恢复（`for update skip locked`）、权限撤销拒绝；`source_document` 原件 bytea 写入改为 `byte[]` 参数。
+  - `ReconciliationDispatchRepository`：调度意图代次（`coalesce(max(generation),0)+1`）、容量锁函数与 1000 上限、`for update` 行锁、过期/超时/临时失败三态与 3 次重试、失败告警 upsert 与事件。
+  - `ReconciliationOutboxRepository`：outbox 领取/确认发布/defer/对账函数/指标函数；`tx.recovery` 恢复事务语义不变。
+  - `AlertRepository`：告警 upsert/确认/解决/列表/汇总/追踪与 `audit_event` 同事务。
+- 本批输入/输出、状态/错误/超时/幂等语义：公开方法签名、返回 Map 键名与类型、异常类型（`EmptyResultDataAccessException`、`IllegalArgumentException`、`ConcurrentModificationException`、`IllegalStateException`、`AccessDeniedException`、`DataAccessException` 回滚）、行数/CAS、`on conflict do nothing`、`returning`、`for update`/`skip locked` 与 JSONB 文本口径保持不变；事务边界仍由 `TenantTransactions`/`@Transactional` 管理。
+- 数据 owner、受影响契约版本与消费者：legacy-host 过渡宿主自有表（`dataset`、`audit_run`、`shipment_result`、`audit_event`、`audit_alert`、`parcel_*`、`carrier_statement`、`charge_*`、`input_charge`、`expected_charge`、`reconciliation_dispatch/outbox`、`dispute_case`、`claim_registration`、`tariff_version`、`carrier`、`extraction` 及 `audit_*()` 函数）；不改表结构/迁移/RLS/触发器/HTTP 契约。
+- 允许文件（显式清单）：
+  - `docs/architecture/mybatis-migration/ledger.md`、`work-cards/P6-B.md`
+  - 新增 Mapper 接口：`legacy-host/src/main/java/com/example/freightaudit/ingestion/mapper/{AuditStoreMapper,QueueMapper,WorkspaceMapper}.java`、`reconciliation/mapper/{ParcelRelationMapper,ReconciliationDispatchMapper,ReconciliationOutboxMapper}.java`、`security/mapper/AlertMapper.java`
+  - 新增 Mapper XML：`legacy-host/src/main/resources/mappers/{AuditStoreMapper,QueueMapper,WorkspaceMapper,ParcelRelationMapper,ReconciliationDispatchMapper,ReconciliationOutboxMapper,AlertMapper}.xml`
+  - 修改业务类：`batch/AuditBatch.java`、`ingestion/{AuditStore,AuditApplicationService,ParcelImportApplicationService,QueueComposer,QueueRepository,WorkspaceRepository}.java`、`reconciliation/{ParcelRelationRepository,ReconciliationDispatchRepository,ReconciliationOutboxRepository}.java`、`security/AlertRepository.java`
+  - 依赖适配（最小）：`dispute/DisputeService.java`（仅构造注入 `JdbcTemplate` 取代 `store.jdbc()`，SQL 留 P6-C）
+  - `security/MyBatisPersistenceConfiguration.java`（开启 `callSettersOnNulls=true` 保持 Map 结果 NULL 键，与 P2/P3/P4 其他服务一致；否则 `detail.html` 的 `caseRecord.returned_reason` 与调整 JSON 的 `proposed_revision_id` 等 NULL 键缺失）
+  - 测试接线（仅构造参数/辅助方法/直接 JDBC 引用，不改断言）：`TestMappers.java`、`ApplicationFlowTest.java`、`LiveDocumentFlowTest.java`、`WorkspaceRepositoryTest.java`、`DocumentTaskTest.java`、`BillStatementImportTest.java`、`QueueComposerTest.java`、`CaseWorkflowTest.java`、`ingestion/{ReconciliationRunTest,ReconciliationDispatchRequestTest,ReconciliationDispatchProcessTest,ReconciliationDispatchProcessProbe,ReconciliationRecoveryProbe}.java`、`security/ReconciliationDispatchFailureTest.java`
+  - 新增定向测试：`legacy-host/src/test/java/com/example/freightaudit/LegacyReadModelMigrationTest.java`
+- 排除项：不改表结构/迁移/RLS/触发器/角色授权、不改 HTTP 路径/信封/错误码、不改金额与合同条款口径、不改既有测试断言、不迁移 P6-C 范围（`CaseRepository`、`DisputeService` SQL、`RecoveryRepository`、`SharedModelQuota`）。
+- 白名单外必要修复：`DisputeService` 仅因移除 `AuditStore.jdbc()` 而注入 `JdbcTemplate`（失败断言→编译依赖 `store.jdbc()`→调用链 `DisputeService.open/generate/...`→必要性→最小范围仅替换访问器→定向+受影响回归）；`MyBatisPersistenceConfiguration` 开启 `callSettersOnNulls`（失败断言 `ApplicationFlowTest.adjustmentArrivingBeforeOriginalStaysPendingUntilLinked`/`uploadRunRenderReviewRerunAndConcurrency`→MyBatis Map 省略 NULL 列→`proposed_revision_id`/`returned_reason` 键缺失→与 P2/P3/P4 服务同一配置对齐）；`QueueComposerTest` 以 mock Mapper 替代 mock JdbcTemplate；`WorkspaceRepositoryTest` 的 `PageHookJdbc` 改为包装 Mapper 代理触发同位置钩子。
+- 全局不变量、spec 验收 ID 及映射：P6-01（legacy 等价：默认远端/禁用路径、owner/RLS、幂等与锁语义不变）、P6-03（J0006–J0017、J0186–J0210、J0217–J0229、J0235–J0245、J0264–J0410 有 Mapper statement）。
+- AUTH/FIN 决策状态：不改授权/金额语义；租户来自已验证 context；无待决项。
+- 隔离环境：Testcontainers `postgres:16-alpine`（沙箱外）；不操作任何用户容器/库；无 RabbitMQ/模型/真实外发。
+- 基线/失败反例：原 JDBC 语句为 oracle；保留既有 `WorkspaceRepositoryTest`、`QueueComposerTest`、`ReconciliationRunTest`、`ReconciliationDispatch*Test`、`ApplicationFlowTest`、`BillStatementImportTest`、`CaseWorkflowTest`、`DocumentTaskTest` 断言；新增定向测试覆盖读模型等价、500 行/5000 行分块、run 领取/提交/CAS/恢复、调度失败三态、outbox 领取确认、告警 upsert/解决/追踪、RLS 跨租户不可见、快照分页钩子。
+- 实施步骤：写 Mapper/XML → 业务类改调 Mapper（保持 SQL/异常/锁/CAS/分块）→ 测试接线 → 定向测试 → legacy-host 全量 → 证据/台账 → 逐文件提交。
+- 回退：仅替换执行通道，无 schema/数据变更，回退即回到 `b8bdc7c` 已测源码树。
+- 退出条件：P6-01/P6-03 证据齐全；定向 + legacy-host 全量回归通过。
+- 实际执行记录、tested源/构建/证据hash（执行后填写）：
+  - 2026-12-29 实施完成。新增 7 组 Mapper/XML（`AuditStoreMapper` 35、`QueueMapper` 11、`WorkspaceMapper` 11、`AlertMapper` 13、`ReconciliationDispatchMapper` 19、`ReconciliationOutboxMapper` 8、`ParcelRelationMapper` 103，共 200 语句；legacy-host 总 337，全局短名唯一 337/337）。迁移 11 个业务类，移除 `AuditStore.jdbc()`；`DisputeService` 临时注入 `JdbcTemplate`（SQL 留 P6-C）；`MyBatisPersistenceConfiguration` 开启 `callSettersOnNulls=true` 保持 Map NULL 键。批次写入按 500 行分块；`source_document` 原件改 `byte[]`；`chargeLineIds` 的 `unnest` 改等价元组 `foreach`；`QueueRepository` 动态片段仅由白名单键与 `ChineseLabels.LABELS` 常量生成、用户值全部 `#{}` 绑定。
+  - 定向：`LegacyReadModelMigrationTest` 2/2（数据集导入幂等/520 行结果分块/恢复事件、队列筛选+注入+汇总图表+NULL 统计、工作台投影/调度/承运商、告警 upsert/确认/解决/追踪）；受影响既有测试 `ApplicationFlowTest`、`WorkspaceRepositoryTest`、`QueueComposerTest`、`ReconciliationRunTest`、`ReconciliationDispatchRequestTest`、`ReconciliationDispatchFailureTest`、`ReconciliationDispatchProcessTest`、`BillStatementImportTest`、`DocumentTaskTest`、`CaseWorkflowTest`、`CaseReadModelParityTest` 全通过。
+  - 全量：`.\mvnw.cmd -B -o -pl legacy-host test "-Daudit.testcontainers=true"` → `Tests run: 213, Failures: 0, Errors: 0, Skipped: 8`，BUILD SUCCESS（基线 211/8 跳过 + 新增 2）。
+  - 静态零残留：11 个 P6-B 业务类 `JdbcTemplate|\.jdbc\(|jdbc\.|prepareStatement|createStatement|getConnection|ResultSet|PreparedStatement` 命中 0。
+  - 证据：`reports/v3-microservices/mybatis-migration/P6-B/20261229T092743Z/`（`summary.txt`、`legacy-host-test.log` sha256 `253840d26f42fe10132157b482fc39dc4f99b20cdd4ead525bb56a0f5c881320`、`surefire-reports/`）。
+- Git暂存文件清单、门禁、实际commit或未提交说明：仅逐文件暂存本工作卡允许文件；用户保护文件 `docs/v3/ledger.md`、`docs/v3/handoff/*` 未暂存未清理；本地提交见 git log。
+- 下一动作/交接：P6-C legacy 索赔、回款与配额（`CaseRepository`、`DisputeService`、`RecoveryRepository`、`SharedModelQuota`）。

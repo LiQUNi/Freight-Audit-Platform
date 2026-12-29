@@ -211,9 +211,7 @@ public class InternalAuditRunController {
         UUID run=uuid(id);
         return guard.scoped(tenant,()->{
             store.requireRun(run);
-            var row=store.jdbc().queryForMap(
-                "update audit_run set status='STARTING' where id=? and status='FAILED' returning dataset_id",run);
-            batch.dispatch(run,(UUID)row.get("dataset_id"),launcher,job,tenant.actor());
+            batch.restart(run,launcher,job,tenant.actor());
             return Map.of("id",run,"status","STARTING");
         });
     }

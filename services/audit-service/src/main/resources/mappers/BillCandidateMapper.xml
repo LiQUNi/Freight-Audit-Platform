@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.reconciliation.mapper.BillCandidateMapper">
+
+  <select id="list" resultType="java.util.LinkedHashMap">
+    select b.id,b.carrier,b.contract_number,b.statement_number,b.source_kind,b.status,b.candidate_id,
+     b.filled_by,b.filled_at,b.confirmed_at,b.input_revision_id,
+     (select count(*) from bill_review_line l where l.space=b.space and l.bill_id=b.id) as line_count
+    from bill_review b where b.space=#{space} order by b.filled_at desc,b.id
+  </select>
+
+  <select id="byTask" resultType="java.util.LinkedHashMap">
+    select id,status,carrier,contract_number,statement_number,candidate_id from bill_review
+    where space=#{space} and task_id=#{task}
+  </select>
+
+  <select id="bySource" resultType="java.util.LinkedHashMap">
+    select id,status,carrier,contract_number,statement_number,source_kind from bill_review
+    where space=#{space} and source_document_id=#{source} order by filled_at limit 1
+  </select>
+
+  <insert id="insertStatementCandidate">
+    insert into bill_review(id,space,task_id,candidate_id,source_document_id,carrier,contract_number,
+     statement_number,source_kind,status,filled_by)
+    values(#{id},#{space},null,null,#{source},#{carrier},#{contract},#{statement},#{sourceKind},'READY',#{actor})
+  </insert>
+
+  <select id="headerLock" resultType="java.util.LinkedHashMap">
+    select space,id,candidate_id,task_id,source_document_id,source_kind,carrier,contract_number,
+     statement_number,status,filled_by,filled_at,confirmed_by,confirmed_at,input_revision_id
+    from bill_review where space=#{space} and id=#{id} for update
+  </select>
+
+  <select id="headerRead" resultType="java.util.LinkedHashMap">
+    select space,id,candidate_id,task_id,source_document_id,source_kind,carrier,contract_number,
+     statement_number,status,filled_by,filled_at,confirmed_by,confirmed_at,input_revision_id
+    from bill_review where space=#{space} and id=#{id}
+  </select>
+
+  <select id="detailLines" resultType="java.util.LinkedHashMap">
+    select line_number,external_line_id,tracking_raw,tracking_normalized,fee_code,line_kind,reference_line,
+     billed_grams,amount_cents,source_page,anchors::text as anchors,note
+    from bill_review_line where space=#{space} and bill_id=#{billId} order by line_number
+  </select>
+
+  <delete id="deleteLines">
+    delete from bill_review_line where space=#{space} and bill_id=#{billId}
+  </delete>
+
+  <insert id="insertLine">
+    insert into bill_review_line(space,bill_id,line_number,external_line_id,tracking_raw,
+     tracking_normalized,fee_code,line_kind,reference_line,billed_grams,amount_cents,source_page,anchors,note)
+    values(#{space},#{billId},#{number},#{externalLineId},#{trackingRaw},#{trackingNormalized},#{fee},
+     #{kind},#{reference},#{grams},#{amountCents},#{page},#{anchors}::jsonb,#{note})
+  </insert>
+
+  <update id="confirmed">
+    update bill_review set status='CONFIRMED',confirmed_by=#{actor},confirmed_at=now(),input_revision_id=#{input}
+    where space=#{space} and id=#{id} and status='READY'
+  </update>
+
+  <select id="sourceDocument" resultType="java.util.LinkedHashMap">
+    select coalesce(source_document_id::text,'') as source_document_id from bill_review where space=#{space} and id=#{id}
+  </select>
+
+  <insert id="event">
+    insert into audit_event(actor,action,resource_id,detail,space) values(#{actor},#{action},#{resourceId},#{detail}::jsonb,#{space})
+  </insert>
+</mapper>

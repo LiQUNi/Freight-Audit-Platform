@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.ingestion.mapper.ExtractionMapper">
+
+  <insert id="extractionInsert">
+    insert into extraction(id,actor,filename,sha256,raw_bytes,raw_text,masked_text,status,space)
+    values(#{id},#{actor},#{filename},#{sha256},#{rawBytes},#{rawText},#{maskedText},'EXTRACTING',#{space})
+  </insert>
+
+  <update id="extractionUpdateBody">
+    update extraction set body=#{body}::jsonb,status=#{status} where id=#{id}
+  </update>
+
+  <update id="extractionUpdateFailedBody">
+    update extraction set body=#{body}::jsonb,status='FAILED',error=#{error} where id=#{id}
+  </update>
+
+  <update id="extractionUpdateFailed">
+    update extraction set status='FAILED',error=#{error} where id=#{id}
+  </update>
+
+  <select id="extractionLock" resultType="java.util.LinkedHashMap">
+    select id,actor,filename,sha256,raw_text,body::text as body_json,status,error,space
+    from extraction where id=#{id} and space=#{space} for update
+  </select>
+
+  <select id="extractionPriorIngest" resultType="java.lang.String">
+    select detail-&gt;&gt;'datasetId' as id from audit_event where action='INGEST_EXTRACTION' and resource_id=#{resourceId} order by id limit 1
+  </select>
+</mapper>

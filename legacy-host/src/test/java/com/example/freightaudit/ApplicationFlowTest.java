@@ -33,6 +33,7 @@ class ApplicationFlowTest {
     @Autowired Job job;
     @Autowired DisputeService disputes;
     @Autowired WebApplicationContext context;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
     @Autowired InvoiceExtractionService extraction;
     @Autowired PrivacyMasker masker;
     @MockitoSpyBean ModelGateway gateway;
@@ -60,21 +61,21 @@ class ApplicationFlowTest {
     /** V3-03-D：宿主不再 seed 账号，测试自建 mock 认证所需的平台账号（沿用旧 seed 的 team 空间）。 */
     @BeforeEach void platformAccounts(){
         for(String[] account:new String[][]{{"admin","ADMIN"},{"reviewer","REVIEWER"},{"viewer","VIEWER"}}){
-            store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused',?,'team') on conflict(username) do nothing",
+            jdbc.update("insert into app_user(username,password_hash,role,space) values(?,'unused',?,'team') on conflict(username) do nothing",
                 account[0],account[1]);
         }
     }
     UUID imported() throws Exception {return store.importDataset(Files.readString(Path.of("fixtures/upstream/dataset.json")),"test");}
     @Test void legacyStartupRecoveryLeavesLeasedRelationExecutionUntouched() throws Exception {
         String name="lease_"+UUID.randomUUID().toString().substring(0,8),space="user:"+name;
-        store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,space);
+        jdbc.update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,space);
         publishedRelationContract(space,name,"C-LEASE",1000,0,0,0,com.example.freightaudit.contract.ContractTerms.PEAK_BUNDLED);
         var imported=importRelations(user(name).roles("OWNER"),name,"CN","C-LEASE",
             ParcelRelationImportService.WAREHOUSE_HEADER+"\nLEASE1,2026-10-15,500,10,10,10,否,否",
             ParcelRelationImportService.BILLS_HEADER+"\nOCT1,L1,LEASE1,BASE,500,1000");
         UUID input=UUID.fromString(imported.path("id").asText());
         UUID run=UUID.randomUUID();
-        store.jdbc().update("""
+        jdbc.update("""
             insert into audit_run(id,space,dataset_id,input_revision_id,status,rule_version,as_of_date,initiated_by,
              input_digest,implementation_id,total_units,input_manifest,request_actor,request_organization_role,request_kind,
              lease_owner,lease_expires_at,fencing_token,cancel_requested)
@@ -83,37 +84,38 @@ class ApplicationFlowTest {
              'live-other-process',clock_timestamp()+interval '10 minutes',1,true
             from audit_run r join parcel_input_revision i on i.space=r.space and i.published_run_id=r.id where i.id=?
             """,run,input);
-        var before=store.jdbc().queryForMap("select status,lease_owner,lease_expires_at,fencing_token,chunk_offset,cancel_requested from audit_run where id=?",run);
+        var before=jdbc.queryForMap("select status,lease_owner,lease_expires_at,fencing_token,chunk_offset,cancel_requested from audit_run where id=?",run);
         batch.recoverOrphans(launcher);
-        assertEquals(before,store.jdbc().queryForMap("select status,lease_owner,lease_expires_at,fencing_token,chunk_offset,cancel_requested from audit_run where id=?",run));
-        assertEquals(0,store.jdbc().queryForObject("select count(*) from audit_event where resource_id=? and action in ('ORPHAN_RECOVERED','ORPHAN_RUN_RECOVERED')",Integer.class,run.toString()));
+        assertEquals(before,jdbc.queryForMap("select status,lease_owner,lease_expires_at,fencing_token,chunk_offset,cancel_requested from audit_run where id=?",run));
+        assertEquals(0,jdbc.queryForObject("select count(*) from audit_event where resource_id=? and action in ('ORPHAN_RECOVERED','ORPHAN_RUN_RECOVERED')",Integer.class,run.toString()));
     }
     @Test void scheduledRetriesExhaustWithVisibleFailure() throws Exception {
         UUID data=imported();
-        store.jdbc().update("update dataset set scheduled=true where id=?",data);
+        jdbc.update("update dataset set scheduled=true where id=?",data);
         doThrow(new IllegalStateException("synthetic storage failure")).when(store).saveResults(any(),anyList());
         try{
             var config=new AuditBatch(store,context.getBean(com.example.freightaudit.reconciliation.UpsAuditEngine.class),
                 context.getBean(com.example.freightaudit.reconciliation.ParcelAuditEngine.class),
                 context.getBean(com.example.freightaudit.analytics.CarrierStatistics.class),
                 context.getBean(io.micrometer.observation.ObservationRegistry.class),
-                context.getBean(org.springframework.batch.core.repository.JobRepository.class));
+                context.getBean(org.springframework.batch.core.repository.JobRepository.class),
+                context.getBean(com.example.freightaudit.ingestion.mapper.AuditStoreMapper.class));
             var task=org.springframework.test.util.ReflectionTestUtils.invokeMethod(config,"dailyTask",launcher,job,true,1L);
             org.springframework.test.util.ReflectionTestUtils.invokeMethod(task,"trigger");
-            assertEquals(3,store.jdbc().queryForObject("select count(*) from audit_event where action='RUN_FAILURE' and resource_id=?",Integer.class,data.toString()));
-            UUID run=store.jdbc().queryForObject("select id from audit_run where dataset_id=? order by created_at desc limit 1",UUID.class,data);
-            assertEquals("FAILED",store.jdbc().queryForObject("select status from audit_run where id=?",String.class,run));
-            assertEquals(1,store.jdbc().queryForObject("select count(*) from audit_event where action='RUN_EXHAUSTED' and resource_id=?",Integer.class,run.toString()));
+            assertEquals(3,jdbc.queryForObject("select count(*) from audit_event where action='RUN_FAILURE' and resource_id=?",Integer.class,data.toString()));
+            UUID run=jdbc.queryForObject("select id from audit_run where dataset_id=? order by created_at desc limit 1",UUID.class,data);
+            assertEquals("FAILED",jdbc.queryForObject("select status from audit_run where id=?",String.class,run));
+            assertEquals(1,jdbc.queryForObject("select count(*) from audit_event where action='RUN_EXHAUSTED' and resource_id=?",Integer.class,run.toString()));
             mvc.perform(get("/api/results/"+run+"/page").with(user("admin").roles("ADMIN"))).andExpect(status().isServiceUnavailable());
             mvc.perform(get("/tasks").with(user("admin").roles("ADMIN"))).andExpect(status().isOk());
         }finally{
-            store.jdbc().update("update dataset set scheduled=false where id=?",data);
+            jdbc.update("update dataset set scheduled=false where id=?",data);
             doCallRealMethod().when(store).saveResults(any(),anyList());
         }
     }
     @Test void foreignResourcesAndWorkerContextAreRejected() throws Exception {
         String a="isolate_a_"+UUID.randomUUID().toString().substring(0,8),b="isolate_b_"+UUID.randomUUID().toString().substring(0,8);
-        for(String name:List.of(a,b))store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,"user:"+name);
+        for(String name:List.of(a,b))jdbc.update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,"user:"+name);
         String json=Files.readString(Path.of("fixtures/upstream/dataset.json"));
         UUID data=store.scheduledSpace("user:"+a,()->store.importDataset(json,a));
         UUID run=store.scheduledSpace("user:"+a,()->{
@@ -123,7 +125,7 @@ class ApplicationFlowTest {
         String tracking=Json.s(item,"trackingId");
         UUID c=store.scheduledSpace("user:"+a,()->(UUID)disputes.open(run,tracking,a).get("id"));
         UUID extract=UUID.randomUUID();
-        store.jdbc().update("insert into extraction(id,actor,filename,sha256,raw_bytes,raw_text,masked_text,status,space) values(?,?,?,'synthetic',?,'synthetic','synthetic','FAILED',?)",
+        jdbc.update("insert into extraction(id,actor,filename,sha256,raw_bytes,raw_text,masked_text,status,space) values(?,?,?,'synthetic',?,'synthetic','synthetic','FAILED',?)",
             extract,a,"private.pdf",new byte[]{1,2,3},"user:"+a);
         var userB=user(b).roles("OWNER");
         for(String url:List.of("/api/results/"+run,"/api/results/"+run+"/page","/api/queue/"+run,"/export/"+run,
@@ -136,7 +138,7 @@ class ApplicationFlowTest {
         mvc.perform(post("/extract/"+extract+"/ingest").param("datasetId",data.toString()).with(userB).with(csrf())).andExpect(status().isNotFound());
         mvc.perform(post("/bulk/"+run).contentType("application/json").content("{}").with(userB).with(csrf())).andExpect(status().isNotFound());
         mvc.perform(post("/cases/"+c+"/draft").param("version","0").param("draft","bad").with(userB).with(csrf())).andExpect(status().isNotFound());
-        assertNull(store.jdbc().queryForObject("select draft from dispute_case where id=?",String.class,c));
+        assertNull(jdbc.queryForObject("select draft from dispute_case where id=?",String.class,c));
         fixtureSpace().remove();
         // V3-03-C：租户上下文只来自已解析身份绑定；绑定退出后即使已认证也必须拒绝，连接期不再回退身份表。
         identityFixture.close();identityFixture=null;
@@ -152,9 +154,9 @@ class ApplicationFlowTest {
         String owner="stmt_owner_"+UUID.randomUUID().toString().substring(0,8);
         String other="stmt_other_"+UUID.randomUUID().toString().substring(0,8);
         String viewer="stmt_viewer_"+UUID.randomUUID().toString().substring(0,8);
-        store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",owner,"user:"+owner);
-        store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",other,"user:"+other);
-        store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','VIEWER',?)",viewer,"user:"+viewer);
+        jdbc.update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",owner,"user:"+owner);
+        jdbc.update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",other,"user:"+other);
+        jdbc.update("insert into app_user(username,password_hash,role,space) values(?,'unused','VIEWER',?)",viewer,"user:"+viewer);
         byte[] csv=("bill,tracking,base_line,base_cents,supp_line,supp_cents,supp_ref,credit_line,credit_cents,credit_ref,currency,weight_g\n"
             +"STATEMENT-M-1,CNMVC1,L1,6960,L2,300,L1,L3,-100,L1,CNY,1200\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
         var ok=mvc.perform(statementForm(csv).with(user(owner).roles("OWNER")).with(csrf()))
@@ -192,8 +194,8 @@ class ApplicationFlowTest {
             long setup=System.nanoTime();UUID dataset=store.importDataset(Json.write(data),"capacity");
             long started=System.nanoTime();last=batch.start(dataset,launcher,job,"capacity");
             long elapsed=(System.nanoTime()-started)/1_000_000;
-            assertEquals(size,store.jdbc().queryForObject("select count(*) from shipment_result where run_id=?",Integer.class,last));
-            assertEquals("COMPLETED",store.jdbc().queryForObject("select status from audit_run where id=?",String.class,last));
+            assertEquals(size,jdbc.queryForObject("select count(*) from shipment_result where run_id=?",Integer.class,last));
+            assertEquals("COMPLETED",jdbc.queryForObject("select status from audit_run where id=?",String.class,last));
             measurements.add(Map.of("rows",size,"setupMillis",(started-setup)/1_000_000,"auditMillis",elapsed,"targetMillis",60000,"targetMet",elapsed<=60000));
         }
         UUID run=last;
@@ -218,7 +220,7 @@ class ApplicationFlowTest {
         }
         Collections.sort(durations);long p95=durations.get((int)Math.ceil(durations.size()*0.95)-1);
         Files.createDirectories(Path.of("reports/acceptance"));
-        String generic=store.jdbc().execute((org.springframework.jdbc.core.ConnectionCallback<String>)connection->{
+        String generic=jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<String>)connection->{
             try(var statement=connection.createStatement()){
                 statement.execute("set plan_cache_mode=force_generic_plan");
                 try{
@@ -250,7 +252,7 @@ class ApplicationFlowTest {
         var response=mvc.perform(multipart("/extract").file(new org.springframework.mock.web.MockMultipartFile("file","multi-page.pdf","application/pdf",Files.readAllBytes(AcceptanceFiles.ROOT.resolve("multi-page.pdf"))))
             .with(admin).with(csrf())).andExpect(status().isOk()).andReturn();
         UUID id=(UUID)response.getModelAndView().getModel().get("extractionId");
-        assertEquals("QUARANTINED",store.jdbc().queryForObject("select status from extraction where id=?",String.class,id));
+        assertEquals("QUARANTINED",jdbc.queryForObject("select status from extraction where id=?",String.class,id));
         UUID source=imported();
         mvc.perform(post("/extract/"+id+"/ingest").param("datasetId",source.toString()).with(admin).with(csrf())).andExpect(status().isBadRequest());
         doReturn(prediction.replace("\"base_charge\":20","\"base_charge\":19")).when(gateway).generate(eq("invoice"),anyString(),anyString());
@@ -260,14 +262,14 @@ class ApplicationFlowTest {
         UUID corrected=extraction.ingest(normal,source,prediction,"admin");
         assertEquals(corrected,extraction.ingest(normal,source,prediction,"admin"));
         assertNotEquals(source,corrected);
-        assertEquals(1,store.jdbc().queryForObject("select count(*) from audit_event where action='INGEST_EXTRACTION' and resource_id=?",Integer.class,normal.toString()));
-        assertEquals("QUARANTINED",store.jdbc().queryForObject("select status from extraction where id=?",String.class,normal));
+        assertEquals(1,jdbc.queryForObject("select count(*) from audit_event where action='INGEST_EXTRACTION' and resource_id=?",Integer.class,normal.toString()));
+        assertEquals("QUARANTINED",jdbc.queryForObject("select status from extraction where id=?",String.class,normal));
     }
     @Test void organizationInvitationExpiryAndRevocation() throws Exception {
         String owner="owner_"+UUID.randomUUID().toString().substring(0,8);
         String member="member_"+UUID.randomUUID().toString().substring(0,8);
         for(String name:List.of(owner,member))
-            store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,"user:"+name);
+            jdbc.update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,"user:"+name);
         var session=new org.springframework.mock.web.MockHttpSession();
         var ownerAuth=user(owner).roles("OWNER");
         String created=mvc.perform(post("/api/organizations/create").with(ownerAuth).with(csrf()).param("name","隔离验证企业"))
@@ -276,9 +278,9 @@ class ApplicationFlowTest {
         mvc.perform(post("/api/organizations/switch").session(session).with(ownerAuth).with(csrf()).param("space",space)).andExpect(status().isOk());
         String code=Json.s(Json.parse(mvc.perform(post("/api/organizations/invite").session(session).with(ownerAuth).with(csrf())
             .param("username",member).param("role","LOGISTICS")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString()),"code");
-        store.jdbc().update("update invitation set expires_at=now()-interval '1 second' where recipient=?",member);
+        jdbc.update("update invitation set expires_at=now()-interval '1 second' where recipient=?",member);
         mvc.perform(post("/api/organizations/join").with(user(member).roles("OWNER")).with(csrf()).param("code",code)).andExpect(status().isBadRequest());
-        assertEquals(0,store.jdbc().queryForObject("select count(*) from membership where username=?",Integer.class,member));
+        assertEquals(0,jdbc.queryForObject("select count(*) from membership where username=?",Integer.class,member));
         String next=Json.s(Json.parse(mvc.perform(post("/api/organizations/invite").session(session).with(ownerAuth).with(csrf())
             .param("username",member).param("role","VIEWER")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString()),"code");
         mvc.perform(post("/api/organizations/join").with(user(member).roles("OWNER")).with(csrf()).param("code",next)).andExpect(status().isOk());
@@ -290,7 +292,7 @@ class ApplicationFlowTest {
     }
     @Test void recoveryLedgerRejectsDuplicatesOverpaymentAndUnauthorizedWrites() throws Exception {
         UUID run=UUID.randomUUID(),dataset=imported();
-        store.jdbc().update("insert into audit_run(id,dataset_id,status,rule_version,as_of_date) values(?,?,'COMPLETED','test',current_date)",run,dataset);
+        jdbc.update("insert into audit_run(id,dataset_id,status,rule_version,as_of_date) values(?,?,'COMPLETED','test',current_date)",run,dataset);
         for(String tracking:List.of("LEDGER1","LEDGER2")){
             var amount=new java.math.BigDecimal("9.12");
             store.saveResult(run,new com.example.freightaudit.reconciliation.AuditResult(tracking,"TEST","TEST","CNY","2026-10-16","ANOMALY_DETECTED","REVIEW",
@@ -303,13 +305,13 @@ class ApplicationFlowTest {
             mvc.perform(post(root+"/decision").with(user("reviewer").roles("REVIEWER")).with(csrf())
                 .param("currency","CNY").param("reference",id.toString()).param("amount","8").param("note","最终回执")).andExpect(status().isOk());
         }
-        UUID id=store.jdbc().queryForObject("select id from dispute_case where run_id=? and tracking_id='LEDGER1'",UUID.class,run);
-        UUID other=store.jdbc().queryForObject("select id from dispute_case where run_id=? and tracking_id='LEDGER2'",UUID.class,run);
+        UUID id=jdbc.queryForObject("select id from dispute_case where run_id=? and tracking_id='LEDGER1'",UUID.class,run);
+        UUID other=jdbc.queryForObject("select id from dispute_case where run_id=? and tracking_id='LEDGER2'",UUID.class,run);
         String csv="币种,流水号,金额元,凭证说明\nCNY,"+UUID.randomUUID()+",2,到账\nUSD,"+UUID.randomUUID()+",2,错币种";
         mvc.perform(multipart("/api/recovery/"+id+"/payments/import")
             .file(new org.springframework.mock.web.MockMultipartFile("file","refund.csv","text/csv",csv.getBytes(java.nio.charset.StandardCharsets.UTF_8)))
             .with(user("admin").roles("ADMIN")).with(csrf())).andExpect(status().isBadRequest());
-        assertEquals(0,store.jdbc().queryForObject("select count(*) from refund_entry where case_id=?",Integer.class,id));
+        assertEquals(0,jdbc.queryForObject("select count(*) from refund_entry where case_id=?",Integer.class,id));
         String root="/api/recovery/"+id+"/payment",ref=UUID.randomUUID().toString();
         for(int i=0;i<2;i++)
             mvc.perform(post(root).with(user("admin").roles("ADMIN")).with(csrf())
@@ -330,19 +332,19 @@ class ApplicationFlowTest {
             for(var f:pool.invokeAll(work))codes.add(f.get());
             Collections.sort(codes);assertEquals(List.of(200,400),codes);
         }
-        UUID entry=store.jdbc().queryForObject("select id from refund_entry where reference=? and space='team'",UUID.class,ref);
+        UUID entry=jdbc.queryForObject("select id from refund_entry where reference=? and space='team'",UUID.class,ref);
         String reversal=UUID.randomUUID().toString();
         mvc.perform(post(root).with(user("admin").roles("ADMIN")).with(csrf())
             .param("currency","CNY").param("reference",reversal).param("amount","5").param("note","冲正").param("reverse",entry.toString())).andExpect(status().isOk());
         mvc.perform(post(root).with(user("admin").roles("ADMIN")).with(csrf())
             .param("currency","CNY").param("reference",UUID.randomUUID().toString()).param("amount","5").param("note","冲正").param("reverse",entry.toString())).andExpect(status().isConflict());
-        assertEquals(0,new java.math.BigDecimal("3").compareTo(store.jdbc().queryForObject("select paid from recovery_balance where id=?",java.math.BigDecimal.class,id)));
-        assertEquals(0,new java.math.BigDecimal("5").compareTo(store.jdbc().queryForObject("select remaining from recovery_balance where id=?",java.math.BigDecimal.class,id)));
+        assertEquals(0,new java.math.BigDecimal("3").compareTo(jdbc.queryForObject("select paid from recovery_balance where id=?",java.math.BigDecimal.class,id)));
+        assertEquals(0,new java.math.BigDecimal("5").compareTo(jdbc.queryForObject("select remaining from recovery_balance where id=?",java.math.BigDecimal.class,id)));
     }
     @Test void uploadRunRenderReviewRerunAndConcurrency() throws Exception {
         UUID data=imported();assertEquals(data,imported());
         UUID run=batch.start(data,launcher,job,"test");
-        assertEquals("COMPLETED",store.jdbc().queryForObject("select status from audit_run where id=?",String.class,run));
+        assertEquals("COMPLETED",jdbc.queryForObject("select status from audit_run where id=?",String.class,run));
         assertEquals(50,store.results(run).size());
         mvc.perform(get("/api/queue/"+run).with(user("reviewer").roles("REVIEWER"))).andExpect(status().isOk()).andExpect(content().string(org.hamcrest.Matchers.containsString("1Z999")));
         var result=store.results(run).stream().filter(r->Json.n(r,"recoverable").signum()>0&&r.path("qualityIssues").isEmpty()).findFirst().orElseThrow();
@@ -355,9 +357,9 @@ class ApplicationFlowTest {
             var tasks=List.<Callable<Boolean>>of(()->store.scheduledSpace("team",()->{disputes.submit(caseId,next,"reviewer");return true;}),()->store.scheduledSpace("team",()->{disputes.submit(caseId,next,"reviewer");return true;}));
             for(var future:pool.invokeAll(tasks)) assertTrue(future.get());
         }
-        assertEquals(1,store.jdbc().queryForObject("select count(*) from audit_event where action='DISPUTE_REGISTERED' and resource_id=?",Integer.class,caseId.toString()));
+        assertEquals(1,jdbc.queryForObject("select count(*) from audit_event where action='DISPUTE_REGISTERED' and resource_id=?",Integer.class,caseId.toString()));
         batch.start(data,launcher,job,"test");
-        assertEquals("DISPUTE_SENT",store.jdbc().queryForObject("select status from dispute_case where id=?",String.class,caseId));
+        assertEquals("DISPUTE_SENT",jdbc.queryForObject("select status from dispute_case where id=?",String.class,caseId));
         mvc.perform(get("/shipments/"+run+"/"+tracking).with(user("viewer").roles("VIEWER"))).andExpect(status().isOk());
         mvc.perform(get("/export/"+run).with(user("viewer").roles("VIEWER"))).andExpect(status().isOk()).andExpect(header().string("Content-Disposition",org.hamcrest.Matchers.containsString("attachment")));
         Files.createDirectories(Path.of("reports/recovery"));
@@ -365,7 +367,7 @@ class ApplicationFlowTest {
     }
     @Test void pagedBusinessRowsKeepFrozenAmountsFiltersAndLiveReviewState() throws Exception {
         String name="page_"+UUID.randomUUID().toString().substring(0,8),space="user:"+name;
-        store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,space);
+        jdbc.update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,space);
         UUID run=store.scheduledSpace(space,()->{try{return batch.start(store.importDataset(readFixture(),name),launcher,job,name);}catch(Exception e){throw new RuntimeException(e);}});
         var owner=user(name).roles("OWNER");
         var all=Json.parse(mvc.perform(get("/api/queue/"+run).with(owner)).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
@@ -426,7 +428,7 @@ class ApplicationFlowTest {
     }
     @Test void r4NormalOwnerSeesRemoteVarianceAndCannotClaimUnconfirmedDuplicate() throws Exception {
         String name="r4_"+UUID.randomUUID().toString().substring(0,8),space="user:"+name;
-        store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,space);
+        jdbc.update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,space);
         var data=R4CorrectnessTest.input();R4CorrectnessTest.line(data,"A","L2","REMOTE",5000);
         UUID run=store.scheduledSpace(space,()->{try{return batch.start(store.importDataset(Json.write(data),name),launcher,job,name);}catch(Exception e){throw new RuntimeException(e);}});
         var owner=user(name).roles("OWNER");
@@ -442,7 +444,7 @@ class ApplicationFlowTest {
     }
     @Test void r4CsvUsesSameTrackingProtocolAndRejectsCollisionsAtomically() throws Exception {
         String name="id_"+UUID.randomUUID().toString().substring(0,8),space="user:"+name;
-        store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,space);
+        jdbc.update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,space);
         String rates="费率编号,起始日期,截止日期,首重分,续重分,偏远费分\nR1,2026-01-01,2026-12-31,1000,1000,1200\n";
         String header="运单号,交运日期,实重克,长厘米,宽厘米,高厘米,允许偏远费,已取消\n";
         String shipment=" cn001 ,2026-10-01,500,1,1,1,否,否\n";
@@ -453,7 +455,7 @@ class ApplicationFlowTest {
             .param("name","R4 normalization").param("carrier","TEST").param("contract","TEST").param("divisor","5000")
             .with(owner).with(csrf())).andExpect(status().isBadRequest()).andReturn();
         // Multipart file extension validation is part of the public entry; unnamed files must fail.
-        assertEquals(0,store.jdbc().queryForObject("select count(*) from dataset where space=?",Integer.class,space));
+        assertEquals(0,jdbc.queryForObject("select count(*) from dataset where space=?",Integer.class,space));
         java.util.function.BiFunction<String,String,org.springframework.mock.web.MockMultipartFile> csv=(field,text)->
             new org.springframework.mock.web.MockMultipartFile(field,field+".csv","text/csv",text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         var request=multipart("/parcel/import").file(csv.apply("rates",rates)).file(csv.apply("warehouse",header+shipment)).file(csv.apply("bills",bills))
@@ -463,11 +465,11 @@ class ApplicationFlowTest {
         mvc.perform(multipart("/parcel/import").file(csv.apply("rates",rates)).file(csv.apply("warehouse",header+shipment+shipment.toUpperCase(Locale.ROOT)))
             .file(csv.apply("bills",bills)).param("name","R4 collision").param("carrier","TEST").param("contract","TEST").param("divisor","5000")
             .with(owner).with(csrf())).andExpect(status().isBadRequest());
-        assertEquals(0,store.jdbc().queryForObject("select count(*) from dataset where space=?",Integer.class,space));
+        assertEquals(0,jdbc.queryForObject("select count(*) from dataset where space=?",Integer.class,space));
     }
     @Test void relationImportRatesPublishedContractAndKeepsTenantBoundary() throws Exception {
         String name="rel_"+UUID.randomUUID().toString().substring(0,8),space="user:"+name;
-        store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,space);
+        jdbc.update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,space);
         var terms=new com.example.freightaudit.contract.ContractTerms("TEST","C-R1",
             com.example.freightaudit.contract.ContractTerms.ROUTE,com.example.freightaudit.contract.ContractTerms.SERVICE,
             com.example.freightaudit.contract.ContractTerms.CURRENCY,java.time.LocalDate.of(2026,1,1),
@@ -476,7 +478,7 @@ class ApplicationFlowTest {
             1200,800,com.example.freightaudit.contract.ContractTerms.PEAK_WEIGHT_SUBTOTAL,
             com.example.freightaudit.contract.ContractTerms.PEAK_BUNDLED,
             com.example.freightaudit.contract.ContractTerms.ROUNDING,null);
-        store.jdbc().update("""
+        jdbc.update("""
             insert into tariff_version(id,space,carrier,contract,start_date,end_date,divisor,terms,author,status,published_at,published_by)
             values(?,?,?,?,date '2026-01-01',date '2026-12-31',5000,?::jsonb,?,'PUBLISHED',now(),?)
             """,UUID.randomUUID(),space,"TEST","C-R1",Json.write(terms.toJson()),name,name);
@@ -503,7 +505,7 @@ class ApplicationFlowTest {
         mvc.perform(multipart("/api/relations/import").file(file.apply("warehouse",warehouse)).file(file.apply("bills",bills))
             .param("name","已变更").param("carrier","TEST").param("contract","C-R1").param("confirmation","not-the-hash")
             .with(owner).with(csrf())).andExpect(status().isBadRequest());
-        assertEquals(1,store.jdbc().queryForObject("select count(*) from parcel_input_revision where space=?",Integer.class,space));
+        assertEquals(1,jdbc.queryForObject("select count(*) from parcel_input_revision where space=?",Integer.class,space));
         var detail=Json.parse(mvc.perform(get("/api/relations/"+input).with(owner)).andExpect(status().isOk())
             .andReturn().getResponse().getContentAsString());
         assertEquals(0,new java.math.BigDecimal("132.96").compareTo(Json.n(detail.path("totals"),"expected_total")));
@@ -535,7 +537,7 @@ class ApplicationFlowTest {
         assertTrue(again.path("duplicate").asBoolean());
         assertEquals(input,UUID.fromString(again.path("id").asText()));
         String other="oth_"+UUID.randomUUID().toString().substring(0,8);
-        store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",other,"user:"+other);
+        jdbc.update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",other,"user:"+other);
         mvc.perform(get("/api/relations/"+input).with(user(other).roles("OWNER"))).andExpect(status().isNotFound());
         mvc.perform(get("/api/relations").with(user(other).roles("OWNER"))).andExpect(status().isOk())
             .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("关系复算"))));
@@ -553,11 +555,11 @@ class ApplicationFlowTest {
             var error=assertThrows(IllegalArgumentException.class,()->extraction.extract(raw,raw.getBytes(),"missing-field.txt","test"));
             assertTrue(error.getMessage().contains("缺少承运商"));
             verify(gateway,times(3)).generate(eq("invoice"),anyString(),anyString());
-            var saved=store.jdbc().queryForMap("select id,status,body::text as json from extraction where filename='missing-field.txt' order by created_at desc limit 1");
+            var saved=jdbc.queryForMap("select id,status,body::text as json from extraction where filename='missing-field.txt' order by created_at desc limit 1");
             assertEquals("FAILED",saved.get("status"));var candidate=Json.parse(saved.get("json").toString());
             assertEquals("",Json.s(candidate.path("extracted_data"),"carrier_name"));
             UUID id=(UUID)saved.get("id"),data=imported();
-            assertEquals(1,store.jdbc().queryForObject("select count(*) from audit_event where action='EXTRACT_FAILED' and resource_id=?",Integer.class,id.toString()));
+            assertEquals(1,jdbc.queryForObject("select count(*) from audit_event where action='EXTRACT_FAILED' and resource_id=?",Integer.class,id.toString()));
             assertThrows(IllegalArgumentException.class,()->extraction.ingest(id,data,"","test"));
             mvc.perform(get("/extractions/"+id).with(user("reviewer").roles("REVIEWER"))).andExpect(status().isOk()).andExpect(content().string(org.hamcrest.Matchers.containsString("缺少承运商")));
             var corrected=Json.object(candidate.path("extracted_data"));corrected.put("carrier_name","UPS");
@@ -600,12 +602,12 @@ class ApplicationFlowTest {
     }
     @Test void restorePartialRunFromCheckpoint() throws Exception {
         UUID data=imported(),run=UUID.randomUUID();
-        store.jdbc().update("insert into audit_run(id,dataset_id,status,rule_version,as_of_date) values(?,?,'FAILED','java-1',current_date)",run,data);
+        jdbc.update("insert into audit_run(id,dataset_id,status,rule_version,as_of_date) values(?,?,'FAILED','java-1',current_date)",run,data);
         var calculated=batch.calculate(data);
         for(var result:calculated.subList(0,12)) store.saveResult(run,result);
         batch.execute(run,data,launcher,job,"test");
         assertEquals(50,store.results(run).size());
-        assertEquals("COMPLETED",store.jdbc().queryForObject("select status from audit_run where id=?",String.class,run));
+        assertEquals("COMPLETED",jdbc.queryForObject("select status from audit_run where id=?",String.class,run));
     }
     @Test void concurrentTenantStartsShareOneExecutorAndKeepAllResults() throws Exception {
         var datasets=new ArrayList<UUID>();var spaces=new ArrayList<String>();
@@ -631,7 +633,7 @@ class ApplicationFlowTest {
             for(int i=0;i<2;i++){
                 UUID run=results.get(i).get(30,TimeUnit.SECONDS);String space=spaces.get(i);
                 store.scheduledSpace(space,()->{
-                    assertEquals("COMPLETED",store.jdbc().queryForObject("select status from audit_run where id=?",String.class,run));
+                    assertEquals("COMPLETED",jdbc.queryForObject("select status from audit_run where id=?",String.class,run));
                     assertEquals(50,store.results(run).size());return null;
                 });
             }
@@ -647,20 +649,20 @@ class ApplicationFlowTest {
             return result;
         }).when(store).saveResults(any(),anyList());
         UUID run=batch.start(data,launcher,job,"test");
-        assertEquals("FAILED",store.jdbc().queryForObject("select status from audit_run where id=?",String.class,run));
+        assertEquals("FAILED",jdbc.queryForObject("select status from audit_run where id=?",String.class,run));
         assertEquals(100,store.results(run).size());
         mvc.perform(get("/api/results/"+run).with(user("viewer").roles("VIEWER"))).andExpect(status().isServiceUnavailable());
         mvc.perform(get("/export/"+run).with(user("viewer").roles("VIEWER"))).andExpect(status().isServiceUnavailable());
         mvc.perform(get("/api/queue/"+run).with(user("viewer").roles("VIEWER")))
             .andExpect(status().isServiceUnavailable());
-        store.jdbc().update("update batch_job_execution set status='STARTED',end_time=null where job_execution_id=(select job_execution_id from audit_run where id=?)",run);
-        store.jdbc().update("update batch_step_execution set status='STARTED',end_time=null where job_execution_id=(select job_execution_id from audit_run where id=?)",run);
+        jdbc.update("update batch_job_execution set status='STARTED',end_time=null where job_execution_id=(select job_execution_id from audit_run where id=?)",run);
+        jdbc.update("update batch_step_execution set status='STARTED',end_time=null where job_execution_id=(select job_execution_id from audit_run where id=?)",run);
         batch.recoverOrphans(launcher);
-        assertEquals(1,store.jdbc().queryForObject("select count(*) from audit_event where resource_id=? and action='ORPHAN_RECOVERED'",Integer.class,run.toString()));
+        assertEquals(1,jdbc.queryForObject("select count(*) from audit_event where resource_id=? and action='ORPHAN_RECOVERED'",Integer.class,run.toString()));
         doCallRealMethod().when(store).saveResults(any(),anyList());
         batch.execute(run,data,launcher,job,"test");
         assertEquals(252,store.results(run).size());
-        assertEquals("COMPLETED",store.jdbc().queryForObject("select status from audit_run where id=?",String.class,run));
+        assertEquals("COMPLETED",jdbc.queryForObject("select status from audit_run where id=?",String.class,run));
         Files.createDirectories(Path.of("reports/recovery"));
         Files.writeString(Path.of("reports/recovery/chunk-restart.json"),Json.write(Map.of("faultAtWrite",125,"durableRowsAfterFailure",100,"rowsAfterRestart",252,"duplicateRows",0,"kind","injected task exception")));
     }
@@ -693,7 +695,7 @@ class ApplicationFlowTest {
         assertNotEquals(data,first);
         assertTrue(store.dataset(first).toString().contains("1ZJAVA123"));
         mvc.perform(get("/extractions/"+extractionId).with(user("reviewer").roles("REVIEWER"))).andExpect(status().isOk());
-        UUID run=batch.start(first,launcher,job,"test");assertEquals("COMPLETED",store.jdbc().queryForObject("select status from audit_run where id=?",String.class,run));
+        UUID run=batch.start(first,launcher,job,"test");assertEquals("COMPLETED",jdbc.queryForObject("select status from audit_run where id=?",String.class,run));
         verify(gateway).generate(eq("invoice"),anyString(),anyString());
         var item=store.results(run).stream().filter(r->Json.n(r,"recoverable").signum()>0&&r.path("qualityIssues").isEmpty()).findFirst().orElseThrow();
         var record=disputes.open(run,Json.s(item,"trackingId"),"reviewer");
@@ -727,7 +729,7 @@ class ApplicationFlowTest {
 
     @Test void portalAndBatchThresholdsAreDifferent() throws Exception {
         UUID run=UUID.randomUUID();
-        store.jdbc().update("insert into audit_run(id,dataset_id,status,rule_version,as_of_date) values(?,?,'COMPLETED','java-1',current_date)",run,imported());
+        jdbc.update("insert into audit_run(id,dataset_id,status,rule_version,as_of_date) values(?,?,'COMPLETED','java-1',current_date)",run,imported());
         var body=new TreeMap<String,String>();
         for(String amount:List.of("14.99","15.00","15.01","18.00","19.00")){
             String id="T"+amount.replace(".","")+run;
@@ -847,7 +849,7 @@ class ApplicationFlowTest {
     }
     @Test void adjustmentConfirmationEnforcesNetAndLeavesExpectedIndependent() throws Exception {
         String name="adj_"+UUID.randomUUID().toString().substring(0,8),space="user:"+name;
-        store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,space);
+        jdbc.update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,space);
         publishedRelationContract(space,name,"C-ADJ",1000,0,0,0,com.example.freightaudit.contract.ContractTerms.PEAK_BUNDLED);
         var owner=user(name).roles("OWNER");
         String warehouse=ParcelRelationImportService.WAREHOUSE_HEADER
@@ -904,14 +906,14 @@ class ApplicationFlowTest {
         var assessment102=relationOriginal(row102,"BASE").path("assessments").get(0);
         assertEquals("MATCHED",assessment102.path("conclusion").asText());
         assertEquals(0,new java.math.BigDecimal("10.00").compareTo(Json.n(assessment102,"net_billed")));
-        UUID run=store.jdbc().queryForObject("select id from audit_run where space=? and input_revision_id=? order by created_at desc limit 1",
+        UUID run=jdbc.queryForObject("select id from audit_run where space=? and input_revision_id=? order by created_at desc limit 1",
             UUID.class,space,input);
-        assertEquals(1,store.jdbc().queryForObject("""
+        assertEquals(1,jdbc.queryForObject("""
             select count(*) from expected_charge e join parcel_shipment_revision v on v.space=e.space and v.id=e.shipment_revision_id
             join parcel_shipment s on s.space=v.space and s.id=v.shipment_id
             where e.space=? and e.run_id=? and s.tracking_normalized='CN101' and e.fee_code='BASE'
             """,Integer.class,space,run));
-        assertEquals(0,new java.math.BigDecimal("10.00").compareTo(store.jdbc().queryForObject("""
+        assertEquals(0,new java.math.BigDecimal("10.00").compareTo(jdbc.queryForObject("""
             select e.amount from expected_charge e join parcel_shipment_revision v on v.space=e.space and v.id=e.shipment_revision_id
             join parcel_shipment s on s.space=v.space and s.id=v.shipment_id
             where e.space=? and e.run_id=? and s.tracking_normalized='CN101' and e.fee_code='BASE'
@@ -920,7 +922,7 @@ class ApplicationFlowTest {
             .param("target",supplement102.path("proposed_revision_id").asText()).with(user("viewer").roles("VIEWER")).with(csrf()))
             .andExpect(status().isForbidden());
         String other="adjother_"+UUID.randomUUID().toString().substring(0,8);
-        store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",other,"user:"+other);
+        jdbc.update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",other,"user:"+other);
         mvc.perform(get("/api/relations/"+input).with(user(other).roles("OWNER"))).andExpect(status().isNotFound());
         mvc.perform(post("/api/relations/adjustments/"+supplement101.path("id").asText()+"/confirm")
             .param("target",supplement101.path("proposed_revision_id").asText()).with(user(other).roles("OWNER")).with(csrf()))
@@ -929,7 +931,7 @@ class ApplicationFlowTest {
 
     @Test void confirmingDuplicateKeepsExpectedAndMakesOnlyDuplicateAmountDisputable() throws Exception {
         String name="dup_"+UUID.randomUUID().toString().substring(0,8),space="user:"+name;
-        store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,space);
+        jdbc.update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,space);
         publishedRelationContract(space,name,"C-DUP",1000,0,0,0,com.example.freightaudit.contract.ContractTerms.PEAK_BUNDLED);
         var owner=user(name).roles("OWNER");
         String warehouse=ParcelRelationImportService.WAREHOUSE_HEADER+"\nCN200,2026-10-15,500,10,10,10,否,否";
@@ -967,7 +969,7 @@ class ApplicationFlowTest {
 
     @Test void rejectingDuplicateKeepsSecondChargeOutOfDisputableAmount() throws Exception {
         String name="dupr_"+UUID.randomUUID().toString().substring(0,8),space="user:"+name;
-        store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,space);
+        jdbc.update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,space);
         publishedRelationContract(space,name,"C-DUPR",1000,0,0,0,com.example.freightaudit.contract.ContractTerms.PEAK_BUNDLED);
         var owner=user(name).roles("OWNER");
         String warehouse=ParcelRelationImportService.WAREHOUSE_HEADER+"\nCN500,2026-10-15,500,10,10,10,否,否";
@@ -994,7 +996,7 @@ class ApplicationFlowTest {
 
     @Test void adjustmentArrivingBeforeOriginalStaysPendingUntilLinked() throws Exception {
         String name="early_"+UUID.randomUUID().toString().substring(0,8),space="user:"+name;
-        store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,space);
+        jdbc.update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,space);
         publishedRelationContract(space,name,"C-EARLY",1000,0,0,0,com.example.freightaudit.contract.ContractTerms.PEAK_BUNDLED);
         var owner=user(name).roles("OWNER");
         String warehouse=ParcelRelationImportService.WAREHOUSE_HEADER+"\nCN400,2026-10-15,500,10,10,10,否,否";
@@ -1033,7 +1035,7 @@ class ApplicationFlowTest {
 
     @Test void reimportKeepsChargeLineIdentityAndAppendsAmountRevision() throws Exception {
         String name="ident_"+UUID.randomUUID().toString().substring(0,8),space="user:"+name;
-        store.jdbc().update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,space);
+        jdbc.update("insert into app_user(username,password_hash,role,space) values(?,'unused','OWNER',?)",name,space);
         publishedRelationContract(space,name,"C-ID",1000,0,0,0,com.example.freightaudit.contract.ContractTerms.PEAK_BUNDLED);
         var owner=user(name).roles("OWNER");
         String warehouse=ParcelRelationImportService.WAREHOUSE_HEADER+"\nCN300,2026-10-15,500,10,10,10,否,否";
@@ -1044,12 +1046,12 @@ class ApplicationFlowTest {
         var revised=importRelations(owner,"身份二","CN","C-ID",warehouse,
             ParcelRelationImportService.BILLS_HEADER+"\nOCT1,L1,CN300,BASE,500,1200");
         UUID input=UUID.fromString(revised.path("id").asText());
-        UUID line=store.jdbc().queryForObject("""
+        UUID line=jdbc.queryForObject("""
             select l.id from charge_line l join carrier_statement st on st.space=l.space and st.id=l.statement_id
             where l.space=? and st.statement_number='OCT1' and l.external_line_id='L1'
             """,UUID.class,space);
-        assertEquals(1,store.jdbc().queryForObject("select count(*) from charge_line where space=? and id=?",Integer.class,space,line));
-        var revisions=store.jdbc().queryForList("""
+        assertEquals(1,jdbc.queryForObject("select count(*) from charge_line where space=? and id=?",Integer.class,space,line));
+        var revisions=jdbc.queryForList("""
             select revision,original_amount from charge_revision where space=? and charge_line_id=? order by revision
             """,space,line);
         assertEquals(2,revisions.size());
@@ -1057,11 +1059,11 @@ class ApplicationFlowTest {
         assertEquals(0,new java.math.BigDecimal("10.00").compareTo((java.math.BigDecimal)revisions.get(0).get("original_amount")));
         assertEquals(2,((Number)revisions.get(1).get("revision")).intValue());
         assertEquals(0,new java.math.BigDecimal("12.00").compareTo((java.math.BigDecimal)revisions.get(1).get("original_amount")));
-        UUID linked=store.jdbc().queryForObject("""
+        UUID linked=jdbc.queryForObject("""
             select c.id from input_charge ic join charge_revision c on c.space=ic.space and c.id=ic.charge_revision_id
             where ic.space=? and ic.input_revision_id=? and c.charge_line_id=?
             """,UUID.class,space,input,line);
-        assertEquals(2,store.jdbc().queryForObject("select revision from charge_revision where space=? and id=?",Integer.class,space,linked));
+        assertEquals(2,jdbc.queryForObject("select revision from charge_revision where space=? and id=?",Integer.class,space,linked));
     }
 
     private static org.springframework.mock.web.MockMultipartFile relationFile(String field,String text){
@@ -1136,7 +1138,7 @@ class ApplicationFlowTest {
             remoteFeeCents>0?"偏远地区以承运商公布清单为准":"",remoteFeeCents,peakBps,
             com.example.freightaudit.contract.ContractTerms.PEAK_WEIGHT_SUBTOTAL,peakMode,
             com.example.freightaudit.contract.ContractTerms.ROUNDING,null);
-        store.jdbc().update("""
+        jdbc.update("""
             insert into tariff_version(id,space,carrier,contract,start_date,end_date,divisor,terms,author,status,published_at,published_by)
             values(?,?,'CN',?,date '2026-01-01',date '2026-12-31',5000,?::jsonb,?,'PUBLISHED',now(),?)
             """,UUID.randomUUID(),space,contract,Json.write(terms.toJson()),publishedBy,publishedBy);

@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.security.mapper.AlertMapper">
+
+  <insert id="alertRaise">
+    insert into audit_alert(id,space,business_type,business_id,code,severity,message,detail)
+    values(#{id},#{space},#{type},#{businessId},#{code},#{severity},#{message},#{detail}::jsonb)
+    on conflict (space,business_type,business_id,code) where state&lt;&gt;'RESOLVED'
+    do update set occurrences=audit_alert.occurrences+1,last_seen_at=now(),severity=excluded.severity,
+     message=excluded.message,detail=excluded.detail
+  </insert>
+
+  <select id="alertOpenId" resultType="java.util.UUID">
+    select id from audit_alert where space=#{space} and business_type=#{type} and business_id=#{businessId} and code=#{code} and state&lt;&gt;'RESOLVED'
+  </select>
+
+  <insert id="alertEvent">
+    insert into audit_event(actor,action,resource_id,detail,space) values(#{actor},#{action},#{resourceId},#{detail}::jsonb,#{space})
+  </insert>
+
+  <select id="alertResolveIds" resultType="java.util.UUID">
+    select id from audit_alert where space=#{space} and business_id=#{businessId} and state&lt;&gt;'RESOLVED' and code like #{prefix}
+  </select>
+
+  <update id="alertResolveId">
+    update audit_alert set state='RESOLVED',resolved_by=#{actor},resolved_at=now()
+    where space=#{space} and id=#{id} and state&lt;&gt;'RESOLVED'
+  </update>
+
+  <update id="alertAcknowledge">
+    update audit_alert set state='ACKNOWLEDGED',acknowledged_by=#{actor},acknowledged_at=now()
+    where space=#{space} and id=#{id} and state='OPEN'
+  </update>
+
+  <update id="alertResolve">
+    update audit_alert set state='RESOLVED',resolved_by=#{actor},resolved_at=now(),
+     detail=detail||#{detail}::jsonb
+    where space=#{space} and id=#{id} and state&lt;&gt;'RESOLVED'
+  </update>
+
+  <select id="alertList" resultType="java.util.LinkedHashMap">
+    select id,business_type,business_id,code,severity,message,state,occurrences,detail,
+     first_seen_at,last_seen_at,acknowledged_by,acknowledged_at,resolved_by,resolved_at
+    from audit_alert where space=#{space}
+    <if test="state != null"> and state=#{state}</if>
+    order by case state when 'OPEN' then 0 when 'ACKNOWLEDGED' then 1 else 2 end,last_seen_at desc limit #{limit}
+  </select>
+
+  <select id="alertSummary" resultType="java.util.LinkedHashMap">
+    select count(*) filter(where state='OPEN') as open,
+     count(*) filter(where state='ACKNOWLEDGED') as acknowledged,
+     count(*) filter(where state='RESOLVED') as resolved
+    from audit_alert where space=#{space}
+  </select>
+
+  <select id="alertTraceEvents" resultType="java.util.LinkedHashMap">
+    select created_at,actor,action,resource_id,detail from audit_event
+    where space=#{space} and (resource_id=#{id} or detail::text like #{like})
+    order by created_at desc limit #{limit}
+  </select>
+
+  <select id="alertTraceAlerts" resultType="java.util.LinkedHashMap">
+    select id,business_type,business_id,code,severity,message,state,occurrences,last_seen_at
+    from audit_alert where space=#{space} and business_id=#{id} order by last_seen_at desc limit #{limit}
+  </select>
+
+  <select id="alertBusinessId" resultType="java.util.LinkedHashMap">
+    select business_id,1 as found from audit_alert where space=#{space} and id=#{id}
+  </select>
+</mapper>

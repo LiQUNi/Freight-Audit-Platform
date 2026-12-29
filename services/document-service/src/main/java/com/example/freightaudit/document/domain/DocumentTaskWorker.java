@@ -1,5 +1,6 @@
 package com.example.freightaudit.document.domain;
 
+import com.example.freightaudit.document.domain.mapper.DocumentQueueMapper;
 import com.example.freightaudit.document.parser.DocumentParser;
 import com.example.freightaudit.document.security.AuthorityClient;
 import com.example.freightaudit.document.security.DocumentApiException;
@@ -19,7 +20,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -37,7 +37,7 @@ public class DocumentTaskWorker {
     private final CandidateWriter candidates;
     private final DocumentParser parser;
     private final AuthorityClient authority;
-    private final JdbcTemplate jdbc;
+    private final DocumentQueueMapper queue;
     private final boolean enabled;
     private final String instance=UUID.randomUUID().toString();
     private final ExecutorService executor=Executors.newSingleThreadExecutor(runnable->{
@@ -49,11 +49,11 @@ public class DocumentTaskWorker {
     private final AtomicReference<String> lease=new AtomicReference<>();
 
     public DocumentTaskWorker(DocumentRepository tasks,CandidateWriter candidates,DocumentParser parser,
-            AuthorityClient authority,JdbcTemplate jdbc,
+            AuthorityClient authority,DocumentQueueMapper queue,
             @Value("${document.worker.enabled:true}") boolean enabled,
             @Value("${document.role:all}") String role,
             @Value("${document.bootstrap-only:false}") boolean bootstrap){
-        this.tasks=tasks;this.candidates=candidates;this.parser=parser;this.authority=authority;this.jdbc=jdbc;
+        this.tasks=tasks;this.candidates=candidates;this.parser=parser;this.authority=authority;this.queue=queue;
         this.enabled=enabled&&!bootstrap&&runsWorker(role);
     }
     private static boolean runsWorker(String role){return "all".equals(role)||"worker".equals(role);}
@@ -75,7 +75,7 @@ public class DocumentTaskWorker {
         if(!busy.compareAndSet(false,true))return false;
         try{
             if(running.get()!=null)return false;
-            var rows=jdbc.queryForList("select * from document_queue()");
+            var rows=queue.queue();
             for(var row:rows){
                 UUID id=(UUID)row.get("id");
                 var tenant=new TenantContext((String)row.get("space"),(String)row.get("created_by"),

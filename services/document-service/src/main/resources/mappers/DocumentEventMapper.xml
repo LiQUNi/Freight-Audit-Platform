@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.document.domain.mapper.DocumentEventMapper">
+
+  <select id="outboxEvent" resultType="java.util.LinkedHashMap">
+    select * from document_outbox_event(#{eventId})
+  </select>
+
+  <select id="pending" resultType="java.util.LinkedHashMap">
+    select * from document_outbox_pending(#{limit})
+  </select>
+
+  <select id="delivered" resultType="boolean">
+    select document_outbox_delivered(#{eventId})
+  </select>
+
+  <select id="failed" resultType="boolean">
+    select document_outbox_failed(#{eventId},#{error})
+  </select>
+</mapper>

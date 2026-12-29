@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.security.mapper.MappingProbeMapper">
+
+  <resultMap id="probeRow" type="com.example.freightaudit.audit.security.mapper.MappingProbeMapper$MappingProbeRow">
+    <constructor>
+      <idArg name="id" column="id" javaType="java.util.UUID" jdbcType="OTHER"/>
+      <arg name="space" column="space" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="amount" column="amount" javaType="java.math.BigDecimal" jdbcType="NUMERIC"/>
+      <arg name="payload" column="payload" javaType="java.lang.String" jdbcType="VARCHAR"/>
+      <arg name="createdAt" column="created_at" javaType="java.sql.Timestamp" jdbcType="TIMESTAMP"/>
+      <arg name="note" column="note" javaType="java.lang.String" jdbcType="VARCHAR"/>
+    </constructor>
+  </resultMap>
+
+  <sql id="probeColumns">id,space,amount,payload::text as payload,created_at,note</sql>
+
+  <select id="find" resultMap="probeRow">
+    select <include refid="probeColumns"/> from mybatis_mapping_probe where id=#{id}
+  </select>
+
+  <select id="list" resultMap="probeRow">
+    select <include refid="probeColumns"/> from mybatis_mapping_probe where space=#{space} order by created_at,id
+  </select>
+
+  <select id="slow" resultType="java.lang.Integer" timeout="1">
+    select 1 from pg_sleep(3)
+  </select>
+</mapper>
