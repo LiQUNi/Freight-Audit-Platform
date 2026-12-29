@@ -124,7 +124,7 @@ class AuditReadPerformanceTest {
                 var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),template.getMapper(TenantContextMapper.class));
                 var zh=new ChineseLabels();
                 var clock=Clock.fixed(Instant.parse("2026-10-20T00:00:00Z"),ZoneId.of("Asia/Shanghai"));
-                var store=new AuditStore(jdbc,ObservationRegistry.create(),template.getMapper(AuditQueryMapper.class),
+                var store=new AuditStore(ObservationRegistry.create(),template.getMapper(AuditQueryMapper.class),
                     template.getMapper(com.example.freightaudit.audit.ingestion.mapper.ImportMapper.class),
                     template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class),
                     template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper.class),

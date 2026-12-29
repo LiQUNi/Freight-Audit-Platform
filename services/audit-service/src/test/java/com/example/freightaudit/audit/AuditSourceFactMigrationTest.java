@@ -98,7 +98,7 @@ class AuditSourceFactMigrationTest {
         attachments=new TariffAttachmentStore(tx,template.getMapper(TariffAttachmentMapper.class));
         inbox=new DocumentEventInbox(tx,template.getMapper(DocumentInboxMapper.class),EVENT_SECRET);
         bills=new BillCandidateRepository(tx,template.getMapper(BillCandidateMapper.class));
-        relations=new ParcelRelationRepository(new JdbcTemplate(scoped),tx,
+        relations=new ParcelRelationRepository(tx,
             template.getMapper(RelationQueryMapper.class),
             template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper.class),
             template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class),

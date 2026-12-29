@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 import com.example.freightaudit.audit.reconciliation.AuditResult;
@@ -17,22 +16,20 @@ import org.springframework.dao.EmptyResultDataAccessException;
 
 @Repository
 public class AuditStore {
-    private final JdbcTemplate jdbc;
     private final ObservationRegistry observations;
     private final AuditQueryMapper queries;
     private final com.example.freightaudit.audit.ingestion.mapper.ImportMapper imports;
     private final com.example.freightaudit.audit.reconciliation.mapper.RunMapper runs;
     private final com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper results;
     private final com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper events;
-    public AuditStore(JdbcTemplate jdbc,ObservationRegistry observations,AuditQueryMapper queries,
+    public AuditStore(ObservationRegistry observations,AuditQueryMapper queries,
             com.example.freightaudit.audit.ingestion.mapper.ImportMapper imports,
             com.example.freightaudit.audit.reconciliation.mapper.RunMapper runs,
             com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper results,
             com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper events) {
-        this.jdbc=jdbc;this.observations=observations;this.queries=queries;this.imports=imports;this.runs=runs;
+        this.observations=observations;this.queries=queries;this.imports=imports;this.runs=runs;
         this.results=results;this.events=events;
     }
-    public JdbcTemplate jdbc() { return jdbc; }
     /** 只使用已复核身份（信封复核后的线程绑定）或已登记的后台租户；没有回退来源。 */
     public String space() {
         var bound=com.example.freightaudit.audit.security.IdentityContext.current();
@@ -126,10 +123,7 @@ public class AuditStore {
     }
     public List<Map<String,Object>> runs() { return queries.runs(space()); }
     public void recoveryEvent(String action,String run,Object detail) {
-        jdbc.update("""
-            insert into audit_event(actor,action,resource_id,detail,space)
-            select 'startup',?,?,?::jsonb,d.space from audit_run r join dataset d on d.id=r.dataset_id where r.id=?::uuid
-            """,action,run,write(detail),run);
+        events.recovery(action,run,write(detail));
     }
     public void event(String actor,String action,String resource,Object detail) {
         events.insert(space(),actor,action,resource,write(detail));

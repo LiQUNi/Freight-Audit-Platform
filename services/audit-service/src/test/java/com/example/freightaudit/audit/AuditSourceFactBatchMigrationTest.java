@@ -71,7 +71,7 @@ class AuditSourceFactBatchMigrationTest {
         scoped=new TenantDataSource(raw);
         var template=new SqlSessionTemplate(MyBatisPersistenceConfiguration.sessionFactory(scoped));
         tx=new TenantTransactions(new DataSourceTransactionManager(scoped),template.getMapper(TenantContextMapper.class));
-        relations=new ParcelRelationRepository(new JdbcTemplate(scoped),tx,
+        relations=new ParcelRelationRepository(tx,
             template.getMapper(RelationQueryMapper.class),template.getMapper(SourceFactMapper.class),
             template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class),
             template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RatingReadMapper.class),

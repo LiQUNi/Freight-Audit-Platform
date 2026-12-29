@@ -6,4 +6,10 @@
   <insert id="insert" flushCache="true">
     insert into audit_event(actor,action,resource_id,detail,space) values(#{actor},#{action},#{resource},#{detail}::jsonb,#{space})
   </insert>
+
+  <!-- P6-D：启动恢复事件；space 取自批次所属数据集，调用方不声明租户。 -->
+  <insert id="recovery" flushCache="true">
+    insert into audit_event(actor,action,resource_id,detail,space)
+    select 'startup',#{action},#{run},#{detail}::jsonb,d.space from audit_run r join dataset d on d.id=r.dataset_id where r.id=#{run}::uuid
+  </insert>
 </mapper>

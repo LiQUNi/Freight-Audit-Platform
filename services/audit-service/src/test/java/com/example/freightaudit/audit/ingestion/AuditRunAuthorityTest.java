@@ -67,7 +67,7 @@ class AuditRunAuthorityTest {
             MyBatisPersistenceConfiguration.sessionFactory(scoped)).getMapper(TenantContextMapper.class));
         var template=new org.mybatis.spring.SqlSessionTemplate(MyBatisPersistenceConfiguration.sessionFactory(scoped));
         this.template=template;
-        relations=new ParcelRelationRepository(jdbc,tx,
+        relations=new ParcelRelationRepository(tx,
             template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RelationQueryMapper.class),
             template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper.class),
             template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class),
@@ -237,7 +237,7 @@ class AuditRunAuthorityTest {
             UUID input=(UUID)one(tenant,"select id from parcel_input_revision");
             UUID run=(UUID)one(tenant,"select id from audit_run where input_revision_id=?",input);
             assertEquals("FAILED",text(tenant,"select status from audit_run where id=?",run));
-            var dispatch=new com.example.freightaudit.audit.reconciliation.ReconciliationDispatchRepository(jdbc,tx,access,relations,
+            var dispatch=new com.example.freightaudit.audit.reconciliation.ReconciliationDispatchRepository(tx,access,relations,
                 template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.DispatchMapper.class),
                 template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class),
                 template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper.class));

@@ -82,7 +82,7 @@ class AuditQueryMigrationTest {
         var template=new SqlSessionTemplate(MyBatisPersistenceConfiguration.sessionFactory(scoped));
         var scopeMapper=template.getMapper(TenantContextMapper.class);
         tx=new TenantTransactions(new DataSourceTransactionManager(scoped),scopeMapper);
-        store=new AuditStore(jdbc,ObservationRegistry.create(),template.getMapper(AuditQueryMapper.class),
+        store=new AuditStore(ObservationRegistry.create(),template.getMapper(AuditQueryMapper.class),
             template.getMapper(com.example.freightaudit.audit.ingestion.mapper.ImportMapper.class),
             template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class),
             template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper.class),

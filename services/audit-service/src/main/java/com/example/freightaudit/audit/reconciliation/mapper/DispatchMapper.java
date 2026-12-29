@@ -24,6 +24,9 @@ public interface DispatchMapper {
 
     int queueRun(@Param("space") String space,@Param("run") UUID run);
 
+    /** P6-D：旧代次调度作废（SUPERSEDED），0/1 行语义与原 JDBC 一致。 */
+    int supersede(@Param("space") String space,@Param("id") Object id);
+
     /* ---------- 领取（P4-B，J0654–J0655） ---------- */
 
     /** 全局/租户调度占用的短事务互斥领取；函数内部 advisory lock 与 skip locked。 */

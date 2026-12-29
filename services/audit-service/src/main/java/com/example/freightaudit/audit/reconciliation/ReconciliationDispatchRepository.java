@@ -2,24 +2,22 @@ package com.example.freightaudit.audit.reconciliation;
 
 import com.example.freightaudit.audit.security.*;
 import java.util.*;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 /** Durable scheduling intent, independent of the audit_run fencing generation. */
 @Repository
 public class ReconciliationDispatchRepository {
-    private final JdbcTemplate jdbc;
     private final TenantTransactions tx;
     private final TenantAccess access;
     private final ParcelRelationRepository relations;
     private final com.example.freightaudit.audit.reconciliation.mapper.DispatchMapper dispatches;
     private final com.example.freightaudit.audit.reconciliation.mapper.RunMapper runs;
     private final com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper events;
-    public ReconciliationDispatchRepository(JdbcTemplate jdbc,TenantTransactions tx,TenantAccess access,ParcelRelationRepository relations,
+    public ReconciliationDispatchRepository(TenantTransactions tx,TenantAccess access,ParcelRelationRepository relations,
             com.example.freightaudit.audit.reconciliation.mapper.DispatchMapper dispatches,
             com.example.freightaudit.audit.reconciliation.mapper.RunMapper runs,
             com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper events){
-        this.jdbc=jdbc;this.tx=tx;this.access=access;this.relations=relations;this.dispatches=dispatches;this.runs=runs;
+        this.tx=tx;this.access=access;this.relations=relations;this.dispatches=dispatches;this.runs=runs;
         this.events=events;
     }
     public UUID request(TenantContext tenant,UUID run,String kind){
@@ -46,7 +44,7 @@ public class ReconciliationDispatchRepository {
                 boolean transportDead=Boolean.TRUE.equals(dispatches.transportDead(tenant.tenant(),previous.get("id")));
                 if(!transportDead&&(!"RESUME".equals(kind)||("RESUME".equals(previous.get("trigger_kind"))&&tenant.actor().equals(previous.get("actor")))))
                     return (UUID)previous.get("id");
-                jdbc.update("update reconciliation_dispatch set state='DEAD',last_error_code='SUPERSEDED',updated_at=now() where space=? and id=?",tenant.tenant(),previous.get("id"));
+                dispatches.supersede(tenant.tenant(),previous.get("id"));
             }
             dispatches.lockCapacity(tenant.tenant());
             if(dispatches.readyCount(tenant.tenant())>=1000)

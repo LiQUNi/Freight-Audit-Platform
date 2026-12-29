@@ -89,11 +89,11 @@ class AuditOutboxAlertMigrationTest {
                 return new Decision(actor,spaceId,role,null,1);
             }
         });
-        relations=new ParcelRelationRepository(jdbc,tx,template.getMapper(RelationQueryMapper.class),
+        relations=new ParcelRelationRepository(tx,template.getMapper(RelationQueryMapper.class),
             template.getMapper(SourceFactMapper.class),template.getMapper(RunMapper.class),
             template.getMapper(RatingReadMapper.class),template.getMapper(AuditResultMapper.class),
             template.getMapper(AuditEventMapper.class));
-        dispatch=new ReconciliationDispatchRepository(jdbc,tx,access,relations,
+        dispatch=new ReconciliationDispatchRepository(tx,access,relations,
             template.getMapper(DispatchMapper.class),template.getMapper(RunMapper.class),
             template.getMapper(AuditEventMapper.class));
         outbox=new ReconciliationOutboxRepository(tx,template.getMapper(OutboxMapper.class));

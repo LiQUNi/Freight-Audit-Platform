@@ -188,7 +188,7 @@ class AuditSourceFactBatchPerformanceTest {
                 var jdbc=new JdbcTemplate(scoped);
                 var template=new SqlSessionTemplate(MyBatisPersistenceConfiguration.sessionFactory(scoped));
                 var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),template.getMapper(TenantContextMapper.class));
-                var relations=new ParcelRelationRepository(jdbc,tx,template.getMapper(RelationQueryMapper.class),
+                var relations=new ParcelRelationRepository(tx,template.getMapper(RelationQueryMapper.class),
                     template.getMapper(SourceFactMapper.class),
                     template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class),
                     template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RatingReadMapper.class),

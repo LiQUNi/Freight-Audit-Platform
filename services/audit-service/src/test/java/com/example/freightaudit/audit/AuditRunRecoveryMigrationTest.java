@@ -73,7 +73,7 @@ class AuditRunRecoveryMigrationTest {
         template=new SqlSessionTemplate(MyBatisPersistenceConfiguration.sessionFactory(scoped));
         var jdbc=new JdbcTemplate(scoped);
         tx=new TenantTransactions(new DataSourceTransactionManager(scoped),template.getMapper(TenantContextMapper.class));
-        relations=new ParcelRelationRepository(jdbc,tx,template.getMapper(RelationQueryMapper.class),
+        relations=new ParcelRelationRepository(tx,template.getMapper(RelationQueryMapper.class),
             template.getMapper(SourceFactMapper.class),template.getMapper(RunMapper.class),
             template.getMapper(RatingReadMapper.class),template.getMapper(AuditResultMapper.class),
             template.getMapper(AuditEventMapper.class));

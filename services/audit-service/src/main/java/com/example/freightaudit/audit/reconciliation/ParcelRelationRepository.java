@@ -7,7 +7,6 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.function.Supplier;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 /**
@@ -18,7 +17,6 @@ import org.springframework.stereotype.Repository;
 public class ParcelRelationRepository {
     public static final String KIND="PARCEL_RELATIONS", RULE_VERSION="parcel-relations-1";
     private static final int BATCH_ROWS=500;
-    private final JdbcTemplate jdbc;
     private final TenantTransactions transactions;
     private final com.example.freightaudit.audit.reconciliation.mapper.RelationQueryMapper queries;
     private final com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper facts;
@@ -26,14 +24,14 @@ public class ParcelRelationRepository {
     private final com.example.freightaudit.audit.reconciliation.mapper.RatingReadMapper ratings;
     private final com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper results;
     private final com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper events;
-    public ParcelRelationRepository(JdbcTemplate jdbc,TenantTransactions transactions,
+    public ParcelRelationRepository(TenantTransactions transactions,
             com.example.freightaudit.audit.reconciliation.mapper.RelationQueryMapper queries,
             com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper facts,
             com.example.freightaudit.audit.reconciliation.mapper.RunMapper runs,
             com.example.freightaudit.audit.reconciliation.mapper.RatingReadMapper ratings,
             com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper results,
             com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper events){
-        this.jdbc=jdbc;this.transactions=transactions;this.queries=queries;this.facts=facts;this.runs=runs;
+        this.transactions=transactions;this.queries=queries;this.facts=facts;this.runs=runs;
         this.ratings=ratings;this.results=results;this.events=events;
     }
 

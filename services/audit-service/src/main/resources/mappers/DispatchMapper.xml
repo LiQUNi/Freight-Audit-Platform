@@ -33,6 +33,12 @@
     where space=#{space} and id=#{run}
   </update>
 
+  <!-- P6-D：旧代次调度作废；0 行表示该代次已被其他执行者处理。 -->
+  <update id="supersede" flushCache="true">
+    update reconciliation_dispatch set state='DEAD',last_error_code='SUPERSEDED',updated_at=now()
+    where space=#{space} and id=#{id}
+  </update>
+
   <!-- P4-B：领取保持数据库函数内的互斥/退避逻辑，MyBatis 只替换执行通道。 -->
   <select id="claim" flushCache="true" useCache="false" resultType="java.util.LinkedHashMap">
     select * from audit_claim_reconciliation_dispatch(#{owner})
