@@ -74,6 +74,8 @@ flowchart TB
 | 多实例模型配额超用 | 可选 Redis Lua 原子计数及 PostgreSQL 配额日控制记录；共享模式故障时拒绝受保护模型调用，而非降级为每实例额度 |
 | 复杂写入与读模型维护 | 业务读写统一由各服务自有 MyBatis Mapper 承担（语句短名全局唯一，含批量、行锁、`returning`、checkpoint 与事务敏感写入）；Spring JDBC 仅保留在启动角色探针、运行期授权、租户连接代理与 MyBatis 类型处理器等基础设施；保留数据库约束和 BigDecimal 金额口径 |
 
+持久层统一迁移已完成（P0–P6，2026-12-29）：923 条原 JDBC 位置全部归属批次完成迁移或进入批准白名单，业务类 JDBC 残留为 0；迁移后根 reactor 离线回归 425 个测试运行、0 失败、12 跳过。性能全量口径等未验项按用户决定标注 ACCEPTED（不等于已验证），详见 [持久层迁移文档](docs/architecture/mybatis-migration/README.md) 与 [迁移台账](docs/architecture/mybatis-migration/ledger.md)。
+
 ### 技术栈
 
 | 层次 | 技术 |
@@ -205,10 +207,12 @@ Dockerfile.v3            V3 镜像构建
 deploy/v3/               迁移与运行账号配置
 scripts/v3/              合成数据、交付验证及性能工具
 docs/v3/                 V3 约束、契约、证据和交接
+docs/architecture/       持久层迁移（MyBatis）等架构文档
 docs/v2_plan/            历史 V2 技术演进记录
 ```
 
 - [V3 总入口](docs/v3/README.md) · [执行台账](docs/v3/ledger.md) · [最终报告](docs/v3/evidence/V3-06-D-report.md) · [交接](docs/v3/handoff/V3-06.md)
+- [持久层迁移入口](docs/architecture/mybatis-migration/README.md) · [迁移台账](docs/architecture/mybatis-migration/ledger.md) · [决策清单](docs/architecture/mybatis-migration/decisions.md)
 - [架构设计](docs/v3/architecture.md)（规划与目标） · [服务契约](docs/v3/service-contracts.md) · [业务不变量](docs/v3/invariants.md) · [迁移与回退](docs/v3/migration.md)
 - [运行与演示手册](docs/v3/delivery/README.md) · [验证规范](docs/v3/validation.md) · [性能资源报告](docs/v3/evidence/V3-06-C-report.md)
 - [V2 历史入口](docs/v2_plan/START-HERE.md)：MyBatis、RabbitMQ、Redis 的引入依据、旧部署与历史证据。
