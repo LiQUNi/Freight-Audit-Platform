@@ -1,41 +1,43 @@
 package com.example.freightaudit.dispute;
 
 import static com.example.freightaudit.Json.write;
+import com.example.freightaudit.dispute.mapper.RecoveryMapper;
 import com.example.freightaudit.security.*;
 import java.math.BigDecimal;
 import java.util.*;
-import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.stereotype.Repository;
 
 /** Compatibility ledger: explicit tenant, row locks and facts/audit in one transaction. */
 @Repository
 public class RecoveryRepository {
-    private final JdbcTemplate db;
+    private final RecoveryMapper mapper;
     private final TenantTransactions transactions;
-    public RecoveryRepository(JdbcTemplate db,TenantTransactions transactions){this.db=db;this.transactions=transactions;}
+    public RecoveryRepository(RecoveryMapper mapper,TenantTransactions transactions){this.mapper=mapper;this.transactions=transactions;}
+
+    private static <T> T required(List<T> rows){
+        if(rows.isEmpty())throw new EmptyResultDataAccessException(1);
+        return rows.getFirst();
+    }
+
     public Map<String,Object> balances(TenantContext tenant){
         return transactions.read(tenant,()->{
             String space=tenant.tenant();
-            return Map.of("cases",db.queryForList("select * from recovery_balance where space=? order by updated_at desc",space),
-            "entries",db.queryForList("select e.*,exists(select 1 from refund_entry b where b.reversal_of=e.id) as reversed from refund_entry e where e.space=? order by created_at",space),
-            "totals",db.queryForList("""
-             select currency,sum(requested) as requested,sum(coalesce(accepted,0)) as accepted,sum(coalesce(rejected,0)) as rejected,
-                    sum(paid) as paid,sum(coalesce(remaining,0)) as remaining,
-                    sum(case when accepted is null then requested else 0 end) as pending
-             from recovery_balance where space=? group by currency
-             """,space));
+            return Map.of("cases",mapper.recoveryCases(space),
+            "entries",mapper.recoveryEntries(space),
+            "totals",mapper.recoveryTotals(space));
         });
     }
     private Map<String,Object> lock(TenantContext tenant,UUID id,String currency){
-        db.queryForObject("select id from dispute_case where id=? and space=? for update",UUID.class,id,tenant.tenant());
-        var row=db.queryForMap("select * from recovery_balance where id=? and space=?",id,tenant.tenant());
+        required(mapper.recoveryLockCase(tenant.tenant(),id));
+        var row=required(mapper.recoveryBalance(tenant.tenant(),id));
         if(!currency.equals(row.get("currency")))throw new IllegalArgumentException("凭证币种与原案不符");
         return row;
     }
     public Map<String,Boolean> returnDraft(TenantContext tenant, UUID id, long version, String reason){
         return transactions.write(tenant,()->{
             if(reason.isBlank()||reason.length()>400)throw new IllegalArgumentException("请填写退回原因");
-            if(db.update("update dispute_case set returned_reason=?,version=version+1,updated_at=now() where id=? and space=? and version=? and status='PENDING_REVIEW'",reason,id,tenant.tenant(),version)!=1)
+            if(mapper.recoveryReturnDraft(reason,id,tenant.tenant(),version)!=1)
                 throw new ConcurrentModificationException("记录已变更");
             event(tenant,"RETURN_DRAFT",id.toString(),Map.of("reason",reason));
             return Map.of("ok",true);
@@ -51,8 +53,7 @@ public class RecoveryRepository {
                 if(reference.equals(row.get("reference"))&&amount.compareTo((BigDecimal)row.get("accepted"))==0&&note.equals(row.get("reason")))return Map.of("duplicate",true);
                 throw new ConcurrentModificationException("已存在最终回执");
             }
-            if(db.update("insert into carrier_decision(case_id,space,reference,accepted,rejected,reason,actor) values(?,?,?,?,?,?,?) on conflict do nothing",
-                id,tenant.tenant(),reference,amount,denied,note,tenant.actor())!=1)
+            if(mapper.recoveryInsertDecision(id,tenant.tenant(),reference,amount,denied,note,tenant.actor())!=1)
                 throw new ConcurrentModificationException("回执已关联其他案件");
             event(tenant,"DECISION",id.toString(),Map.of("accepted",amount,"rejected",denied,"currency",currency));
             return Map.of("ok",true);
@@ -65,18 +66,17 @@ public class RecoveryRepository {
             if(row.get("accepted")==null||amount.signum()==0)throw new IllegalArgumentException("需先确认回执并填写正数到账金额");
             String space=tenant.tenant();
             BigDecimal signed=reverse==null?amount:amount.negate();
-            var prior=db.queryForList("select * from refund_entry where space=? and reference=?",space,reference);
+            var prior=mapper.recoveryPriorRefund(space,reference);
             if(!prior.isEmpty()){
                 var p=prior.getFirst();
                 if(id.equals(p.get("case_id"))&&Objects.equals(reverse,p.get("reversal_of"))&&note.equals(p.get("note"))&&signed.compareTo((BigDecimal)p.get("amount"))==0)
                     return Map.of("duplicate",true);
                 throw new ConcurrentModificationException("流水已使用，不能分配两次");
             }
-            if(reverse!=null)db.queryForObject("select id from refund_entry where space=? and case_id=? and id=? and amount=? and reversal_of is null",UUID.class,space,id,reverse,amount);
+            if(reverse!=null)required(mapper.recoveryLockEntry(space,id,reverse,amount));
             if(signed.compareTo((BigDecimal)row.get("remaining"))>0)throw new IllegalArgumentException("本次到账超过待核销余额");
             UUID entry=UUID.randomUUID();
-            if(db.update("insert into refund_entry(id,space,case_id,reference,amount,reversal_of,actor,note) values(?,?,?,?,?,?,?,?) on conflict do nothing",
-                entry,space,id,reference,signed,reverse,tenant.actor(),note)!=1)
+            if(mapper.recoveryInsertRefund(entry,space,id,reference,signed,reverse,tenant.actor(),note)!=1)
                 throw new ConcurrentModificationException("流水重复或原记录已经冲正");
             event(tenant,reverse==null?"REFUND":"REVERSAL",id.toString(),Map.of("entry",entry,"amount",signed,"currency",currency));
             return Map.of("ok",true);
@@ -100,7 +100,6 @@ public class RecoveryRepository {
         });
     }
     private void event(TenantContext tenant,String action,String id,Object detail){
-        db.update("insert into audit_event(actor,action,resource_id,detail,space) values(?,?,?,?::jsonb,?)",
-            tenant.actor(),action,id,write(detail),tenant.tenant());
+        mapper.recoveryEvent(tenant.actor(),action,id,write(detail),tenant.tenant());
     }
 }

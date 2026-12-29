@@ -1,0 +1,262 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.dispute.mapper.CaseWriteMapper">
+
+  <sql id="caseWriteCaseSql">
+    select c.id,c.status,c.case_source,c.version,c.updated_at,c.title,c.created_by,c.submitted_by,
+     c.returned_reason,c.approved_by,c.approved_at,c.registered_at,c.registered_reference,
+     c.closed_at,c.close_reason,c.reopened_at,c.reopen_reason,c.tracking_snapshot,c.tracking_id,c.run_id,
+     coalesce(c.claim_amount,s.recoverable,0) as claim,
+     coalesce(c.currency,s.currency) as currency,
+     d.accepted,d.rejected,d.reference as decision_reference,
+     coalesce(p.paid,0) as paid
+    from dispute_case c
+    left join shipment_result s on s.space=c.space and s.run_id=c.run_id and s.tracking_id=c.tracking_id
+    left join carrier_decision d on d.space=c.space and d.case_id=c.id
+    left join lateral (select sum(e.amount) as paid from refund_entry e
+       where e.space=c.space and e.case_id=c.id) p on true
+  </sql>
+
+  <select id="caseWriteEligibleRuns" resultType="java.util.UUID">
+    select id from audit_run where space=#{space} and input_revision_id=#{input} and status='COMPLETED'
+    order by created_at desc limit 1
+  </select>
+
+  <select id="caseWriteEligible" resultType="java.util.LinkedHashMap">
+    select a.id,a.difference,a.currency,a.charge_revision_id,a.expected_charge_id,
+     cr.fee_code,cr.original_amount,cr.original_tracking,cr.shipment_id,
+     ps.tracking_normalized,d.id as difference_id,
+     cl.id as charge_line_id,cl.external_line_id,st.statement_number,
+     coalesce(d.confirmed_amount,a.difference) as confirmed_amount,
+     coalesce(x.used,0) as used,
+     coalesce((select sum(dd.confirmed_amount) from confirmed_difference dd
+        where dd.space=a.space and dd.charge_line_id=cl.id),0) as line_confirmed,
+     coalesce(y.used,0) as line_used
+    from charge_assessment a
+    join charge_revision cr on cr.space=a.space and cr.id=a.charge_revision_id
+    join charge_line cl on cl.space=cr.space and cl.id=cr.charge_line_id
+    join carrier_statement st on st.space=cl.space and st.id=cl.statement_id
+    left join parcel_shipment ps on ps.space=cr.space and ps.id=cr.shipment_id
+    left join confirmed_difference d on d.space=a.space and d.charge_line_id=cl.id
+     and d.obligation_key=coalesce(a.expected_charge_id::text,'DUPLICATE')
+    left join lateral (select sum(ca.amount) as used from case_allocation ca
+       where ca.space=a.space and ca.difference_id=d.id
+         and ca.state in ('RESERVED','REGISTERED')) x on true
+    left join lateral (select sum(ca.amount) as used from case_allocation ca
+       join confirmed_difference dd on dd.space=ca.space and dd.id=ca.difference_id
+       where ca.space=a.space and dd.charge_line_id=cl.id
+         and ca.state in ('RESERVED','REGISTERED')) y on true
+    where a.space=#{space} and a.run_id=#{run} and a.eligibility='ELIGIBLE' and a.charge_revision_id is not null
+     and cr.shipment_id in (
+       select v.shipment_id from parcel_shipment_revision v
+       where v.space=a.space and v.input_revision_id=#{input}
+       order by v.tracking_normalized limit #{limit} offset #{offset})
+    order by cr.original_tracking,cr.fee_code
+  </select>
+
+  <select id="caseWriteSource" resultType="java.util.LinkedHashMap">
+    select a.id,a.run_id,a.charge_revision_id,a.expected_charge_id,a.eligibility,a.quality,
+     a.calculation_state,a.difference,a.currency,r.status as run_status,
+     cr.charge_line_id,cr.shipment_id,cr.fee_code,cr.original_amount,cr.original_tracking,
+     cl.identity_status,ps.tracking_normalized
+    from charge_assessment a
+    join audit_run r on r.space=a.space and r.id=a.run_id
+    join charge_revision cr on cr.space=a.space and cr.id=a.charge_revision_id
+    join charge_line cl on cl.space=cr.space and cl.id=cr.charge_line_id
+    left join parcel_shipment ps on ps.space=cr.space and ps.id=cr.shipment_id
+    where a.space=#{space} and a.id=#{assessment}
+  </select>
+
+  <insert id="caseWriteInsertCase">
+    insert into dispute_case(id,status,version,space,case_source,currency,claim_amount,title,created_by,tracking_snapshot,updated_at)
+    values(#{id},'DRAFT',0,#{space},'RELATION',#{currency},#{amount},#{title},#{actor},#{tracking},now())
+  </insert>
+
+  <insert id="caseWriteInsertAllocation">
+    insert into case_allocation(id,space,case_id,difference_id,amount,state) values(#{id},#{space},#{caseId},#{differenceId},#{amount},'RESERVED')
+  </insert>
+
+  <select id="caseWriteLockCase" resultType="java.util.LinkedHashMap">
+    <include refid="caseWriteCaseSql"/>
+    where c.space=#{space} and c.id=#{id} for update of c
+  </select>
+
+  <select id="caseWriteLockDifference" resultType="java.util.LinkedHashMap">
+    select * from confirmed_difference where space=#{space} and id=#{id} for update
+  </select>
+
+  <select id="caseWriteLockLine" resultType="java.util.UUID">
+    select id from charge_line where space=#{space} and id=#{line} for update
+  </select>
+
+  <select id="caseWriteConfirmedDifferences" resultType="java.util.LinkedHashMap">
+    select id,currency,confirmed_amount from confirmed_difference
+    where space=#{space} and charge_line_id=#{line} and obligation_key=#{obligation} for update
+  </select>
+
+  <select id="caseWriteConfirmedCount" resultType="int">
+    select count(*) from confirmed_difference where space=#{space} and charge_line_id=#{line}
+  </select>
+
+  <insert id="caseWriteInsertConfirmedDifference">
+    insert into confirmed_difference(id,space,charge_line_id,obligation_key,currency,confirmed_amount,version,reason,
+     assessment_id,confirmed_by)
+    values(#{id},#{space},#{line},#{obligation},#{currency},#{difference},0,#{reason},#{assessment},#{actor})
+  </insert>
+
+  <select id="caseWriteConfirmedAmount" resultType="java.util.LinkedHashMap">
+    select confirmed_amount from confirmed_difference where space=#{space} and id=#{differenceId}
+  </select>
+
+  <select id="caseWriteDifferenceUsed" resultType="java.math.BigDecimal">
+    select coalesce(sum(amount),0) from case_allocation
+    where space=#{space} and difference_id=#{differenceId} and state in ('RESERVED','REGISTERED') and (#{exclude}::uuid is null or id&lt;&gt;#{exclude}::uuid)
+  </select>
+
+  <select id="caseWriteLineConfirmed" resultType="java.math.BigDecimal">
+    select coalesce(sum(confirmed_amount),0) from confirmed_difference where space=#{space} and charge_line_id=#{line}
+  </select>
+
+  <select id="caseWriteLineUsed" resultType="java.math.BigDecimal">
+    select coalesce(sum(ca.amount),0) from case_allocation ca
+    join confirmed_difference d on d.space=ca.space and d.id=ca.difference_id
+    where ca.space=#{space} and d.charge_line_id=#{line} and ca.state in ('RESERVED','REGISTERED')
+     and (#{exclude}::uuid is null or ca.id&lt;&gt;#{exclude}::uuid)
+  </select>
+
+  <select id="caseWritePendingAdjustments" resultType="int">
+    select count(*) from charge_adjustment a
+    where a.space=#{space} and a.state='PENDING' and (
+      a.source_revision_id in (select id from charge_revision where space=#{space} and charge_line_id=#{line})
+      or a.target_revision_id in (select id from charge_revision where space=#{space} and charge_line_id=#{line}))
+  </select>
+
+  <select id="caseWritePaid" resultType="java.math.BigDecimal">
+    select coalesce(sum(amount),0) from refund_entry where space=#{space} and case_id=#{caseId}
+  </select>
+
+  <insert id="caseWriteInsertEvent">
+    insert into audit_event(actor,action,resource_id,detail,space) values(#{actor},#{action},#{resourceId},#{detail}::jsonb,#{space})
+  </insert>
+
+  <update id="caseWriteUpdateCaseAmountTitle">
+    update dispute_case set claim_amount=#{amount},title=#{title},version=version+1,updated_at=now() where space=#{space} and id=#{id} and version=#{version}
+  </update>
+
+  <update id="caseWriteUpdateAllocationAmount">
+    update case_allocation set amount=#{amount} where space=#{space} and id=#{allocationId}
+  </update>
+
+  <update id="caseWriteUpdateReturnedReason">
+    update dispute_case set returned_reason=#{reason} where space=#{space} and id=#{id}
+  </update>
+
+  <select id="caseWriteAllocationForUpdate" resultType="java.util.LinkedHashMap">
+    select id,amount,difference_id from case_allocation
+    where space=#{space} and case_id=#{caseId} and state&lt;&gt;'RELEASED' order by created_at limit 1
+  </select>
+
+  <select id="caseWriteAllocatedSum" resultType="java.math.BigDecimal">
+    select coalesce(sum(amount),0) from case_allocation
+    where space=#{space} and case_id=#{caseId} and state&lt;&gt;'RELEASED'
+  </select>
+
+  <select id="caseWriteCaseLines" resultType="java.util.UUID">
+    select d.charge_line_id from case_allocation a
+    join confirmed_difference d on d.space=a.space and d.id=a.difference_id
+    where a.space=#{space} and a.case_id=#{caseId} and a.state&lt;&gt;'RELEASED'
+  </select>
+
+  <update id="caseWriteSubmit">
+    update dispute_case set status='PENDING_REVIEW',submitted_by=#{actor},submitted_at=now(),
+     returned_reason=null,version=version+1,updated_at=now()
+    where space=#{space} and id=#{id} and version=#{version} and status=#{status}
+  </update>
+
+  <update id="caseWriteReturn">
+    update dispute_case set status='RETURNED',returned_reason=#{reason},version=version+1,updated_at=now()
+    where space=#{space} and id=#{id} and version=#{version} and status='PENDING_REVIEW'
+  </update>
+
+  <update id="caseWriteApprove">
+    update dispute_case set status='APPROVED',approved_by=#{actor},approved_at=now(),
+     version=version+1,updated_at=now()
+    where space=#{space} and id=#{id} and version=#{version} and status='PENDING_REVIEW'
+  </update>
+
+  <update id="caseWriteWithdraw">
+    update dispute_case set status='RETURNED',approved_by=null,approved_at=null,returned_reason=#{reason},
+     version=version+1,updated_at=now()
+    where space=#{space} and id=#{id} and version=#{version} and status='APPROVED'
+  </update>
+
+  <update id="caseWriteRegisterAllocations">
+    update case_allocation set state='REGISTERED' where space=#{space} and case_id=#{caseId} and state='RESERVED'
+  </update>
+
+  <update id="caseWriteRegister">
+    update dispute_case set status='REGISTERED',registered_at=now(),registered_reference=#{reference},
+     version=version+1,updated_at=now()
+    where space=#{space} and id=#{id} and version=#{version} and status='APPROVED'
+  </update>
+
+  <update id="caseWriteReleaseAllocations">
+    update case_allocation set state='RELEASED' where space=#{space} and case_id=#{caseId} and state&lt;&gt;'RELEASED'
+  </update>
+
+  <update id="caseWriteCancel">
+    update dispute_case set status='CANCELLED',returned_reason=#{reason},version=version+1,updated_at=now()
+    where space=#{space} and id=#{id} and version=#{version} and status=#{status}
+  </update>
+
+  <select id="caseWritePriorDecision" resultType="java.util.LinkedHashMap">
+    select reference,accepted,rejected,reason from carrier_decision where space=#{space} and case_id=#{caseId}
+  </select>
+
+  <insert id="caseWriteInsertDecision">
+    insert into carrier_decision(case_id,space,reference,accepted,rejected,reason,actor)
+    values(#{caseId},#{space},#{reference},#{accepted},#{rejected},#{reason},#{actor})
+  </insert>
+
+  <update id="caseWriteDecisionInProgress">
+    update dispute_case set status='IN_PROGRESS',version=version+1,updated_at=now()
+    where space=#{space} and id=#{caseId} and status in ('REGISTERED','DISPUTE_SENT')
+  </update>
+
+  <select id="caseWriteLatestDecision" resultType="java.util.LinkedHashMap">
+    select accepted from carrier_decision where space=#{space} and case_id=#{caseId}
+  </select>
+
+  <select id="caseWritePriorRefund" resultType="java.util.LinkedHashMap">
+    select case_id,amount,reversal_of,note from refund_entry where space=#{space} and reference=#{reference}
+  </select>
+
+  <insert id="caseWriteInsertRefund">
+    insert into refund_entry(id,space,case_id,reference,amount,reversal_of,actor,note)
+    values(#{id},#{space},#{caseId},#{reference},#{amount},null,#{actor},#{note})
+  </insert>
+
+  <select id="caseWriteLockRefund" resultType="java.util.LinkedHashMap">
+    select id,amount from refund_entry where space=#{space} and case_id=#{caseId} and id=#{entryId} for update
+  </select>
+
+  <select id="caseWriteReversalCount" resultType="int">
+    select count(*) from refund_entry where space=#{space} and reversal_of=#{entryId}
+  </select>
+
+  <insert id="caseWriteInsertReversal">
+    insert into refund_entry(id,space,case_id,reference,amount,reversal_of,actor,note)
+    values(#{id},#{space},#{caseId},#{reference},#{amount},#{entryId},#{actor},#{note})
+  </insert>
+
+  <update id="caseWriteReopen">
+    update dispute_case set status='IN_PROGRESS',reopened_at=now(),reopen_reason=#{reason},
+     closed_at=null,close_reason=null,version=version+1,updated_at=now()
+    where space=#{space} and id=#{id} and status='CLOSED'
+  </update>
+
+  <update id="caseWriteClose">
+    update dispute_case set status='CLOSED',closed_at=now(),close_reason=#{reason},version=version+1,updated_at=now()
+    where space=#{space} and id=#{id} and version=#{version} and status='IN_PROGRESS'
+  </update>
+</mapper>

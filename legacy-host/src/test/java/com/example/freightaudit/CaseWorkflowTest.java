@@ -47,11 +47,9 @@ class CaseWorkflowTest {
                     var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
                     var alerts=new com.example.freightaudit.security.AlertRepository(TestMappers.p6b(scoped).alerts(),
                         new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
-                    var cases=new CaseApplicationService(new CaseRepository(jdbc,
+                    var cases=new CaseApplicationService(new CaseRepository(
                         new TenantTransactions(new DataSourceTransactionManager(scoped),TestMappers.tenants(scoped),access),
-                        new org.mybatis.spring.SqlSessionTemplate(
-                            com.example.freightaudit.security.MyBatisPersistenceConfiguration.sessionFactory(scoped))
-                            .getMapper(com.example.freightaudit.dispute.mapper.CaseQueryMapper.class)),access,alerts);
+                        TestMappers.p6c(scoped).cases(),TestMappers.p6c(scoped).caseWrites()),access,alerts);
                     assertEquals(0,jdbc.queryForObject("select count(*) from pg_class where relowner=(select oid from pg_roles where rolname=current_user)",Integer.class));
 
                     /* Personal owner: one allocation, full settlement, reversal reopens. */
@@ -254,11 +252,9 @@ class CaseWorkflowTest {
                     var jdbc=new JdbcTemplate(scoped);
                     var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
                     var alerts=new AlertRepository(TestMappers.p6b(scoped).alerts(),new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
-                    var repository=new CaseRepository(jdbc,
+                    var repository=new CaseRepository(
                         new TenantTransactions(new DataSourceTransactionManager(scoped),TestMappers.tenants(scoped),access),
-                        new org.mybatis.spring.SqlSessionTemplate(
-                            com.example.freightaudit.security.MyBatisPersistenceConfiguration.sessionFactory(scoped))
-                            .getMapper(com.example.freightaudit.dispute.mapper.CaseQueryMapper.class));
+                        TestMappers.p6c(scoped).cases(),TestMappers.p6c(scoped).caseWrites());
                     var local=new CaseApplicationService(repository,access,alerts);
                     var remote=new DisputeRemote(null,null,null){
                         @Override public boolean enabled(){return true;}

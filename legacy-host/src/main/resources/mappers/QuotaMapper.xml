@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.security.mapper.QuotaMapper">
+
+  <insert id="quotaInsertDay">
+    insert into audit_quota_day(day,epoch) values(#{day},#{epoch}) on conflict (day) do nothing
+  </insert>
+
+  <select id="quotaSelectEpoch" resultType="java.util.LinkedHashMap">
+    select epoch,1 as found from audit_quota_day where day=#{day}
+  </select>
+</mapper>

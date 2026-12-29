@@ -10,7 +10,7 @@
 | P3 | 收费事实/合同 | P2 PASSED | PASSED（P3-A/B/C 全部通过，出口根 verify BUILD SUCCESS，20261229T033500Z） | 见小批次 / P3-C 提交待补录 |
 | P4 | 复算/调度 | P3 PASSED | PASSED（出口根 verify BUILD SUCCESS，20261229T165000Z） | 见小批次 / P4-E `0351282` |
 | P5 | 资金与准入 | P4 PASSED | PASSED（出口根 verify BUILD SUCCESS，20261229T210500Z；未验项见工作卡） | 见小批次 / P5-D `32b81fb` |
-| P6 | 兼容/最终交付 | P5 PASSED | IN_PROGRESS（P6-A、P6-B PASSED；下一批 P6-C；2026-12-29 用户授权「授权 P6 阶段开发」） | 进行中 / P6-A `b8bdc7c`、P6-B 待提交 |
+| P6 | 兼容/最终交付 | P5 PASSED | IN_PROGRESS（P6-A、P6-B、P6-C PASSED；下一批 P6-D；2026-12-29 用户授权「授权 P6 阶段开发」） | 进行中 / P6-A `b8bdc7c`、P6-B `63bf616`、P6-C 待提交 |
 
 ## 小批次实际状态
 
@@ -41,8 +41,9 @@
 | P5-D | PASSED | [工作卡](work-cards/P5-D.md)；CaseWrite 再增 19 + RecoveryMapper 11 语句迁移回执/到账/冲正/结案/差额额度/批量导入；新用例 4 + dispute 全量 48 运行 0 失败 1 跳过；`reports/.../P5-D/20261229T201500Z/` | P5-03 / 已提交 `32b81fb` |
 | P5-E | PASSED（含未验项） | [工作卡](work-cards/P5-E.md)；根 reactor `clean verify -Daudit.testcontainers=true` BUILD SUCCESS，416 运行 0 失败 12 跳过；`reports/.../P5-E/20261229T210500Z/` | P5-01～04 / 已提交 `0422b0d` |
 | P6-A | PASSED | [工作卡](work-cards/P6-A.md)；8 组 Mapper/XML（137 语句，全局唯一短名）迁移 legacy 合同/文档任务/费率附件/账单候选/单据/提取/收件箱；legacy-host 全量 211 运行 0 失败 8 跳过（含新增 `LegacyCompatMigrationTest` 4/4）；`reports/.../P6-A/20261229T085252Z/` | P6-01、P6-03 / 已提交 `b8bdc7c` |
-| P6-B | PASSED | [工作卡](work-cards/P6-B.md)；7 组 Mapper/XML（新增 200 语句，legacy-host 总 337 唯一）迁移 legacy 读模型/批次/队列/工作台/复算/调度/outbox/告警；移除 `AuditStore.jdbc()`；legacy-host 全量 213 运行 0 失败 8 跳过（新增 `LegacyReadModelMigrationTest` 2/2）；`reports/.../P6-B/20261229T092743Z/` | P6-01、P6-03 / 待提交（SHA 下次补录） |
-| P6-C | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P6-B | PASSED | [工作卡](work-cards/P6-B.md)；7 组 Mapper/XML（新增 200 语句，legacy-host 总 337 唯一）迁移 legacy 读模型/批次/队列/工作台/复算/调度/outbox/告警；移除 `AuditStore.jdbc()`；legacy-host 全量 213 运行 0 失败 8 跳过（新增 `LegacyReadModelMigrationTest` 2/2）；`reports/.../P6-B/20261229T092743Z/` | P6-01、P6-03 / 已提交 `63bf616` |
+| P6-C | PASSED | [工作卡](work-cards/P6-C.md)；4 组 Mapper/XML（新增 65 语句，legacy-host 总 402 唯一）迁移 legacy 案件写路径/兼容回款/legacy 函件回退/配额日 epoch；legacy-host 全量 216 运行 0 失败 8 跳过（新增 `LegacyCaseRecoveryQuotaMigrationTest` 3/3）；`reports/.../P6-C/20261229T100737Z/` | P6-01、P6-02 / 待提交（SHA 下次补录） |
+| P6-D | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
 | P6-D | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
 | P6-E | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
 

@@ -36,7 +36,7 @@ class RecoveryRepositoryTest {
                 try(var runtime=pool(pg,"recovery_runtime",password);var scoped=new TenantDataSource(runtime)){
                     var jdbc=new JdbcTemplate(scoped);
                     var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
-                    var repository=new RecoveryRepository(jdbc,new TenantTransactions(new DataSourceTransactionManager(scoped),TestMappers.tenants(scoped),access));
+                    var repository=new RecoveryRepository(TestMappers.p6c(scoped).recovery(),new TenantTransactions(new DataSourceTransactionManager(scoped),TestMappers.tenants(scoped),access));
                     assertFalse(jdbc.queryForObject("select rolsuper or rolbypassrls from pg_roles where rolname=current_user",Boolean.class));
                     assertEquals(0,jdbc.queryForObject("select count(*) from pg_class where relowner=(select oid from pg_roles where rolname=current_user)",Integer.class));
                     assertThrows(org.springframework.security.access.AccessDeniedException.class,()->repository.balances(null));

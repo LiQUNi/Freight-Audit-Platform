@@ -43,7 +43,7 @@ class CaseSearchTest {
                     var mapper = new org.mybatis.spring.SqlSessionTemplate(
                             MyBatisPersistenceConfiguration.sessionFactory(scoped))
                             .getMapper(com.example.freightaudit.dispute.mapper.CaseQueryMapper.class);
-                    var repository = new CaseRepository(jdbc, transactions, mapper);
+                    var repository = new CaseRepository(transactions, mapper, TestMappers.p6c(scoped).caseWrites());
                     login("finder");
                     var tenant = access.current();
 

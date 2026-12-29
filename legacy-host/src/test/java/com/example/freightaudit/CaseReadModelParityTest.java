@@ -44,7 +44,7 @@ class CaseReadModelParityTest {
                     var mapper = new org.mybatis.spring.SqlSessionTemplate(
                             MyBatisPersistenceConfiguration.sessionFactory(scoped))
                             .getMapper(com.example.freightaudit.dispute.mapper.CaseQueryMapper.class);
-                    var repository = new CaseRepository(jdbc, transactions, mapper);
+                    var repository = new CaseRepository(transactions, mapper, TestMappers.p6c(scoped).caseWrites());
                     login("parity");
                     var tenant = access.current();
 
@@ -109,7 +109,7 @@ class CaseReadModelParityTest {
                     /* MB-11 read-only mapper and no second-level cache */
                     var configuration = MyBatisPersistenceConfiguration.sessionFactory(scoped).getConfiguration();
                     var disputeStatements = configuration.getMappedStatements().stream()
-                            .filter(ms -> ms.getId().startsWith("com.example.freightaudit.dispute.mapper."))
+                            .filter(ms -> ms.getId().startsWith("com.example.freightaudit.dispute.mapper.CaseQueryMapper"))
                             .collect(java.util.stream.Collectors.toMap(ms -> ms.getId(), ms -> ms, (first, second) -> first))
                             .values();
                     assertEquals(6, disputeStatements.size());

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.dispute.mapper.DisputeLegacyMapper">
+
+  <select id="disputeLegacyRunStatus" resultType="java.lang.String">
+    select status from audit_run where id=#{run}
+  </select>
+
+  <insert id="disputeLegacyInsertCase">
+    insert into dispute_case(id,run_id,tracking_id) values(#{id},#{run},#{tracking}) on conflict(run_id,tracking_id) do nothing
+  </insert>
+
+  <select id="disputeLegacyCaseByRunTracking" resultType="java.util.LinkedHashMap">
+    select * from dispute_case where run_id=#{run} and tracking_id=#{tracking}
+  </select>
+
+  <select id="disputeLegacyCaseById" resultType="java.util.LinkedHashMap">
+    select * from dispute_case where id=#{id}
+  </select>
+
+  <update id="disputeLegacyUpdateDraft">
+    update dispute_case set draft=#{draft},draft_by=#{actor},returned_reason=null,version=version+1,updated_at=now() where id=#{id} and version=#{version} and status='PENDING_REVIEW'
+  </update>
+
+  <select id="disputeLegacyLockCase" resultType="java.util.LinkedHashMap">
+    select * from dispute_case where id=#{id} for update
+  </select>
+
+  <select id="disputeLegacyResultBody" resultType="java.lang.String">
+    select body::text from shipment_result where run_id=#{run} and tracking_id=#{tracking}
+  </select>
+
+  <insert id="disputeLegacyInsertClaim">
+    insert into claim_registration values(#{space},claim_key(#{evidence}::jsonb),#{caseId}) on conflict do nothing
+  </insert>
+
+  <update id="disputeLegacyMarkSent">
+    update dispute_case set status='DISPUTE_SENT',approved_by=#{actor},version=version+1,updated_at=now() where id=#{id}
+  </update>
+</mapper>

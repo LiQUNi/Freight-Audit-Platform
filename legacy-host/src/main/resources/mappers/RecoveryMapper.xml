@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.dispute.mapper.RecoveryMapper">
+
+  <select id="recoveryCases" resultType="java.util.LinkedHashMap">
+    select * from recovery_balance where space=#{space} order by updated_at desc
+  </select>
+
+  <select id="recoveryEntries" resultType="java.util.LinkedHashMap">
+    select e.*,exists(select 1 from refund_entry b where b.reversal_of=e.id) as reversed from refund_entry e where e.space=#{space} order by created_at
+  </select>
+
+  <select id="recoveryTotals" resultType="java.util.LinkedHashMap">
+    select currency,sum(requested) as requested,sum(coalesce(accepted,0)) as accepted,sum(coalesce(rejected,0)) as rejected,
+     sum(paid) as paid,sum(coalesce(remaining,0)) as remaining,
+     sum(case when accepted is null then requested else 0 end) as pending
+    from recovery_balance where space=#{space} group by currency
+  </select>
+
+  <select id="recoveryLockCase" resultType="java.util.UUID">
+    select id from dispute_case where id=#{id} and space=#{space} for update
+  </select>
+
+  <select id="recoveryBalance" resultType="java.util.LinkedHashMap">
+    select * from recovery_balance where id=#{id} and space=#{space}
+  </select>
+
+  <update id="recoveryReturnDraft">
+    update dispute_case set returned_reason=#{reason},version=version+1,updated_at=now() where id=#{id} and space=#{space} and version=#{version} and status='PENDING_REVIEW'
+  </update>
+
+  <insert id="recoveryInsertDecision">
+    insert into carrier_decision(case_id,space,reference,accepted,rejected,reason,actor) values(#{caseId},#{space},#{reference},#{accepted},#{rejected},#{reason},#{actor}) on conflict do nothing
+  </insert>
+
+  <select id="recoveryPriorRefund" resultType="java.util.LinkedHashMap">
+    select * from refund_entry where space=#{space} and reference=#{reference}
+  </select>
+
+  <select id="recoveryLockEntry" resultType="java.util.UUID">
+    select id from refund_entry where space=#{space} and case_id=#{caseId} and id=#{entry} and amount=#{amount} and reversal_of is null
+  </select>
+
+  <insert id="recoveryInsertRefund">
+    insert into refund_entry(id,space,case_id,reference,amount,reversal_of,actor,note) values(#{id},#{space},#{caseId},#{reference},#{amount},#{reverse},#{actor},#{note}) on conflict do nothing
+  </insert>
+
+  <insert id="recoveryEvent">
+    insert into audit_event(actor,action,resource_id,detail,space) values(#{actor},#{action},#{resourceId},#{detail}::jsonb,#{space})
+  </insert>
+</mapper>

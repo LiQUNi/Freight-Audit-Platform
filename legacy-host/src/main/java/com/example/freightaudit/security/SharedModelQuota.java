@@ -7,8 +7,8 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import com.example.freightaudit.security.mapper.QuotaMapper;
 import org.springframework.dao.DataAccessException;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 /** Shared multi-instance model quota backed by one atomic Redis script and a UTC-day control marker. */
@@ -23,18 +23,18 @@ public class SharedModelQuota {
     private static final String UNAVAILABLE="UNAVAILABLE";
 
     private final SharedQuotaStore store;
-    private final JdbcTemplate jdbc;
+    private final QuotaMapper mapper;
     private final String mode;
     private final String keySecret;
     private volatile String readiness;
 
     @Autowired
-    public SharedModelQuota(SharedQuotaStore store,JdbcTemplate jdbc,
+    public SharedModelQuota(SharedQuotaStore store,QuotaMapper mapper,
             @Value("${audit.quota.mode:local}") String mode,
             @Value("${audit.quota.key-secret:}") String keySecret) {
         if(!"local".equals(mode)&&!"shared".equals(mode))
             throw new IllegalArgumentException("audit.quota.mode 仅支持 local 或 shared");
-        this.store=store;this.jdbc=jdbc;this.mode=mode;this.keySecret=keySecret;
+        this.store=store;this.mapper=mapper;this.mode=mode;this.keySecret=keySecret;
         this.readiness="local".equals(mode)?"local":"unknown";
         if("shared".equals(mode))checkReady();
     }
@@ -73,13 +73,14 @@ public class SharedModelQuota {
                 LocalDate day=LocalDate.ofEpochDay(dayNo);
                 int inserted;
                 try {
-                    inserted=jdbc.update("insert into audit_quota_day(day,epoch) values(?,?) on conflict (day) do nothing",
-                        day,UUID.randomUUID().toString());
+                    inserted=mapper.quotaInsertDay(day,UUID.randomUUID().toString());
                 } catch (DataAccessException unavailable) {return UNAVAILABLE;}
                 boolean initialize=inserted==1;
                 String epoch;
                 try {
-                    epoch=jdbc.queryForObject("select epoch from audit_quota_day where day=?",String.class,day);
+                    var rows=mapper.quotaSelectEpoch(day);
+                    if(rows.isEmpty())return UNAVAILABLE;
+                    epoch=(String)rows.getFirst().get("epoch");
                 } catch (DataAccessException unavailable) {return UNAVAILABLE;}
                 if(epoch==null||epoch.isBlank())return UNAVAILABLE;
                 String result=null;
