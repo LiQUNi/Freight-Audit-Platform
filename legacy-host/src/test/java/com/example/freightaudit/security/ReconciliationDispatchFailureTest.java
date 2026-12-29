@@ -62,7 +62,8 @@ class ReconciliationDispatchFailureTest {
         admin.update("insert into reconciliation_dispatch(space,id,run_id,generation,actor,trigger_kind) values(?,?,?,1,'fixture','IMPORT')",space,dispatch,run);
         var runtime=pool(pg,role,password);var jdbc=new JdbcTemplate(new TenantDataSource(runtime));var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
         var tx=new TenantTransactions(new DataSourceTransactionManager(jdbc.getDataSource()),TestMappers.tenants(jdbc.getDataSource()),access);
-        return new Fixture(pg,owner,runtime,admin,new ReconciliationDispatchRepository(jdbc,tx,access,new ParcelRelationRepository(jdbc,tx)),space,run,dispatch);
+        var mappers=TestMappers.p6b(jdbc.getDataSource());
+        return new Fixture(pg,owner,runtime,admin,new ReconciliationDispatchRepository(mappers.dispatch(),tx,access,new ParcelRelationRepository(mappers.relations(),tx)),space,run,dispatch);
     }
     private static HikariDataSource pool(PostgreSQLContainer<?> pg,String user,String password){
         var config=new HikariConfig();config.setJdbcUrl(pg.getJdbcUrl());config.setUsername(user);config.setPassword(password);config.setMaximumPoolSize(3);config.setMinimumIdle(0);

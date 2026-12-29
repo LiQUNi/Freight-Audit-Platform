@@ -18,9 +18,10 @@ public final class ReconciliationDispatchProcessProbe {
             boolean safe=jdbc.queryForObject("select not rolsuper and not rolbypassrls and not exists(select 1 from pg_class where relowner=r.oid) from pg_roles r where rolname=current_user",Boolean.class);
             if(!safe)throw new IllegalStateException("调度探针拒绝特权数据库账号");
             var tx=new TenantTransactions(new DataSourceTransactionManager(source),TestMappers.tenants(source),access);
-            var relations=new ParcelRelationRepository(jdbc,tx);
-            var dispatch=new ReconciliationDispatchRepository(jdbc,tx,access,relations);
-            var alerts=new AlertRepository(jdbc,new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+            var mappers=TestMappers.p6b(source);
+            var relations=new ParcelRelationRepository(mappers.relations(),tx);
+            var dispatch=new ReconciliationDispatchRepository(mappers.dispatch(),tx,access,relations);
+            var alerts=new AlertRepository(mappers.alerts(),new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
             var importer=new ParcelRelationImportService(relations,access,alerts,dispatch);
             var worker=new ReconciliationDispatchWorker(dispatch,importer,access,true,false);
             try{

@@ -45,7 +45,7 @@ class CaseWorkflowTest {
                 try(var runtime=pool(pg,"case_runtime",password);var scoped=new TenantDataSource(runtime)){
                     var jdbc=new JdbcTemplate(scoped);
                     var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
-                    var alerts=new com.example.freightaudit.security.AlertRepository(jdbc,
+                    var alerts=new com.example.freightaudit.security.AlertRepository(TestMappers.p6b(scoped).alerts(),
                         new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
                     var cases=new CaseApplicationService(new CaseRepository(jdbc,
                         new TenantTransactions(new DataSourceTransactionManager(scoped),TestMappers.tenants(scoped),access),
@@ -253,7 +253,7 @@ class CaseWorkflowTest {
                 try(var runtime=pool(pg,"remote_alert_runtime",password);var scoped=new TenantDataSource(runtime)){
                     var jdbc=new JdbcTemplate(scoped);
                     var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
-                    var alerts=new AlertRepository(jdbc,new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+                    var alerts=new AlertRepository(TestMappers.p6b(scoped).alerts(),new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
                     var repository=new CaseRepository(jdbc,
                         new TenantTransactions(new DataSourceTransactionManager(scoped),TestMappers.tenants(scoped),access),
                         new org.mybatis.spring.SqlSessionTemplate(

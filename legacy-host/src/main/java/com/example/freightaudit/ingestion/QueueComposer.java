@@ -4,6 +4,7 @@ import static com.example.freightaudit.Json.*;
 
 import com.example.freightaudit.auditremote.AuditReplies;
 import com.example.freightaudit.auditremote.AuditServiceClient;
+import com.example.freightaudit.ingestion.mapper.QueueMapper;
 import com.example.freightaudit.security.TenantContext;
 import com.example.freightaudit.web.ChineseLabels;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -11,7 +12,6 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 /**
@@ -24,15 +24,15 @@ import org.springframework.stereotype.Component;
 public class QueueComposer {
     private final AuditServiceClient client;
     private final AuditReplies replies;
-    private final JdbcTemplate jdbc;
+    private final QueueMapper mapper;
     private final ChineseLabels zh;
     private final Clock clock;
     private final boolean enabled;
     private final com.example.freightaudit.dispute.DisputeRemote disputeRemote;
-    public QueueComposer(AuditServiceClient client,AuditReplies replies,JdbcTemplate jdbc,ChineseLabels zh,Clock clock,
+    public QueueComposer(AuditServiceClient client,AuditReplies replies,QueueMapper mapper,ChineseLabels zh,Clock clock,
             com.example.freightaudit.dispute.DisputeRemote disputeRemote,
             @Value("${audit.remote.enabled:false}") boolean enabled){
-        this.client=client;this.replies=replies;this.jdbc=jdbc;this.zh=zh;this.clock=clock;
+        this.client=client;this.replies=replies;this.mapper=mapper;this.zh=zh;this.clock=clock;
         this.disputeRemote=disputeRemote;this.enabled=enabled;
     }
     public boolean remote(){return enabled&&client.enabled();}
@@ -115,13 +115,7 @@ public class QueueComposer {
             }
             return out;
         }
-        for(var row:jdbc.queryForList("""
-            select c.tracking_id,c.version,c.status,
-              (k.case_id is not null or c.status='DISPUTE_SENT') as sent
-            from dispute_case c
-            left join claim_registration k on k.space=c.space and k.case_id=c.id
-            where c.space=? and c.run_id=?
-            """,tenant.tenant(),run)){
+        for(var row:mapper.queueComposerCases(tenant.tenant(),run)){
             out.put(String.valueOf(row.get("tracking_id")),new CaseState(
                 ((Number)row.get("version")).longValue(),String.valueOf(row.get("status")),
                 Boolean.TRUE.equals(row.get("sent"))));

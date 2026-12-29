@@ -2,6 +2,7 @@ package com.example.freightaudit.batch;
 
 import static com.example.freightaudit.Json.*;
 import com.example.freightaudit.ingestion.AuditStore;
+import com.example.freightaudit.ingestion.mapper.AuditStoreMapper;
 import com.example.freightaudit.reconciliation.*;
 import com.example.freightaudit.analytics.CarrierStatistics;
 import java.time.*;
@@ -32,9 +33,10 @@ public class AuditBatch {
     private final ObservationRegistry observations;
     private final Map<UUID,List<AuditResult>> cache=new ConcurrentHashMap<>();
     private final JobRepository repository;
-    public AuditBatch(AuditStore store,UpsAuditEngine ups,ParcelAuditEngine parcel,CarrierStatistics statistics,ObservationRegistry observations,JobRepository repository) {
+    private final AuditStoreMapper mapper;
+    public AuditBatch(AuditStore store,UpsAuditEngine ups,ParcelAuditEngine parcel,CarrierStatistics statistics,ObservationRegistry observations,JobRepository repository,AuditStoreMapper mapper) {
         this.store=store;this.ups=ups;this.parcel=parcel;this.statistics=statistics;this.observations=observations;
-        this.repository=repository;
+        this.repository=repository;this.mapper=mapper;
     }
     public List<AuditResult> calculate(UUID dataset) {
         var input=store.dataset(dataset);
@@ -52,10 +54,10 @@ public class AuditBatch {
             int end=Math.min(offset+100,values.size());
             store.saveResults(run,values.subList(offset,end));
             state.putInt("offset",end);
-            store.jdbc().update("update audit_run set completed_count=?,status='RUNNING' where id=?",end,run);
+            mapper.auditRunProgress(end,run);
             if(end<values.size()) return RepeatStatus.CONTINUABLE;
             var analyzed=Observation.createNotStarted("audit.statistics",observations).highCardinalityKeyValue("run.id",run.toString()).observe(()->statistics.analyze(values));
-            store.jdbc().update("update audit_run set statistics=?::jsonb,status='COMPLETED',finished_at=now(),error=null where id=?",write(analyzed),run);
+            mapper.auditRunComplete(write(analyzed),run);
             cache.remove(run);
             return RepeatStatus.FINISHED;
         },tx).build();
@@ -78,7 +80,7 @@ public class AuditBatch {
     private UUID create(UUID dataset,String actor) {
         UUID run=UUID.randomUUID();
         store.dataset(dataset);
-        store.jdbc().update("insert into audit_run(id,dataset_id,status,rule_version,as_of_date,initiated_by) values(?,?,'STARTING','java-3',?,?)",run,dataset,LocalDate.now(ZoneOffset.UTC),actor);
+        mapper.auditRunCreate(run,dataset,LocalDate.now(ZoneOffset.UTC),actor);
         store.event(actor,"RUN_CREATED",run.toString(),Map.of("datasetId",dataset));
         return run;
     }
@@ -94,37 +96,36 @@ public class AuditBatch {
         var parameters=new JobParametersBuilder().addString("runId",run.toString()).addString("datasetId",dataset.toString()).toJobParameters();
         try {
             var execution=launcher.start(job,parameters);
-            store.jdbc().update("update audit_run set job_execution_id=? where id=?",execution.getId(),run);
+            mapper.auditRunJobExecution(execution.getId(),run);
             if(!execution.getExitStatus().getExitCode().equals("COMPLETED")) {
-                store.jdbc().update("update audit_run set status='FAILED',error=? where id=?","批次未完成，请检查任务日志",run);
+                mapper.auditRunFail("批次未完成，请检查任务日志",run);
             }
         } catch(Exception e) {
-            store.jdbc().update("update audit_run set status='FAILED',error=? where id=?",e.getClass().getSimpleName(),run);
+            mapper.auditRunFail(e.getClass().getSimpleName(),run);
             throw e;
         } finally { cache.remove(run); }
     }
     public void recoverOrphans(JobOperator operator) {
         // Directory rows contain no business content; recovery enters each tenant separately.
-        var directory=store.jdbc().queryForList("select * from audit_open_runs()");
+        var directory=mapper.auditOpenRuns();
         Map<String,String> tenants=new HashMap<>();
         for(var row:directory)tenants.put(row.get("id").toString(),row.get("space").toString());
         for(var execution:repository.findRunningJobExecutions("freightAudit")) {
             String run=execution.getJobParameters().getString("runId");
             if(!tenants.containsKey(run))continue;
             // Relation runs have their own lease/fencing recovery, including on startup.
-            boolean legacy=store.scheduledSpace(tenants.get(run),()->store.jdbc().queryForObject(
-                "select count(*) from audit_run where id=? and input_revision_id is null",Integer.class,UUID.fromString(run))==1);
+            boolean legacy=store.scheduledSpace(tenants.get(run),()->mapper.auditLegacyRunCount(UUID.fromString(run))==1);
             if(!legacy)continue;
             operator.recover(execution);
             store.scheduledSpace(tenants.get(run),()->{
-                store.jdbc().update("update audit_run set status='FAILED',error=? where id=? and input_revision_id is null", "上次进程异常退出，可从已提交检查点恢复",UUID.fromString(run));
+                mapper.auditFailOrphanLegacy("上次进程异常退出，可从已提交检查点恢复",UUID.fromString(run));
                 store.recoveryEvent("ORPHAN_RECOVERED",run,Map.of("executionId",execution.getId()));
                 return null;
             });
         }
         // Also handle an exit between creating audit_run and starting the Spring Batch execution.
         for(var row:directory)store.scheduledSpace(row.get("space").toString(),()->{
-            if(store.jdbc().update("update audit_run set status='FAILED',error=? where id=? and input_revision_id is null and status in ('STARTING','RUNNING')", "进程启动时发现未完成批次，可安全恢复",row.get("id"))==1)
+            if(mapper.auditFailStaleRun("进程启动时发现未完成批次，可安全恢复",(UUID)row.get("id"))==1)
                 store.recoveryEvent("ORPHAN_RUN_RECOVERED",row.get("id").toString(),Map.of());
             return null;
         });
@@ -145,12 +146,14 @@ public class AuditBatch {
             @Scheduled(cron="${audit.schedule.cron}",zone="UTC")
             public void trigger() {
                 if(!active) return;
-                for(var dataset:store.jdbc().queryForList("select * from audit_due_datasets()")) store.scheduledSpace(dataset.get("space").toString(),()->{
+                for(var dataset:mapper.auditDueDatasets()) store.scheduledSpace(dataset.get("space").toString(),()->{
                     UUID run=create((UUID)dataset.get("id"),"scheduler");
                     for(int attempt=0;attempt<3;attempt++) {
                         try {
                             execute(run,(UUID)dataset.get("id"),launcher,job,"scheduler");
-                            String status=store.jdbc().queryForObject("select status from audit_run where id=?",String.class,run);
+                            var statusRows=mapper.auditRunStatusById(run);
+                            if(statusRows.isEmpty())throw new org.springframework.dao.EmptyResultDataAccessException(1);
+                            String status=statusRows.getFirst();
                             if("COMPLETED".equals(status)) break;
                             throw new IllegalStateException("Scheduled audit failed");
                         }

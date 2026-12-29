@@ -24,18 +24,21 @@ public class DisputeService {
     private final com.example.freightaudit.auditremote.AuditReplies auditReplies;
     private final com.example.freightaudit.security.TenantAccess access;
     private final TransactionTemplate transaction;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
     /** 兼容旧装配：无远程装配时只走本地路径（测试/回退）。 */
     public DisputeService(AuditStore store,ModelGateway model,PrivacyMasker masker){
-        this(store,model,masker,null,null,null,null,null);
+        this(store,model,masker,null,null,null,null,null,null);
     }
     @org.springframework.beans.factory.annotation.Autowired
     public DisputeService(AuditStore store,ModelGateway model,PrivacyMasker masker,DisputeRemote remote,
             com.example.freightaudit.auditremote.AuditServiceClient audit,
             com.example.freightaudit.auditremote.AuditReplies auditReplies,
-            com.example.freightaudit.security.TenantAccess access,PlatformTransactionManager manager){
+            com.example.freightaudit.security.TenantAccess access,PlatformTransactionManager manager,
+            org.springframework.jdbc.core.JdbcTemplate jdbc){
         this.store=store;this.model=model;this.masker=masker;this.remote=remote;
         this.audit=audit;this.auditReplies=auditReplies;this.access=access;
         this.transaction=manager==null?null:new TransactionTemplate(manager);
+        this.jdbc=jdbc;
     }
     private boolean remote(){return remote!=null&&remote.enabled();}
     private <T> T local(Supplier<T> work){
@@ -47,18 +50,18 @@ public class DisputeService {
         return local(()->{
             store.requireRun(run);
             var result=store.result(run,tracking);
-            String state=store.jdbc().queryForObject("select status from audit_run where id=?",String.class,run);
+            String state=jdbc.queryForObject("select status from audit_run where id=?",String.class,run);
             if(!"COMPLETED".equals(state)) throw new IllegalArgumentException("仅可审核成功发布的批次");
             if(!result.path("qualityIssues").isEmpty()) throw new IllegalArgumentException("原始账单存在数据质量问题，请补充或修正凭证后重新核验");
             if(result.path("recoverable").isNull()||n(result,"recoverable").signum()<=0) throw new IllegalArgumentException("缺少可核实的正向争议金额");
-            store.jdbc().update("insert into dispute_case(id,run_id,tracking_id) values(?,?,?) on conflict(run_id,tracking_id) do nothing",UUID.randomUUID(),run,tracking);
-            return store.jdbc().queryForMap("select * from dispute_case where run_id=? and tracking_id=?",run,tracking);
+            jdbc.update("insert into dispute_case(id,run_id,tracking_id) values(?,?,?) on conflict(run_id,tracking_id) do nothing",UUID.randomUUID(),run,tracking);
+            return jdbc.queryForMap("select * from dispute_case where run_id=? and tracking_id=?",run,tracking);
         });
     }
     public String generate(UUID caseId,String actor) {
         if(remote())return generateRemote(caseId,actor);
         store.requireCase(caseId);
-        var record=store.jdbc().queryForMap("select * from dispute_case where id=?",caseId);
+        var record=jdbc.queryForMap("select * from dispute_case where id=?",caseId);
         var result=store.result((UUID)record.get("run_id"),(String)record.get("tracking_id"));
         String letter=letter(result);
         edit(caseId,((Number)record.get("version")).longValue(),letter,actor);
@@ -103,7 +106,7 @@ public class DisputeService {
         local(()->{
             store.requireCase(id);
             if(draft==null||draft.isBlank()||draft.length()>20000) throw new IllegalArgumentException("草稿长度无效");
-            if(store.jdbc().update("update dispute_case set draft=?,draft_by=?,returned_reason=null,version=version+1,updated_at=now() where id=? and version=? and status='PENDING_REVIEW'",draft,actor,id,version)!=1)
+            if(jdbc.update("update dispute_case set draft=?,draft_by=?,returned_reason=null,version=version+1,updated_at=now() where id=? and version=? and status='PENDING_REVIEW'",draft,actor,id,version)!=1)
                 throw new ConcurrentModificationException("草稿已被修改或已登记提交，请刷新");
             store.event(actor,"DRAFT_SAVED",id.toString(),Map.of("version",version+1,"sha256",AuditStore.hash(draft.getBytes(java.nio.charset.StandardCharsets.UTF_8))));
             return null;
@@ -141,16 +144,16 @@ public class DisputeService {
         if(remote()){remote.submitLegacy(id,version);return;}
         local(()->{
             store.requireCase(id);
-            var record=store.jdbc().queryForMap("select * from dispute_case where id=? for update",id);
+            var record=jdbc.queryForMap("select * from dispute_case where id=? for update",id);
             if("DISPUTE_SENT".equals(record.get("status"))) return null;
             if(((Number)record.get("version")).longValue()!=version) throw new ConcurrentModificationException("审核版本冲突，请刷新");
             if(record.get("draft")==null||record.get("draft").toString().isBlank()) throw new IllegalArgumentException("请先保存已复核的函件");
             if(store.space().startsWith("org:")&&(record.get("returned_reason")!=null||actor.equals(record.get("draft_by"))))
                 throw new IllegalArgumentException("企业案件须由经办人补齐材料，交另一人审核");
-            String evidence=store.jdbc().queryForObject("select body::text from shipment_result where run_id=? and tracking_id=?",String.class,record.get("run_id"),record.get("tracking_id"));
-            if(store.jdbc().update("insert into claim_registration values(?,claim_key(?::jsonb),?) on conflict do nothing",store.space(),evidence,id)!=1)
+            String evidence=jdbc.queryForObject("select body::text from shipment_result where run_id=? and tracking_id=?",String.class,record.get("run_id"),record.get("tracking_id"));
+            if(jdbc.update("insert into claim_registration values(?,claim_key(?::jsonb),?) on conflict do nothing",store.space(),evidence,id)!=1)
                 throw new ConcurrentModificationException("相同凭证已登记，请查看处理历史");
-            store.jdbc().update("update dispute_case set status='DISPUTE_SENT',approved_by=?,version=version+1,updated_at=now() where id=?",actor,id);
+            jdbc.update("update dispute_case set status='DISPUTE_SENT',approved_by=?,version=version+1,updated_at=now() where id=?",actor,id);
             store.event(actor,"DISPUTE_REGISTERED",id.toString(),Map.of("version",version+1,"externalDelivery","MANUAL"));
             return null;
         });

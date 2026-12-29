@@ -49,6 +49,7 @@ public class MyBatisPersistenceConfiguration {
     public static Configuration configuration() {
         var configuration = new Configuration();
         configuration.setMapUnderscoreToCamelCase(false);
+        configuration.setCallSettersOnNulls(true);
         configuration.setLocalCacheScope(LocalCacheScope.STATEMENT);
         configuration.setCacheEnabled(false);
         configuration.setDefaultStatementTimeout(30);

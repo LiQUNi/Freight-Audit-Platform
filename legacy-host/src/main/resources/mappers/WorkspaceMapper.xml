@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.ingestion.mapper.WorkspaceMapper">
+
+  <select id="workspaceDatasets" resultType="java.util.LinkedHashMap">
+    select id,name,kind,sha256,created_at,scheduled from dataset where space=#{space} and kind in ('UPS','PARCEL') order by created_at desc
+  </select>
+
+  <select id="workspaceRunStatus" resultType="java.lang.String">
+    select status from audit_run where space=#{space} and id=#{run}
+  </select>
+
+  <select id="workspaceRuns" resultType="java.util.LinkedHashMap">
+    select r.id,r.dataset_id,r.status,r.completed_count,r.created_at,r.error,d.name,d.kind from audit_run r join dataset d on d.space=r.space and d.id=r.dataset_id where r.space=#{space} and d.kind in ('UPS','PARCEL') order by r.created_at desc
+  </select>
+
+  <select id="workspaceCarriers" resultType="java.util.LinkedHashMap">
+    select code,name from carrier where space=#{space} order by code
+  </select>
+
+  <select id="workspaceDatasetBody" resultType="java.util.LinkedHashMap">
+    select body::text as body from dataset where space=#{space} and id=#{dataset}
+  </select>
+
+  <select id="workspaceExtractions" resultType="java.util.LinkedHashMap">
+    select id,filename,status,created_at from extraction where space=#{space} order by created_at desc
+  </select>
+
+  <select id="workspaceEvents" resultType="java.util.LinkedHashMap">
+    select actor,action,created_at,resource_id from audit_event where space=#{space} order by id desc limit 100
+  </select>
+
+  <select id="workspaceCases" resultType="java.util.LinkedHashMap">
+    select id,run_id,tracking_id,status,updated_at,version,draft is not null as drafted
+    from dispute_case where space=#{space} order by updated_at desc
+  </select>
+
+  <update id="workspaceSchedule">
+    update dataset set scheduled=#{enabled} where id=#{dataset} and space=#{space}
+  </update>
+
+  <insert id="workspaceCarrierUpsert">
+    insert into carrier(space,code,name) values(#{space},#{code},#{name}) on conflict(space,code) do update set name=excluded.name
+  </insert>
+
+  <insert id="workspaceEvent">
+    insert into audit_event(actor,action,resource_id,detail,space) values(#{actor},#{action},#{resourceId},#{detail}::jsonb,#{space})
+  </insert>
+</mapper>

@@ -70,10 +70,7 @@ public class ParcelImportApplicationService {
         String where="费率表";
         try{
             if(rates==null||rates.isEmpty()){
-                var published=store.jdbc().queryForList("""
-                    select terms::text from tariff_version where space=? and carrier=? and contract=? and divisor=?
-                    and status='PUBLISHED' order by start_date
-                    """,String.class,store.space(),carrier,contract,divisor);
+                var published=store.publishedTerms(carrier,contract,divisor);
                 if(published.isEmpty())throw new IllegalArgumentException("未找到匹配的已发布合同，请检查承运商、合同编号和体积除数");
                 for(var version:published)rs.add(parse(version));
             }else for(var r:records("rates",rates)){

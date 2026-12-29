@@ -73,10 +73,11 @@ class DocumentTaskTest {
         var m=TestMappers.legacy(scoped);
         var contracts=new ContractRepository(m.contractWrites(),m.rateAttachments(),tx,TestMappers.contracts(scoped),new com.example.freightaudit.contract.CandidateEvidence(m.candidateEvidence(),tx,null,null,false),null);var tasks=new DocumentTaskRepository(m.documentTasks(),tx);
         var parser=new DocumentParser();var uploads=new DocumentTaskService(tasks,access);
-        var relations=new com.example.freightaudit.reconciliation.ParcelRelationRepository(jdbc,tx);
+        var p6b=TestMappers.p6b(scoped);
+        var relations=new com.example.freightaudit.reconciliation.ParcelRelationRepository(p6b.relations(),tx);
         var bills=new com.example.freightaudit.reconciliation.BillCandidateRepository(m.billCandidates(),tx);
         var importer=new com.example.freightaudit.ingestion.ParcelRelationImportService(relations,access,
-            new com.example.freightaudit.security.AlertRepository(jdbc,new io.micrometer.core.instrument.simple.SimpleMeterRegistry()));
+            new com.example.freightaudit.security.AlertRepository(p6b.alerts(),new io.micrometer.core.instrument.simple.SimpleMeterRegistry()));
         var intake=new LocalDocumentIntake(uploads);
         var identity=new LocalIdentityAccess(access);
         var billUploads=new com.example.freightaudit.ingestion.BillCandidateImportService(relations,bills,tasks,intake,importer,access);
@@ -85,7 +86,7 @@ class DocumentTaskTest {
         var documents=new SourceDocuments(m.sourceDocuments(),tx);
         var evidence=new LocalExtractionEvidence(contracts,documents,tasks);
         var worker=new DocumentTaskWorker(tasks,handoff,parser,identity,
-            new com.example.freightaudit.security.AlertRepository(jdbc,new io.micrometer.core.instrument.simple.SimpleMeterRegistry()),true);
+            new com.example.freightaudit.security.AlertRepository(p6b.alerts(),new io.micrometer.core.instrument.simple.SimpleMeterRegistry()),true);
         return new Scope(role,owner,access,jdbc,tx,contracts,tasks,uploads,parser,worker,documents,relations,bills,importer,billUploads,
             intake,evidence,confirmation,m);
     }

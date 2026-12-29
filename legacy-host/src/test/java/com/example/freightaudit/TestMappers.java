@@ -7,10 +7,17 @@ import com.example.freightaudit.contract.mapper.ContractWriteMapper;
 import com.example.freightaudit.contract.mapper.DocumentTaskMapper;
 import com.example.freightaudit.contract.mapper.RateAttachmentMapper;
 import com.example.freightaudit.dispute.mapper.CaseQueryMapper;
+import com.example.freightaudit.ingestion.mapper.AuditStoreMapper;
 import com.example.freightaudit.ingestion.mapper.ExtractionMapper;
+import com.example.freightaudit.ingestion.mapper.QueueMapper;
 import com.example.freightaudit.ingestion.mapper.SourceDocumentMapper;
+import com.example.freightaudit.ingestion.mapper.WorkspaceMapper;
 import com.example.freightaudit.reconciliation.mapper.BillCandidateMapper;
+import com.example.freightaudit.reconciliation.mapper.ParcelRelationMapper;
+import com.example.freightaudit.reconciliation.mapper.ReconciliationDispatchMapper;
+import com.example.freightaudit.reconciliation.mapper.ReconciliationOutboxMapper;
 import com.example.freightaudit.security.MyBatisPersistenceConfiguration;
+import com.example.freightaudit.security.mapper.AlertMapper;
 import com.example.freightaudit.security.mapper.TenantContextMapper;
 import javax.sql.DataSource;
 import org.mybatis.spring.SqlSessionTemplate;
@@ -49,5 +56,19 @@ public final class TestMappers {
             template.getMapper(CandidateEvidenceMapper.class),template.getMapper(DocumentTaskMapper.class),
             template.getMapper(RateAttachmentMapper.class),template.getMapper(SourceDocumentMapper.class),
             template.getMapper(ExtractionMapper.class),template.getMapper(BillCandidateMapper.class));
+    }
+
+    /** P6-B：legacy 读模型、复算生命周期、调度/消息账本与告警的 Mapper 集合。 */
+    public record P6BMappers(AuditStoreMapper auditStore,QueueMapper queue,WorkspaceMapper workspace,
+            ParcelRelationMapper relations,ReconciliationDispatchMapper dispatch,
+            ReconciliationOutboxMapper outbox,AlertMapper alerts) {
+    }
+
+    public static P6BMappers p6b(DataSource scoped) throws Exception {
+        var template=new SqlSessionTemplate(MyBatisPersistenceConfiguration.sessionFactory(scoped));
+        return new P6BMappers(template.getMapper(AuditStoreMapper.class),template.getMapper(QueueMapper.class),
+            template.getMapper(WorkspaceMapper.class),template.getMapper(ParcelRelationMapper.class),
+            template.getMapper(ReconciliationDispatchMapper.class),template.getMapper(ReconciliationOutboxMapper.class),
+            template.getMapper(AlertMapper.class));
     }
 }

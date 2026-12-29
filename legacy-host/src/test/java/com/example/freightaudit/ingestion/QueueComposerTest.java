@@ -90,10 +90,10 @@ class QueueComposerTest {
 
     private static QueueComposer composer(Stub stub,List<Map<String,Object>> cases){
         var client=new AuditServiceClient(true,stub.url(),SECRET);
-        JdbcTemplate jdbc=mock(JdbcTemplate.class);
-        when(jdbc.queryForList(anyString(),any(Object[].class))).thenReturn(cases);
+        var mapper=mock(com.example.freightaudit.ingestion.mapper.QueueMapper.class);
+        when(mapper.queueComposerCases(anyString(),any())).thenReturn(cases);
         var clock=Clock.fixed(Instant.parse("2026-12-27T00:00:00Z"),ZoneOffset.UTC);
-        return new QueueComposer(client,new AuditReplies(),jdbc,new ChineseLabels(),clock,null,true);
+        return new QueueComposer(client,new AuditReplies(),mapper,new ChineseLabels(),clock,null,true);
     }
     private static Map<String,Object> row(String tracking){
         var row=new LinkedHashMap<String,Object>();

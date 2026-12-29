@@ -51,6 +51,7 @@ public class AuditApplicationService {
     private final com.example.freightaudit.auditremote.AuditServiceClient audit;
     private final com.example.freightaudit.auditremote.AuditReplies auditReplies;
     private final com.example.freightaudit.dispute.DisputeRemote disputeRemote;
+    private final com.example.freightaudit.ingestion.mapper.AuditStoreMapper mapper;
     public AuditApplicationService(AuditStore store,AuditBatch batch,JobOperator launcher,Job job,InvoiceExtractionService extraction,
             DisputeService disputes,ModelGateway model,PrivacyMasker masker,Clock clock,DemoQuota quota,@Value("${audit.demo.enabled}") boolean demoEnabled,
             SourceDocuments documents,com.example.freightaudit.security.TenantAccess tenantAccess,
@@ -61,12 +62,14 @@ public class AuditApplicationService {
             com.example.freightaudit.auditremote.AuditReplies auditReplies,
             com.example.freightaudit.dispute.DisputeRemote disputeRemote,
             @Value("${audit.document.remote-enabled:false}") boolean remoteEnabled,
-            @Value("${audit.remote.enabled:false}") boolean auditRemoteEnabled) {
+            @Value("${audit.remote.enabled:false}") boolean auditRemoteEnabled,
+            com.example.freightaudit.ingestion.mapper.AuditStoreMapper mapper) {
         this.store=store;this.batch=batch;this.launcher=launcher;this.job=job;this.extraction=extraction;this.disputes=disputes;
         this.model=model;this.masker=masker;this.clock=clock;this.quota=quota;this.demoEnabled=demoEnabled;
         this.documents=documents;this.tenantAccess=tenantAccess;this.schedulingState=schedulingState;
         this.remote=remote;this.replies=replies;this.remoteEnabled=remoteEnabled;
         this.audit=auditRemoteEnabled?audit:null;this.auditReplies=auditReplies;this.disputeRemote=disputeRemote;
+        this.mapper=mapper;
     }
     private boolean disputeRemote(){return disputeRemote!=null&&disputeRemote.enabled();}
     private boolean auditRemote(){return audit!=null&&audit.enabled();}
@@ -89,16 +92,8 @@ public class AuditApplicationService {
     
     public String login() {return "login";}
     private boolean databaseReachable(){
-        try{
-            var source=store.jdbc().getDataSource();
-            if(source instanceof com.example.freightaudit.security.TenantDataSource tenantSource){
-                try(var connection=tenantSource.rawConnection();var statement=connection.createStatement()){
-                    statement.setQueryTimeout(2);
-                    try(var rows=statement.executeQuery("select 1")){return rows.next()&&rows.getInt(1)==1;}
-                }
-            }
-            return Integer.valueOf(1).equals(new org.springframework.jdbc.core.JdbcTemplate(source).queryForObject("select 1",Integer.class));
-        }catch(Exception unavailable){return false;}
+        try{return Integer.valueOf(1).equals(mapper.auditProbe());}
+        catch(Exception unavailable){return false;}
     }
      
     public Map<String,Object> health() {
@@ -128,23 +123,19 @@ public class AuditApplicationService {
         boolean prior;
         if(auditRemote()){
             var result=MAPPER.valueToTree(auditReplies.object(audit.result(tenantAccess.current(),run,tracking)));
-            prior=disputeRemote()?disputeRemote.prior(run,tracking):Boolean.TRUE.equals(store.jdbc().queryForObject("""
-                select exists(select 1 from claim_registration k where k.space=? and k.fingerprint=claim_key(?::jsonb))
-                """,Boolean.class,store.space(),write(result)));
+            prior=disputeRemote()?disputeRemote.prior(run,tracking):Boolean.TRUE.equals(AuditStore.required(
+                mapper.auditPriorByKey(store.space(),write(result))));
             return render(run,tracking,result,view,request,caseRecord,prior);
         }
         requirePublished(run);
         var result=store.result(run,tracking);
-        prior=disputeRemote()?disputeRemote.prior(run,tracking):Boolean.TRUE.equals(store.jdbc().queryForObject("""
-            select exists(select 1 from shipment_result s join claim_registration k on k.fingerprint=claim_key(s.body)
-            where k.space=? and s.run_id=? and s.tracking_id=?)
-            """,Boolean.class,store.space(),run,tracking));
+        prior=disputeRemote()?disputeRemote.prior(run,tracking):Boolean.TRUE.equals(AuditStore.required(
+            mapper.auditPriorByResult(store.space(),run,tracking)));
         return render(run,tracking,result,view,request,caseRecord,prior);
     }
     /** 案件事实只在 dispute：远程可用时不再读宿主案件表；远程不可达时由调用方得到 503，不返回陈旧/空案件。 */
     private Map<String,Object> localCase(UUID run,String tracking){
-        var cases=store.jdbc().queryForList("select * from dispute_case where space=? and run_id=? and tracking_id=?",
-            store.space(),run,tracking);
+        var cases=mapper.auditCaseByTracking(store.space(),run,tracking);
         return cases.isEmpty()?null:cases.getFirst();
     }
     private String render(UUID run,String tracking,JsonNode result,Model view,HttpServletRequest request,
@@ -189,7 +180,7 @@ public class AuditApplicationService {
             return "redirect:/tasks?run="+id;
         }
         store.requireRun(id);
-        var row=store.jdbc().queryForMap("update audit_run set status='STARTING' where id=? and status='FAILED' returning dataset_id",id);
+        var row=AuditStore.one(mapper.auditRestartRun(id));
         batch.dispatch(id,(UUID)row.get("dataset_id"),launcher,job,user.getName());return "redirect:/tasks?run="+id;
     }
      
@@ -203,13 +194,13 @@ public class AuditApplicationService {
         }
         requirePublished(run);
         if(offset<0||limit<1||limit>200||q.length()>120)throw new IllegalArgumentException("分页范围无效");
-        String match=q.isEmpty()?"":" and position(? in tracking_id)>0";
-        var args=new ArrayList<Object>();args.add(run);if(!q.isEmpty())args.add(q);args.add(limit);args.add(offset);args.add(run);
-        var rows=store.jdbc().query("with page as materialized (select tracking_id from shipment_result where run_id=?"+match+
-            " order by tracking_id limit ? offset ?) select s.queue_body::text from page p cross join lateral (select queue_body from shipment_result where run_id=? and tracking_id=p.tracking_id limit 1) s order by p.tracking_id",
-            (rs,index)->MAPPER.convertValue(parse(rs.getString(1)),Map.class),args.toArray());
-        Long count=q.isEmpty()?store.jdbc().queryForObject("select completed_count from audit_run where id=?",Long.class,run):
-            store.jdbc().queryForObject("select count(*) from shipment_result where run_id=? and position(? in tracking_id)>0",Long.class,run,q);
+        var raw=q.isEmpty()?mapper.auditResultPageRows(run,limit,offset):mapper.auditResultPageRowsFiltered(run,q,limit,offset);
+        var rows=raw.stream().map(r->MAPPER.convertValue(parse((String)r.get("body")),Map.class)).toList();
+        Long count;
+        if(q.isEmpty()){
+            Object completed=AuditStore.one(mapper.auditRunCompletedCount(run)).get("completed_count");
+            count=completed==null?null:((Number)completed).longValue();
+        }else count=AuditStore.required(mapper.auditResultCountFiltered(run,q));
         return Map.of("rows",rows,"total",count,"offset",offset,"limit",limit);
     }
       public List<?> runs() {return auditRemote()?auditReplies.list(audit.runs(tenantAccess.current())):store.runs();}
@@ -307,7 +298,7 @@ public class AuditApplicationService {
                 Objects.toString(saved.get("status"),"")+" / "+Objects.toString(saved.get("error"),"")));
             view.addAttribute("extractionId",id);view.addAttribute("datasets",datasetList());return "extraction";
         }
-        var saved=store.jdbc().queryForMap("select body::text,status,error from extraction where id=? and space=?",id,store.space());
+        var saved=AuditStore.one(mapper.auditExtractionSaved(id,store.space()));
         view.addAttribute("output",Objects.toString(saved.get("body"),saved.get("status")+" / "+saved.get("error")));
         view.addAttribute("extractionId",id);view.addAttribute("datasets",store.datasets());return "extraction";
     }
@@ -335,18 +326,18 @@ public class AuditApplicationService {
             draft=Objects.toString(disputeRemote.letterData(id).get("draft"),"");
         }else{
             store.requireCase(id);
-            draft=Objects.toString(store.jdbc().queryForObject("select draft from dispute_case where id=?",String.class,id),"");
+            draft=Objects.toString(AuditStore.one(mapper.auditCaseDraft(id)).get("draft"),"");
         }
         return ResponseEntity.ok().header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=dispute.txt").contentType(new MediaType("text","plain",StandardCharsets.UTF_8)).body(draft);
     }
     private String caseRedirect(UUID id) {
         Map<String,Object> row=disputeRemote()?disputeRemote.letterData(id)
-            :store.jdbc().queryForMap("select run_id,tracking_id from dispute_case where id=?",id);
+            :AuditStore.one(mapper.auditCaseRedirect(id));
         return "redirect:/shipments/"+row.get("run_id")+"/"+row.get("tracking_id");
     }
     private boolean isPublished(UUID run) {
         store.requireRun(run);
-        return "COMPLETED".equals(store.jdbc().queryForObject("select status from audit_run where id=?",String.class,run));
+        return "COMPLETED".equals(AuditStore.required(mapper.auditRunStatusById(run)));
     }
     private void requirePublished(UUID run) {
         if(!isPublished(run)) throw new IllegalStateException("批次尚未成功发布，请查看任务状态或最后成功批次");

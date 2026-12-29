@@ -34,12 +34,13 @@ class LiveDocumentFlowTest {
         r.add("spring.datasource.url",postgres::getJdbcUrl);r.add("spring.datasource.username",postgres::getUsername);r.add("spring.datasource.password",postgres::getPassword);
     }
     @Autowired AuditStore store;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
     @Autowired WebApplicationContext context;
     @Autowired AuditBatch batch;
     @Autowired JobOperator operator;
     @Autowired Job job;
     @Test void ordinaryOwnerPdfToDisputeAndRefund() throws Exception {
-        store.jdbc().update("insert into app_user(username,password_hash,role,space) values('live_owner','not-used','OWNER','user:live_owner')");
+        jdbc.update("insert into app_user(username,password_hash,role,space) values('live_owner','not-used','OWNER','user:live_owner')");
         var mvc=MockMvcBuilders.webAppContextSetup(context).defaultRequest(get("/").with(
             org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user("live_owner").roles("OWNER"))).apply(springSecurity()).build();
         var input=Json.object(Json.parse(Files.readString(Path.of("fixtures/upstream/dataset.json"))));
@@ -64,11 +65,11 @@ class LiveDocumentFlowTest {
             .andExpect(status().isOk()).andReturn();
         UUID extraction=(UUID)extracted.getModelAndView().getModel().get("extractionId");
         mvc.perform(post("/extract/"+extraction+"/ingest").session(session).with(csrf()).param("datasetId",dataset.toString())).andExpect(status().is3xxRedirection());
-        UUID version=store.jdbc().queryForObject("select (detail->>'datasetId')::uuid from audit_event where action='INGEST_EXTRACTION' and resource_id=?",UUID.class,extraction.toString());
+        UUID version=jdbc.queryForObject("select (detail->>'datasetId')::uuid from audit_event where action='INGEST_EXTRACTION' and resource_id=?",UUID.class,extraction.toString());
         var queued=mvc.perform(post("/runs").session(session).with(csrf()).param("datasetId",version.toString())).andExpect(status().is3xxRedirection()).andReturn();
         UUID run=UUID.fromString(queued.getResponse().getHeader("Location").split("run=")[1]);
         for(int i=0;i<100;i++){
-            if("COMPLETED".equals(store.jdbc().queryForObject("select status from audit_run where id=?",String.class,run)))break;
+            if("COMPLETED".equals(jdbc.queryForObject("select status from audit_run where id=?",String.class,run)))break;
             Thread.sleep(100);
         }
         var rows=mvc.perform(get("/api/results/"+run).session(session)).andExpect(status().isOk()).andReturn();
@@ -76,17 +77,17 @@ class LiveDocumentFlowTest {
         assertEquals(0,new java.math.BigDecimal("60").compareTo(Json.n(result,"billed")));
         assertEquals(0,new java.math.BigDecimal("24.20").compareTo(Json.n(result,"expected")));
         mvc.perform(post("/cases/open").session(session).with(csrf()).param("run",run.toString()).param("tracking","1Z9990000000000001")).andExpect(status().is3xxRedirection());
-        UUID caseId=store.jdbc().queryForObject("select id from dispute_case where run_id=?",UUID.class,run);
+        UUID caseId=jdbc.queryForObject("select id from dispute_case where run_id=?",UUID.class,run);
         Thread.sleep(5100); // Exercise the same public per-session model cooldown.
         mvc.perform(post("/cases/"+caseId+"/generate").session(session).with(csrf())).andExpect(status().is3xxRedirection());
-        long revision=store.jdbc().queryForObject("select version from dispute_case where id=?",Long.class,caseId);
+        long revision=jdbc.queryForObject("select version from dispute_case where id=?",Long.class,caseId);
         var letter=mvc.perform(get("/cases/"+caseId+"/download")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         assertFalse(letter.isBlank());Files.writeString(output.resolve("letter.txt"),letter);
         mvc.perform(post("/cases/"+caseId+"/submit").session(session).with(csrf()).param("version",""+revision)).andExpect(status().is3xxRedirection());
         mvc.perform(post("/api/recovery/"+caseId+"/decision").session(session).with(csrf()).param("currency","USD").param("reference","LIVE-RECEIPT").param("amount","8").param("note","synthetic acceptance")).andExpect(status().isOk());
         for(String amount:List.of("5","3"))mvc.perform(post("/api/recovery/"+caseId+"/payment").session(session).with(csrf())
             .param("currency","USD").param("reference","LIVE-P-"+amount).param("amount",amount).param("note","synthetic settlement")).andExpect(status().isOk());
-        var balance=store.jdbc().queryForMap("select requested,accepted,rejected,paid,remaining,currency from recovery_balance where id=?",caseId);
+        var balance=jdbc.queryForMap("select requested,accepted,rejected,paid,remaining,currency from recovery_balance where id=?",caseId);
         assertEquals(0,((java.math.BigDecimal)balance.get("remaining")).signum());
         Files.writeString(output.resolve("result.json"),Json.write(Map.of("status","PASS","account","ordinary OWNER","modelCalls",2,"elapsedMillis",(System.nanoTime()-begin)/1_000_000,"invoiceResult",result,"balance",balance,"tracking","1Z9990000000000001","synthetic",true)));
     }
