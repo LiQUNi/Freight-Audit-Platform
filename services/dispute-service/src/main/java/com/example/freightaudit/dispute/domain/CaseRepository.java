@@ -37,21 +37,6 @@ public class CaseRepository {
 
     /* ---------- 读模型 ---------- */
 
-    private static final String CASE_SQL="""
-        select c.id,c.status,c.case_source,c.version,c.updated_at,c.title,c.created_by,c.submitted_by,
-         c.returned_reason,c.approved_by,c.approved_at,c.registered_at,c.registered_reference,
-         c.closed_at,c.close_reason,c.reopened_at,c.reopen_reason,c.tracking_snapshot,c.tracking_id,c.run_id,
-         c.origin,c.space,c.draft is not null as drafted,
-         coalesce(c.claim_amount,c.requested_amount,0) as claim,
-         coalesce(c.currency,c.requested_currency) as currency,
-         d.accepted,d.rejected,d.reference as decision_reference,
-         coalesce(p.paid,0) as paid
-        from dispute_case c
-        left join carrier_decision d on d.space=c.space and d.case_id=c.id
-        left join lateral (select sum(e.amount) as paid from refund_entry e
-           where e.space=c.space and e.case_id=c.id) p on true
-        """;
-
     public List<Map<String,Object>> cases(TenantContext tenant){
         return transactions.read(tenant,()->queries.cases(tenant.tenant()).stream().map(this::listItem).toList());
     }
@@ -273,10 +258,8 @@ public class CaseRepository {
             if(!Set.of("DRAFT","RETURNED").contains(row.get("status")))
                 throw new IllegalArgumentException("只有草稿或已退回的案件可以修改");
             requireVersion(row,version);
-            var allocation=db.queryForMap("""
-                select id,amount,difference_id from case_allocation
-                where space=? and case_id=? and state<>'RELEASED' order by created_at limit 1
-                """,tenant.tenant(),id);
+            var allocation=writes.allocationForCase(tenant.tenant(),id);
+            if(allocation==null)throw new org.springframework.dao.EmptyResultDataAccessException(1);
             UUID differenceId=(UUID)allocation.get("difference_id");
             var difference=lockDifference(tenant,differenceId);
             var limit=allocationLimit(tenant,(UUID)difference.get("charge_line_id"),differenceId,(UUID)allocation.get("id"));
@@ -284,12 +267,10 @@ public class CaseRepository {
             validateMoney(requested,"申诉金额");
             if(requested.signum()<=0||requested.compareTo(limit)>0)
                 throw new IllegalArgumentException("申诉金额须大于 0 且不超过剩余可分配差额（最多 "+limit.toPlainString()+" 元）");
-            db.update("update dispute_case set claim_amount=?,title=?,version=version+1,updated_at=now() where space=? and id=? and version=?",
-                requested,cleanTitle,tenant.tenant(),id,version);
-            db.update("update case_allocation set amount=? where space=? and id=?",requested,tenant.tenant(),allocation.get("id"));
+            writes.updateDraft(tenant.tenant(),id,version,requested,cleanTitle);
+            writes.setAllocationAmount(tenant.tenant(),(UUID)allocation.get("id"),requested);
             if(reason!=null&&!reason.isBlank())
-                db.update("update dispute_case set returned_reason=? where space=? and id=?",
-                    text(reason,400,"退回原因过长"),tenant.tenant(),id);
+                writes.setReturnedReason(tenant.tenant(),id,text(reason,400,"退回原因过长"));
             event(tenant,"CASE_UPDATED",id.toString(),Map.of("amount",requested.toPlainString(),"version",version+1));
             return Map.of("id",id,"version",version+1);
         });
@@ -306,18 +287,11 @@ public class CaseRepository {
             requireVersion(row,version);
             BigDecimal claim=CaseRows.bd(row.get("claim"));
             if(claim.signum()<=0)throw new IllegalArgumentException("申诉金额必须大于 0");
-            BigDecimal allocated=CaseRows.bd(db.queryForObject("""
-                select coalesce(sum(amount),0) from case_allocation
-                where space=? and case_id=? and state<>'RELEASED'
-                """,BigDecimal.class,tenant.tenant(),id));
+            BigDecimal allocated=CaseRows.bd(writes.allocatedSum(tenant.tenant(),id));
             if(allocated.compareTo(claim)!=0)
                 throw new IllegalArgumentException("案件分配金额与申诉金额不一致，请重新保存草稿");
             if(!"MIGRATED".equals(row.get("origin")))requireAdmission(tenant,id);
-            changed(db.update("""
-                update dispute_case set status='PENDING_REVIEW',submitted_by=?,submitted_at=now(),
-                 returned_reason=null,version=version+1,updated_at=now()
-                where space=? and id=? and version=? and status=?
-                """,tenant.actor(),tenant.tenant(),id,version,row.get("status")));
+            changed(writes.submitCase(tenant.tenant(),id,version,String.valueOf(row.get("status")),tenant.actor()));
             event(tenant,"CASE_SUBMITTED",id.toString(),Map.of("version",version+1,"amount",claim.toPlainString()));
             return null;
         });
@@ -346,10 +320,7 @@ public class CaseRepository {
                 throw new IllegalArgumentException("只有待复核案件可以退回");
             requireVersion(row,version);
             separate(tenant,row);
-            changed(db.update("""
-                update dispute_case set status='RETURNED',returned_reason=?,version=version+1,updated_at=now()
-                where space=? and id=? and version=? and status='PENDING_REVIEW'
-                """,cleanReason,tenant.tenant(),id,version));
+            changed(writes.returnCase(tenant.tenant(),id,version,cleanReason));
             event(tenant,"CASE_RETURNED",id.toString(),Map.of("reason",cleanReason,"version",version+1));
             return null;
         });
@@ -363,11 +334,7 @@ public class CaseRepository {
                 throw new IllegalArgumentException("只有待复核案件可以批准");
             requireVersion(row,version);
             separate(tenant,row);
-            changed(db.update("""
-                update dispute_case set status='APPROVED',approved_by=?,approved_at=now(),
-                 version=version+1,updated_at=now()
-                where space=? and id=? and version=? and status='PENDING_REVIEW'
-                """,tenant.actor(),tenant.tenant(),id,version));
+            changed(writes.approveCase(tenant.tenant(),id,version,tenant.actor()));
             event(tenant,"CASE_APPROVED",id.toString(),Map.of("version",version+1));
             return null;
         });
@@ -382,11 +349,7 @@ public class CaseRepository {
             if(!"APPROVED".equals(row.get("status")))
                 throw new IllegalArgumentException("只有已批准未登记案件可以撤回批准");
             requireVersion(row,version);
-            changed(db.update("""
-                update dispute_case set status='RETURNED',approved_by=null,approved_at=null,returned_reason=?,
-                 version=version+1,updated_at=now()
-                where space=? and id=? and version=? and status='APPROVED'
-                """,cleanReason,tenant.tenant(),id,version));
+            changed(writes.reopenApproval(tenant.tenant(),id,version,cleanReason));
             event(tenant,"CASE_APPROVAL_WITHDRAWN",id.toString(),Map.of("reason",cleanReason,"version",version+1));
             return null;
         });
@@ -401,19 +364,11 @@ public class CaseRepository {
                 throw new IllegalArgumentException("只有已批准案件可以登记");
             requireVersion(row,version);
             BigDecimal claim=CaseRows.bd(row.get("claim"));
-            BigDecimal allocated=CaseRows.bd(db.queryForObject("""
-                select coalesce(sum(amount),0) from case_allocation
-                where space=? and case_id=? and state<>'RELEASED'
-                """,BigDecimal.class,tenant.tenant(),id));
+            BigDecimal allocated=CaseRows.bd(writes.allocatedSum(tenant.tenant(),id));
             if(claim.signum()>0&&allocated.compareTo(claim)!=0)
                 throw new IllegalArgumentException("案件分配金额与申诉金额不一致，请退回重审");
-            db.update("update case_allocation set state='REGISTERED' where space=? and case_id=? and state='RESERVED'",
-                tenant.tenant(),id);
-            changed(db.update("""
-                update dispute_case set status='REGISTERED',registered_at=now(),registered_reference=?,
-                 version=version+1,updated_at=now()
-                where space=? and id=? and version=? and status='APPROVED'
-                """,cleanReference,tenant.tenant(),id,version));
+            writes.registerAllocations(tenant.tenant(),id);
+            changed(writes.registerCase(tenant.tenant(),id,version,cleanReference));
             event(tenant,"CASE_REGISTERED",id.toString(),Map.of("reference",cleanReference,
                 "externalDelivery","MANUAL","version",version+1));
             return null;
@@ -432,15 +387,9 @@ public class CaseRepository {
             if(tenant.organization()&&"LOGISTICS".equals(tenant.organizationRole())
                 &&!tenant.actor().equals(row.get("created_by")))
                 throw new AccessDeniedException("企业经办只能取消自己创建的案件");
-            db.update("update case_allocation set state='RELEASED' where space=? and case_id=? and state<>'RELEASED'",
-                tenant.tenant(),id);
-            changed(db.update("""
-                update dispute_case set status='CANCELLED',returned_reason=?,version=version+1,updated_at=now()
-                where space=? and id=? and version=? and status=?
-                """,cleanReason,tenant.tenant(),id,version,row.get("status")));
-            var keys=db.queryForList("""
-                select claim_key from claim_binding where space=? and case_id=? and state in ('PENDING_BIND','BOUND')
-                """,String.class,tenant.tenant(),id);
+            writes.cancelAllocations(tenant.tenant(),id);
+            changed(writes.cancelCase(tenant.tenant(),id,version,cleanReason,String.valueOf(row.get("status"))));
+            var keys=writes.liveClaimKeys(tenant.tenant(),id);
             for(String claimKey:keys)bindings.markReleasePending(tenant,claimKey,"案件取消");
             event(tenant,"CASE_CANCELLED",id.toString(),Map.of("reason",cleanReason,"version",version+1));
             return keys;
@@ -595,10 +544,7 @@ public class CaseRepository {
             if(cleanReason.length()>400)throw new IllegalArgumentException("结案说明不能超过 400 字");
             if(accepted.signum()==0&&cleanReason.isBlank())
                 throw new IllegalArgumentException("全部驳回的案件请填写结案原因");
-            changed(db.update("""
-                update dispute_case set status='CLOSED',closed_at=now(),close_reason=?,version=version+1,updated_at=now()
-                where space=? and id=? and version=? and status='IN_PROGRESS'
-                """,cleanReason,tenant.tenant(),id,version));
+            changed(writes.closeCase(tenant.tenant(),id,version,cleanReason));
             event(tenant,"CASE_CLOSED",id.toString(),Map.of("accepted",accepted.toPlainString(),
                 "paid",paid.toPlainString(),"reason",cleanReason,"version",version+1));
             return null;
@@ -623,9 +569,9 @@ public class CaseRepository {
     /* ---------- helpers ---------- */
 
     private Map<String,Object> lockCase(TenantContext tenant,UUID id){
-        var rows=db.queryForList(CASE_SQL+" where c.space=? and c.id=? for update of c",tenant.tenant(),id);
-        if(rows.isEmpty())throw DisputeApiException.notFound("记录不存在");
-        return rows.getFirst();
+        var row=writes.lockCase(tenant.tenant(),id);
+        if(row==null)throw DisputeApiException.notFound("记录不存在");
+        return row;
     }
     private Map<String,Object> lockDifference(TenantContext tenant,UUID id){
         return db.queryForMap("select * from confirmed_difference where space=? and id=? for update",tenant.tenant(),id);

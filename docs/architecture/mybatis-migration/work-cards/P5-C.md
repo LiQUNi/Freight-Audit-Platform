@@ -1,0 +1,37 @@
+# 工作卡 P5-C 案件状态机与 LEGACY 案件
+
+- 阶段/批次ID、状态：P5 / P5-C；**PASSED**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「完整授权04，05阶段开发，04开发完成后自动进入05阶段开发，05阶段开发完成后停止」。含门禁后逐文件本地提交；push/merge/tag/release、真实实例部署、真实外发、付费模型、用户 8086/8087 与在用库操作**未**授权。
+- 分支/base HEAD：`v3/mybatis-migration` / `a7da62c`（P5-B 本地提交）。用户保护未提交内容（`docs/v3/ledger.md`、`docs/v3/handoff/*`）不覆盖/不暂存/不清理。
+- 阶段前置：P5-B PASSED（建案/绑定/补偿，dispute 全量 39 运行 0 失败）。
+- 业务问题/真实入口→调用者→事务/SQL/下游：
+  - `CaseRepository.update/submit/returnCase/approve/reopenApproval/register/cancel/close`：本地 `for update of c` 行锁 + 版本 CAS + 状态谓词；`case_allocation` 金额/状态与 `dispute_case` 同事务；`requireAdmission` 重新复核绑定；取消先释放本地占用再标记 RELEASE_PENDING 并尝试释放远端准入；事件（`CASE_UPDATED/SUBMITTED/RETURNED/APPROVED/APPROVAL_WITHDRAWN/REGISTERED/CANCELLED/CLOSED`）与业务同事务。
+  - `LegacyCaseRepository.open/edit/submit/letterData`：`on conflict(run_id,tracking_id) do nothing` 幂等建案；草稿 CAS（仅 PENDING_REVIEW + LEGACY）；登记指纹只接受 audit `claimFingerprint`，`claim_registration` 冲突即拒绝；`DISPUTE_SENT` 幂等；企业案件禁止经办人自审。
+- 本批输入/输出、状态/错误/超时/幂等语义：
+  - 状态/权限/版本错误语义不变：`requireVersion` → `ConcurrentModificationException("案件已更新，请刷新后重试")`；`changed(rows!=1)` → `ConcurrentModificationException("案件状态已变化…")`；非法状态 → `IllegalArgumentException`；跨角色 `AccessDeniedException`。
+  - 金额上限、分配一致性（`case_allocation` 合计 = 申诉金额）与 `REGISTERED` 占用状态迁移不变；`close` 仍要求净到账 = 认可金额。
+  - LEGACY `open` 幂等、`edit` 0 行即冲突、`submit` 指纹落库与 `DISPUTE_SENT` 不变。
+- 数据 owner/受影响契约版本与消费者：dispute 拥有 `dispute_case`、`case_allocation`、`claim_registration`、`claim_binding`、`dispute_event`；不改 audit 契约、HTTP 路径/错误码与前端字段。
+- 允许文件（显式清单）：
+  - `docs/architecture/mybatis-migration/ledger.md`、`work-cards/P5-C.md`
+  - `domain/mapper/CaseWriteMapper.java`、`resources/mappers/CaseWriteMapper.xml`（本批新增 16 语句）
+  - 新增 `domain/mapper/LegacyCaseMapper.java`、`resources/mappers/LegacyCaseMapper.xml`（7 语句）
+  - `domain/CaseRepository.java`（状态机与 lockCase 改调 Mapper，删除已迁走的 CASE_SQL 常量）
+  - `domain/LegacyCaseRepository.java`（去掉 JdbcTemplate，事件复用 `EventWriteMapper`）
+  - 测试：新增 `CaseStateMachineMigrationTest`
+- 排除项：不改迁移/表结构、不改金额/冲正（`decision/payment/reverse/paid/lockDifference/confirmedDifference/allocationLimit` 属 P5-D）、不改权限模型与动作清单。
+- 白名单外必要修复：无（既有 `DisputeCaseWorkflowTest`、`DisputeLegacyRecoveryTest` 作为受影响回归直接复用）。
+- 全局不变量、spec 验收 ID 及映射：P5-02（F04/F08 禁止自审、版本 CAS、权限重验、审批/退回/登记/取消/关闭、事件同事务、非法状态/租户拒绝）。
+- AUTH/FIN 决策状态：不改身份/金额语义；无待决项。
+- 隔离环境：Testcontainers `postgres:16-alpine`；identity/audit 进程内 HTTP stub（契约 1.0），金额与案件事实落真实库；无真实外发/模型/用户实例操作。
+- 基线/失败反例：原 JDBC 语句为 oracle；反例含旧版本送审（CAS 拒绝且不写）、非法状态取消（释放前拒绝）、企业自审退回被拒、LEGACY 草稿旧版本覆盖被拒、重复 open 幂等、指纹冲突拒绝。
+- 实施步骤：Mapper 语句 → 两个仓库改调 → P5-C 定向测试 → dispute 全量回归 → 证据/台账 → 逐文件提交。
+- 回退：仅替换执行通道；无 schema/数据变更，回退即回到 `a7da62c` 已测源码树。
+- 退出条件：P5-02 证据齐全；定向 + dispute 全量回归通过。
+- 实际执行记录（PASSED）：
+  - 定向分母：`CaseStateMachineMigrationTest` 5/5（10.04s，attempt2；attempt1 为测试导包错误 `java.util.concurrent.ConcurrentModificationException`，已修正）。
+  - dispute 全量回归：**44 运行 0 失败 1 跳过**（性能守卫），含 `DisputeCaseWorkflowTest` 6/6、`DisputeLegacyRecoveryTest` 3/3、`DisputeBindingRetryTest` 3/3、`DisputeAdmissionCompetitionTest` 3/3、`DisputeSettlementCompetitionTest` 4/4；BUILD SUCCESS。
+  - 证据：`reports/v3-microservices/mybatis-migration/P5-C/20261229T193000Z/{env.txt,p5c-targeted.log,p5c-targeted-2.log,p5c-dispute-suite.log}`。
+  - 未验项：真实 audit 服务跨服务链路、真实 RabbitMQ、浏览器链路、隔离升级/回退、真实并发压测（属 P5-E/后续阶段）。
+- Git：逐文件暂存后本地提交（未 `git add .`/`-A`）。
+- 下一动作：P5-D（回款、冲正、余额与 RecoveryRepository）。

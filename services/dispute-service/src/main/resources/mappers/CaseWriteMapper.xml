@@ -31,4 +31,95 @@
     select claim_key,source_version from claim_binding
     where space=#{space} and case_id=#{caseId} and state&lt;&gt;'RELEASED' order by created_at
   </select>
+
+  <!-- P5-C：状态机；本地行锁、版本 CAS 与状态谓词逐字保留。 -->
+  <select id="lockCase" resultType="java.util.LinkedHashMap">
+    select c.id,c.status,c.case_source,c.version,c.updated_at,c.title,c.created_by,c.submitted_by,
+     c.returned_reason,c.approved_by,c.approved_at,c.registered_at,c.registered_reference,
+     c.closed_at,c.close_reason,c.reopened_at,c.reopen_reason,c.tracking_snapshot,c.tracking_id,c.run_id,
+     c.origin,c.space,c.draft is not null as drafted,
+     coalesce(c.claim_amount,c.requested_amount,0) as claim,
+     coalesce(c.currency,c.requested_currency) as currency,
+     d.accepted,d.rejected,d.reference as decision_reference,
+     coalesce(p.paid,0) as paid
+    from dispute_case c
+    left join carrier_decision d on d.space=c.space and d.case_id=c.id
+    left join lateral (select sum(e.amount) as paid from refund_entry e
+       where e.space=c.space and e.case_id=c.id) p on true
+    where c.space=#{space} and c.id=#{caseId} for update of c
+  </select>
+
+  <select id="allocationForCase" resultType="java.util.LinkedHashMap">
+    select id,amount,difference_id from case_allocation
+    where space=#{space} and case_id=#{caseId} and state&lt;&gt;'RELEASED' order by created_at limit 1
+  </select>
+
+  <select id="allocatedSum" resultType="java.math.BigDecimal">
+    select coalesce(sum(amount),0) from case_allocation
+    where space=#{space} and case_id=#{caseId} and state&lt;&gt;'RELEASED'
+  </select>
+
+  <update id="updateDraft" flushCache="true">
+    update dispute_case set claim_amount=#{amount},title=#{title},version=version+1,updated_at=now()
+    where space=#{space} and id=#{caseId} and version=#{version}
+  </update>
+
+  <update id="setAllocationAmount" flushCache="true">
+    update case_allocation set amount=#{amount} where space=#{space} and id=#{allocationId}
+  </update>
+
+  <update id="setReturnedReason" flushCache="true">
+    update dispute_case set returned_reason=#{reason} where space=#{space} and id=#{caseId}
+  </update>
+
+  <update id="submitCase" flushCache="true">
+    update dispute_case set status='PENDING_REVIEW',submitted_by=#{actor},submitted_at=now(),
+     returned_reason=null,version=version+1,updated_at=now()
+    where space=#{space} and id=#{caseId} and version=#{version} and status=#{status}
+  </update>
+
+  <update id="returnCase" flushCache="true">
+    update dispute_case set status='RETURNED',returned_reason=#{reason},version=version+1,updated_at=now()
+    where space=#{space} and id=#{caseId} and version=#{version} and status='PENDING_REVIEW'
+  </update>
+
+  <update id="approveCase" flushCache="true">
+    update dispute_case set status='APPROVED',approved_by=#{actor},approved_at=now(),
+     version=version+1,updated_at=now()
+    where space=#{space} and id=#{caseId} and version=#{version} and status='PENDING_REVIEW'
+  </update>
+
+  <update id="reopenApproval" flushCache="true">
+    update dispute_case set status='RETURNED',approved_by=null,approved_at=null,returned_reason=#{reason},
+     version=version+1,updated_at=now()
+    where space=#{space} and id=#{caseId} and version=#{version} and status='APPROVED'
+  </update>
+
+  <update id="registerAllocations" flushCache="true">
+    update case_allocation set state='REGISTERED' where space=#{space} and case_id=#{caseId} and state='RESERVED'
+  </update>
+
+  <update id="registerCase" flushCache="true">
+    update dispute_case set status='REGISTERED',registered_at=now(),registered_reference=#{reference},
+     version=version+1,updated_at=now()
+    where space=#{space} and id=#{caseId} and version=#{version} and status='APPROVED'
+  </update>
+
+  <update id="cancelAllocations" flushCache="true">
+    update case_allocation set state='RELEASED' where space=#{space} and case_id=#{caseId} and state&lt;&gt;'RELEASED'
+  </update>
+
+  <update id="cancelCase" flushCache="true">
+    update dispute_case set status='CANCELLED',returned_reason=#{reason},version=version+1,updated_at=now()
+    where space=#{space} and id=#{caseId} and version=#{version} and status=#{status}
+  </update>
+
+  <select id="liveClaimKeys" resultType="java.lang.String">
+    select claim_key from claim_binding where space=#{space} and case_id=#{caseId} and state in ('PENDING_BIND','BOUND')
+  </select>
+
+  <update id="closeCase" flushCache="true">
+    update dispute_case set status='CLOSED',closed_at=now(),close_reason=#{reason},version=version+1,updated_at=now()
+    where space=#{space} and id=#{caseId} and version=#{version} and status='IN_PROGRESS'
+  </update>
 </mapper>

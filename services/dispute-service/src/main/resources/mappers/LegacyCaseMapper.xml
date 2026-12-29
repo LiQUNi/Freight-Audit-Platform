@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.dispute.domain.mapper.LegacyCaseMapper">
+
+  <!-- P5-C：LEGACY 建案/草稿/登记；幂等与 CAS 条件逐字保留。 -->
+  <insert id="openCase" flushCache="true">
+    insert into dispute_case(id,run_id,tracking_id,space,requested_amount,requested_currency,
+     evidence_digest,origin)
+    values(#{id},#{run},#{tracking},#{space},#{amount},#{currency,jdbcType=VARCHAR},
+     #{digest,jdbcType=VARCHAR}, 'RUNTIME') on conflict(run_id,tracking_id) do nothing
+  </insert>
+
+  <select id="byRunTracking" resultType="java.util.LinkedHashMap">
+    select * from dispute_case where space=#{space} and run_id=#{run} and tracking_id=#{tracking}
+  </select>
+
+  <select id="lockCase" resultType="java.util.LinkedHashMap">
+    select * from dispute_case where space=#{space} and id=#{caseId} for update
+  </select>
+
+  <update id="editDraft" flushCache="true">
+    update dispute_case set draft=#{draft},draft_by=#{actor},returned_reason=null,version=version+1,updated_at=now()
+    where space=#{space} and id=#{caseId} and version=#{version} and status='PENDING_REVIEW' and case_source='LEGACY'
+  </update>
+
+  <insert id="insertRegistration" flushCache="true">
+    insert into claim_registration(space,fingerprint,case_id) values(#{space},#{fingerprint},#{caseId}) on conflict do nothing
+  </insert>
+
+  <update id="markSent" flushCache="true">
+    update dispute_case set status='DISPUTE_SENT',approved_by=#{actor},version=version+1,updated_at=now()
+    where space=#{space} and id=#{caseId}
+  </update>
+
+  <select id="letterData" resultType="java.util.LinkedHashMap">
+    select id,run_id,tracking_id,status,version,draft,draft_by,created_by,requested_amount,requested_currency
+    from dispute_case where space=#{space} and id=#{caseId} and case_source='LEGACY'
+  </select>
+</mapper>
