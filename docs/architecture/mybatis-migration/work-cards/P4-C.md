@@ -1,0 +1,38 @@
+# 工作卡 P4-C 结果批量写入、检查点与读模型
+
+- 阶段/批次ID、状态：P4 / P4-C；**PASSED**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「完整授权04，05阶段开发，04开发完成后自动进入05阶段开发，05阶段开发完成后停止」。含门禁后逐文件本地提交；push/merge/tag/release、真实实例部署、真实外发、付费模型、用户 8086/8087 与在用库操作**未**授权。
+- 分支/base HEAD：`v3/mybatis-migration` / `d22f8e7`（P4-B 本地提交）。用户保护未提交内容不覆盖/不暂存/不清理。
+- 阶段前置：P4-A、P4-B PASSED。
+- 业务问题/真实入口→调用者→事务/SQL/下游：
+  - `ParcelRelationImportService.executeRun` 每个 chunk：`rateChunk` → `rateShipment` → `RateWriter.flush` → `relations.batchExpected/batchAssessments/batchFindings`；chunk 末尾 `relations.commitChunk`（`update audit_run set chunk_offset,completed_count,lease_expires_at ... where token/owner/租约/单调偏移`）与结果写入同一事务，0 行即整块回滚。
+  - `AuditStore.saveResult/saveResults` 被 `ParcelRelationImportService`/legacy 写入调用；`on conflict(run_id,tracking_id)` 覆盖语义必须保持，批量行数从 100 批改为单条多行 VALUES。
+  - `relations.expected/assessment/finding/event` 单行写；`expected/assessment/finding/batch*` 供 chunk 与账单导入共用。
+  - 读模型 `totals/storedTotals/shipmentPage/ratingPage/ratingTariffs/expectedFor/obligationCharges/obligationChargesPage/assessmentsFor/findingsFor/assessmentsForCharges/unmatchedCharges` 供结果页、评分块与对账；分页物化 CTE、`lateral ... offset 0`、500 票页子查询与索引选择必须不变。
+- 本批输入/输出、状态/错误/超时/幂等语义：批量 `Object[]` 入参在仓库内映射为命名参数，SQL 列序/`on conflict` 不变；`commitChunk` 保持 token/owner/租约/`chunk_offset<=offset`/`0<=offset<=total_units` 五重条件与 0 行语义；读方法返回列名、大小写与数值类型与原 JDBC Map 一致（`totals.billed_total/net_billed_total` 仍为 `BigDecimal`，`adjustment_total=net-billed` 由仓库计算）；空集合仍由调用方短路，避免 `in ()`。
+- 数据 owner/受影响契约版本与消费者：audit 拥有 `shipment_result`、`expected_charge`、`charge_assessment`、`charge_finding`、`audit_event`（写）及上述读表；不改跨服务契约/DTO/信封。
+- 允许文件（显式清单）：
+  - `docs/architecture/mybatis-migration/ledger.md`、`work-cards/P4-C.md`
+  - 新增 `reconciliation/mapper/RatingReadMapper.java`、`resources/mappers/RatingReadMapper.xml`
+  - 新增 `ingestion/mapper/AuditResultMapper.java`、`resources/mappers/AuditResultMapper.xml`
+  - 新增 `ingestion/mapper/AuditEventMapper.java`、`resources/mappers/AuditEventMapper.xml`
+  - `reconciliation/mapper/RunMapper.java`、`resources/mappers/RunMapper.xml`（`commitChunk`）
+  - `reconciliation/ParcelRelationRepository.java`（J0548–J0560 读方法、J0600、J0628–J0631、J0643–J0645、J0515）
+  - `ingestion/AuditStore.java`（J0509–J0510、J0515）
+  - 测试：新增 `AuditResultWriteMigrationTest`；因构造参数新增机械补 Mapper 的既有测试 `AuditRunAuthorityTest`、`AuditSourceFactMigrationTest`、`AuditSourceFactWriteMigrationTest`、`AuditSourceFactBatchMigrationTest`、`AuditSourceFactBatchPerformanceTest`、`AuditQueryMigrationTest`、`AuditReadPerformanceTest`、`AuditRunLifecycleMigrationTest`、`AuditRunLeaseMigrationTest`
+- 排除项：不改 `completeRun/cancel/fail/recover/resultDigest/eventOutside`（P4-D）；不改 `finish`/outbox/告警（P4-E）；不改迁移/索引/RLS/触发器；不改 API 契约。
+- 白名单外必要修复：构造参数新增 Mapper 引起 9 个既有测试实例化语句同步（仅注入 Mapper，未改断言/样本）。
+- 全局不变量、spec 验收 ID 及映射：P4-03（R06/T02）：结果/评估/发现写入与检查点同事务、旧 token 0 行、批量覆盖语义、读模型列与计划不变、审计事件租户隔离。
+- AUTH/FIN 决策状态：金额/币种/舍入语义未变；`expected_charge.currency` 仍由 SQL 固定 `CNY`；无待决项。
+- 隔离环境：Testcontainers 临时 `postgres:16-alpine`（沙箱外）；非 owner/nosuperuser/nobypassrls 运行账号；无模型/外发/用户实例操作。
+- 基线/失败反例：原 JDBC 语句为 oracle；反例含旧 token/非 owner/越界偏移 0 行、检查点失败回滚同事务事件、同 tracking upsert 不新增、`expected_charge` 非空与检查约束、源 guard 阻止活跃 run 期间追加事实（测试改为先写事实后建 run）。
+- 实施步骤：Mapper 语句 → 仓库/Store 改调 → P4-C 定向测试 → audit 全量回归 → 证据/台账 → 逐文件提交。
+- 回退：仅替换执行通道；无 schema/数据变更。
+- 退出条件：P4-03 证据齐全；定向 + 全量回归通过；证据与源码一致。
+- 实际执行记录（PASSED）：
+  - 新增 3 个 Mapper（`RatingReadMapper` 12 条、`AuditResultMapper` 8 条、`AuditEventMapper` 1 条），`RunMapper` 增 `commitChunk`；`ParcelRelationRepository`/`AuditStore` 改调。
+  - 测试分母与结果：`AuditResultWriteMigrationTest` 3/3（7.33s）——检查点仅当前 token+owner 前进并续租、旧 token/非 owner/越界 0 行、检查点失败回滚同事务 `audit_event`；批量 expected/assessment/finding + 单行混合写入后 `totals`（shipments/assessments/expected_total/eligible_total/billed_total/adjustment_total）、`expectedFor`、`assessmentsFor`、`findingsFor`、`assessmentsForCharges`、`obligationCharges`、`unmatchedCharges`、`shipmentPage`、`ratingPage`、`ratingTariffs`、`storedTotals(null)` 全部与原契约一致；`saveResults`+`saveResult` upsert 行数不变且状态更新、`store.results` 2 行、`store.event` 租户内写入。
+  - audit 全量回归 76 运行 0 失败 2 跳过（性能守卫），BUILD SUCCESS。证据 `reports/v3-microservices/mybatis-migration/P4-C/20261229T141000Z/{env.txt,p4c-audit-suite.log}`。
+  - 未验项：真实 500 票 chunk 的吞吐回归属 P4-06/P4-F；`completeRun` 统计冻结（P4-D）；未跑浏览器/升级。
+- Git：逐文件暂存后本地提交（未 `git add .`/`-A`）。
+- 下一动作：P4-D（恢复、终态、发布取消与 AuditBatch/Controller 入口）。

@@ -70,7 +70,10 @@ class AuditRunAuthorityTest {
         relations=new ParcelRelationRepository(jdbc,tx,
             template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RelationQueryMapper.class),
             template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper.class),
-            template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class));
+            template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class),
+            template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RatingReadMapper.class),
+            template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper.class),
+            template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper.class));
         alerts=new AlertRepository(jdbc,new SimpleMeterRegistry(),new org.mybatis.spring.SqlSessionTemplate(
             MyBatisPersistenceConfiguration.sessionFactory(scoped))
             .getMapper(com.example.freightaudit.audit.security.mapper.AlertQueryMapper.class));

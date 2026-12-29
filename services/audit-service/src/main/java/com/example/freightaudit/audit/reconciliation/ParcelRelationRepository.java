@@ -23,11 +23,18 @@ public class ParcelRelationRepository {
     private final com.example.freightaudit.audit.reconciliation.mapper.RelationQueryMapper queries;
     private final com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper facts;
     private final com.example.freightaudit.audit.reconciliation.mapper.RunMapper runs;
+    private final com.example.freightaudit.audit.reconciliation.mapper.RatingReadMapper ratings;
+    private final com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper results;
+    private final com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper events;
     public ParcelRelationRepository(JdbcTemplate jdbc,TenantTransactions transactions,
             com.example.freightaudit.audit.reconciliation.mapper.RelationQueryMapper queries,
             com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper facts,
-            com.example.freightaudit.audit.reconciliation.mapper.RunMapper runs){
+            com.example.freightaudit.audit.reconciliation.mapper.RunMapper runs,
+            com.example.freightaudit.audit.reconciliation.mapper.RatingReadMapper ratings,
+            com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper results,
+            com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper events){
         this.jdbc=jdbc;this.transactions=transactions;this.queries=queries;this.facts=facts;this.runs=runs;
+        this.ratings=ratings;this.results=results;this.events=events;
     }
 
     public <T> T inRead(TenantContext tenant,Supplier<T> action){return transactions.read(tenant,action);}
@@ -63,30 +70,7 @@ public class ParcelRelationRepository {
         return queries.usedContractIds(tenant.tenant(),input);
     }
     public Map<String,Object> totals(TenantContext tenant,UUID input,UUID run){
-        var row=jdbc.queryForMap("""
-            select
-             (select count(*) from parcel_shipment_revision where space=? and input_revision_id=?) as shipments,
-             (select count(*) from input_charge where space=? and input_revision_id=?) as charges,
-             (select count(*) from charge_assessment where space=? and run_id=?) as assessments,
-             (select count(*) from charge_assessment where space=? and run_id=? and calculation_state='UNRATEABLE') as unrateable,
-             (select count(*) from charge_assessment where space=? and run_id=? and quality='NEEDS_EVIDENCE') as needs_evidence,
-             (select count(*) from charge_assessment where space=? and run_id=? and eligibility='ELIGIBLE') as eligible_count,
-             (select coalesce(sum(amount),0) from expected_charge where space=? and run_id=?) as expected_total,
-             (select coalesce(sum(difference),0) from charge_assessment where space=? and run_id=? and eligibility='ELIGIBLE') as eligible_total,
-             (select coalesce(sum(c.original_amount),0) from charge_assessment a
-               join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
-               join parcel_shipment_revision v on v.space=c.space and v.shipment_id=c.shipment_id and v.input_revision_id=?
-              where a.space=? and a.run_id=? and c.line_kind='ORIGINAL') as billed_total,
-             (select coalesce(sum(a.net_billed),0) from charge_assessment a
-               join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
-               join parcel_shipment_revision v on v.space=c.space and v.shipment_id=c.shipment_id and v.input_revision_id=?
-              where a.space=? and a.run_id=? and c.line_kind='ORIGINAL') as net_billed_total,
-             (select coalesce(sum(difference),0) from charge_assessment where space=? and run_id=? and difference>0) as over_total,
-             (select count(*) from charge_adjustment where space=? and state='CONFIRMED' and shipment_id in
-               (select shipment_id from parcel_shipment_revision where space=? and input_revision_id=?)) as confirmed_adjustments
-            """,tenant.tenant(),input,tenant.tenant(),input,tenant.tenant(),run,tenant.tenant(),run,tenant.tenant(),run,
-            tenant.tenant(),run,tenant.tenant(),run,tenant.tenant(),run,input,tenant.tenant(),run,input,tenant.tenant(),run,
-            tenant.tenant(),run,tenant.tenant(),tenant.tenant(),input);
+        var row=new LinkedHashMap<>(ratings.totals(tenant.tenant(),input,run));
         BigDecimal billed=(BigDecimal)row.get("billed_total"),net=(BigDecimal)row.get("net_billed_total");
         row.put("adjustment_total",net.subtract(billed));
         row.put("run",run);
@@ -94,26 +78,12 @@ public class ParcelRelationRepository {
     }
     /** The finished run's frozen totals; null for runs that never completed. */
     public Map<String,Object> storedTotals(TenantContext tenant,UUID run){
-        var text=jdbc.queryForObject("select statistics::text from audit_run where space=? and id=?",
-            String.class,tenant.tenant(),run);
+        var text=ratings.storedStatistics(tenant.tenant(),run);
         if(text==null)return null;
         return MAPPER.convertValue(parse(text),new com.fasterxml.jackson.core.type.TypeReference<Map<String,Object>>(){});
     }
     public List<Map<String,Object>> shipmentPage(TenantContext tenant,UUID input,int offset,int limit){
-        return jdbc.queryForList("""
-            select v.id as revision_id,v.shipment_id,s.tracking_normalized,v.original_tracking,v.ship_date,v.status,
-             v.remote_authorized,v.scale_grams,v.length_cm,v.width_cm,v.height_cm,v.tariff_version_id,
-             t.start_date,t.end_date,t.terms::text as terms
-            from (
-             select id from parcel_shipment_revision
-             where space=? and input_revision_id=?
-             order by tracking_normalized limit ? offset ?
-            ) page
-            join parcel_shipment_revision v on v.space=? and v.id=page.id
-            join parcel_shipment s on s.space=v.space and s.id=v.shipment_id
-            left join tariff_version t on t.space=v.space and t.id=v.tariff_version_id
-            order by s.tracking_normalized
-            """,tenant.tenant(),input,limit,offset,tenant.tenant());
+        return ratings.shipmentPage(tenant.tenant(),input,limit,offset);
     }
     /**
      * Rating page: only the facts rating needs, ordered by shipment_id so the covering
@@ -121,31 +91,15 @@ public class ParcelRelationRepository {
      * per chunk by {@link #ratingTariffs}.
      */
     public List<Map<String,Object>> ratingPage(TenantContext tenant,UUID input,int offset,int limit){
-        return jdbc.queryForList("""
-            select v.id as revision_id,v.shipment_id,v.status,v.remote_authorized,
-             v.scale_grams,v.length_cm,v.width_cm,v.height_cm,v.tariff_version_id
-            from parcel_shipment_revision v
-            where v.space=? and v.input_revision_id=?
-            order by v.shipment_id limit ? offset ?
-            """,tenant.tenant(),input,limit,offset);
+        return ratings.ratingPage(tenant.tenant(),input,limit,offset);
     }
     /** Published contract versions used by one input, as id + terms text. */
     public List<Map<String,Object>> ratingTariffs(TenantContext tenant,UUID input){
-        return jdbc.queryForList("""
-            select t.id,t.terms::text as terms
-            from tariff_version t
-            where t.space=? and t.id in (
-              select distinct v.tariff_version_id from parcel_shipment_revision v
-              where v.space=? and v.input_revision_id=? and v.tariff_version_id is not null)
-            """,tenant.tenant(),tenant.tenant(),input);
+        return ratings.ratingTariffs(tenant.tenant(),input);
     }
     public List<Map<String,Object>> expectedFor(TenantContext tenant,UUID run,List<UUID> revisions){
         if(revisions.isEmpty())return List.of();
-        return jdbc.queryForList("""
-            select id,shipment_revision_id,fee_code,amount,formula::text as formula
-            from expected_charge where space=? and run_id=? and shipment_revision_id in (%s)
-            order by shipment_revision_id,fee_code
-            """.formatted(marks(revisions.size())),args(tenant,run,revisions));
+        return ratings.expectedFor(tenant.tenant(),run,revisions);
     }
     /**
      * Charges compared for this input: every line linked to the input plus the latest
@@ -155,141 +109,35 @@ public class ParcelRelationRepository {
      */
     public List<Map<String,Object>> obligationCharges(TenantContext tenant,UUID input,List<UUID> shipments){
         if(shipments.isEmpty())return List.of();
-        var args=new ArrayList<Object>();
-        args.add(tenant.tenant());args.addAll(shipments);args.add(input);
-        args.add(tenant.tenant());args.addAll(shipments);
-        return jdbc.queryForList("with "+obligationSql("in ("+marks(shipments.size())+")"),args.toArray());
+        return ratings.obligationCharges(tenant.tenant(),input,shipments);
     }
     /**
      * Rating chunk variant: the 500 shipment ids stay in the database as a page subquery,
      * so the custom plan walks charge_revision_shipment instead of scanning the input.
      */
     public List<Map<String,Object>> obligationChargesPage(TenantContext tenant,UUID input,int offset,int limit){
-        var args=new ArrayList<Object>();
-        args.add(tenant.tenant());args.add(input);args.add(limit);args.add(offset);
-        args.add(tenant.tenant());args.add(input);args.add(tenant.tenant());
-        return jdbc.queryForList("with page as materialized (select shipment_id from parcel_shipment_revision"
-            +" where space=? and input_revision_id=? order by shipment_id limit ? offset ?), "
-            +obligationSql("in (select shipment_id from page)"),args.toArray());
-    }
-    private static String obligationSql(String filter){
-        return """
-            input_lines as (
-             select c.charge_line_id,c.id as charge_revision_id,c.shipment_id,c.fee_code,c.line_kind,
-              c.original_amount,c.currency,c.original_tracking,c.revision,
-              l.external_line_id,st.statement_number,st.carrier,c.created_at as charge_created_at
-             from charge_revision c
-             join charge_line l on l.space=c.space and l.id=c.charge_line_id
-             join carrier_statement st on st.space=l.space and st.id=l.statement_id
-             where c.space=? and c.shipment_id %s
-              and exists(select 1 from input_charge ic where ic.space=c.space
-               and ic.charge_revision_id=c.id and ic.input_revision_id=?)
-            ), history as (
-             select distinct on (c.charge_line_id)
-              c.charge_line_id,c.id as charge_revision_id,c.shipment_id,c.fee_code,c.line_kind,
-              c.original_amount,c.currency,c.original_tracking,c.revision,
-              l.external_line_id,st.statement_number,st.carrier,c.created_at as charge_created_at
-             from charge_revision c
-             join charge_line l on l.space=c.space and l.id=c.charge_line_id
-             join carrier_statement st on st.space=l.space and st.id=l.statement_id
-             where c.space=? and c.shipment_id %s and c.line_kind='ORIGINAL'
-             order by c.charge_line_id,c.revision desc
-            )
-            select * from input_lines
-            union all
-            select h.* from history h
-            where not exists(select 1 from input_lines i where i.charge_line_id=h.charge_line_id)
-            order by statement_number,external_line_id
-            """.formatted(filter,filter);
+        return ratings.obligationChargesPage(tenant.tenant(),input,limit,offset);
     }
     public List<Map<String,Object>> assessmentsFor(TenantContext tenant,UUID run,List<UUID> revisions,List<UUID> charges){
         var out=new LinkedHashMap<UUID,Map<String,Object>>();
-        if(!revisions.isEmpty()){
-            var args=new ArrayList<Object>();
-            args.add(tenant.tenant());args.add(run);args.addAll(revisions);args.add(tenant.tenant());args.add(run);
-            for(var row:jdbc.queryForList(assessmentByExpectedSql("e.shipment_revision_id in ("
-                    +marks(revisions.size())+")"),args.toArray()))
+        if(!revisions.isEmpty())
+            for(var row:ratings.assessmentsByExpected(tenant.tenant(),run,revisions))
                 out.put((UUID)row.get("id"),row);
-        }
-        if(!charges.isEmpty()){
-            var args=new ArrayList<Object>();
-            args.add(tenant.tenant());args.addAll(charges);args.add(tenant.tenant());args.add(run);
-            for(var row:jdbc.queryForList(assessmentSql("c.shipment_id in ("+marks(charges.size())+")"),args.toArray()))
+        if(!charges.isEmpty())
+            for(var row:ratings.assessmentsByCharges(tenant.tenant(),run,charges))
                 out.put((UUID)row.get("id"),row);
-        }
         return out.values().stream().sorted(Comparator.comparing(row->(UUID)row.get("id"))).toList();
-    }
-    /** One index-friendly branch per filter; an OR across two outer joins made the planner scan the run. */
-    private static String assessmentSql(String filter){
-        return """
-            with targets as materialized (
-             select c.id from charge_revision c where c.space=? and (%s)
-            )
-            select a.id,a.charge_revision_id,a.expected_charge_id,a.calculation_state,a.quality,a.conclusion,
-             a.eligibility,a.currency,a.net_billed,a.difference,e.fee_code as expected_fee,
-             c.shipment_id as charge_shipment,c.fee_code as charge_fee
-            from targets t
-            cross join lateral (
-             select x.* from charge_assessment x
-             where x.space=? and x.run_id=? and x.charge_revision_id=t.id offset 0
-            ) a
-            left join expected_charge e on e.space=a.space and e.id=a.expected_charge_id
-            left join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
-            order by a.id
-            """.formatted(filter);
-    }
-    /** Drive the expected-charge assessment branch from the 50 revisions instead of the run. */
-    private static String assessmentByExpectedSql(String filter){
-        return """
-            with targets as materialized (
-             select e.id from expected_charge e where e.space=? and e.run_id=? and (%s)
-            )
-            select a.id,a.charge_revision_id,a.expected_charge_id,a.calculation_state,a.quality,a.conclusion,
-             a.eligibility,a.currency,a.net_billed,a.difference,e.fee_code as expected_fee,
-             c.shipment_id as charge_shipment,c.fee_code as charge_fee
-            from targets t
-            cross join lateral (
-             select x.* from charge_assessment x
-             where x.space=? and x.run_id=? and x.expected_charge_id=t.id offset 0
-            ) a
-            left join expected_charge e on e.space=a.space and e.id=a.expected_charge_id
-            left join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
-            order by a.id
-            """.formatted(filter);
     }
     public List<Map<String,Object>> findingsFor(TenantContext tenant,List<UUID> assessments){
         if(assessments.isEmpty())return List.of();
-        var args=new ArrayList<Object>();args.add(tenant.tenant());args.addAll(assessments);
-        return jdbc.queryForList("""
-            select assessment_id,code,reason,evidence_status from charge_finding
-            where space=? and assessment_id in (%s) order by code
-            """.formatted(marks(assessments.size())),args.toArray());
+        return ratings.findingsFor(tenant.tenant(),assessments);
     }
     public List<Map<String,Object>> assessmentsForCharges(TenantContext tenant,UUID run,List<UUID> charges){
         if(charges.isEmpty())return List.of();
-        var args=new ArrayList<Object>();args.add(tenant.tenant());args.add(run);args.addAll(charges);
-        return jdbc.queryForList("""
-            select a.id,a.charge_revision_id,a.expected_charge_id,a.calculation_state,a.quality,a.conclusion,
-             a.eligibility,a.currency,a.net_billed,a.difference,e.fee_code as expected_fee,
-             c.shipment_id as charge_shipment,c.fee_code as charge_fee
-            from charge_assessment a
-            left join expected_charge e on e.space=a.space and e.id=a.expected_charge_id
-            left join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
-            where a.space=? and a.run_id=? and a.charge_revision_id in (%s)
-            order by a.id
-            """.formatted(marks(charges.size())),args.toArray());
+        return ratings.assessmentsForCharges(tenant.tenant(),run,charges);
     }
     public List<Map<String,Object>> unmatchedCharges(TenantContext tenant,UUID input){
-        return jdbc.queryForList("""
-            select c.id as charge_revision_id,c.fee_code,c.line_kind,c.original_amount,c.currency,
-             l.external_line_id,st.statement_number
-            from charge_revision c
-            join input_charge ic on ic.space=c.space and ic.charge_revision_id=c.id and ic.input_revision_id=?
-            join charge_line l on l.space=c.space and l.id=c.charge_line_id
-            join carrier_statement st on st.space=l.space and st.id=l.statement_id
-            where c.space=? and c.shipment_id is null
-            order by st.statement_number,l.external_line_id
-            """,input,tenant.tenant());
+        return ratings.unmatchedCharges(tenant.tenant(),input);
     }
     /* ---------- D03 adjustments, duplicates and recalculation ---------- */
 
@@ -538,11 +386,7 @@ public class ParcelRelationRepository {
         });
     }
     public int commitChunk(TenantContext tenant,UUID run,long token,String owner,int offset,int completed,int leaseSeconds){
-        return jdbc.update("""
-            update audit_run set chunk_offset=?,completed_count=?,lease_expires_at=clock_timestamp()+(?*interval '1 second')
-            where space=? and id=? and status='RUNNING' and fencing_token=? and lease_owner=?
-             and lease_expires_at>clock_timestamp() and chunk_offset<=? and ?>=0 and ?<=total_units
-            """,offset,completed,leaseSeconds,tenant.tenant(),run,token,owner,offset,offset,offset);
+        return runs.commitChunk(tenant.tenant(),run,token,owner,offset,completed,leaseSeconds);
     }
     /** The current lease holder confirms a requested cancel after the open chunk is closed. */
     public int cancelConfirmed(TenantContext tenant,UUID run,long token,String owner,String message){
@@ -718,28 +562,19 @@ public class ParcelRelationRepository {
             referenceStatement,referenceLine,tenant.actor());
     }
     public void expected(TenantContext tenant,UUID id,UUID run,UUID revision,UUID tariff,String fee,BigDecimal amount,Object formula){
-        jdbc.update("""
-            insert into expected_charge(id,space,run_id,shipment_revision_id,tariff_version_id,fee_code,currency,amount,formula)
-            values(?,?,?,?,?,?,'CNY',?,?::jsonb)
-            """,id,tenant.tenant(),run,revision,tariff,fee,amount,write(formula));
+        results.expected(id,tenant.tenant(),run,revision,tariff,fee,amount,write(formula));
     }
     public UUID assessment(TenantContext tenant,UUID run,UUID expected,UUID charge,String calculation,String quality,
             String conclusion,String eligibility,String currency,BigDecimal net,BigDecimal difference){
         UUID id=UUID.randomUUID();
-        jdbc.update("""
-            insert into charge_assessment(id,space,run_id,expected_charge_id,charge_revision_id,calculation_state,quality,
-             conclusion,eligibility,currency,net_billed,difference)
-            values(?,?,?,?,?,?,?,?,?,?,?,?)
-            """,id,tenant.tenant(),run,expected,charge,calculation,quality,conclusion,eligibility,currency,net,difference);
+        results.assessment(id,tenant.tenant(),run,expected,charge,calculation,quality,conclusion,eligibility,currency,net,difference);
         return id;
     }
     public void finding(TenantContext tenant,UUID assessment,String code,String reason,String evidence){
-        jdbc.update("insert into charge_finding(id,space,assessment_id,code,reason,evidence_status) values(?,?,?,?,?,?)",
-            UUID.randomUUID(),tenant.tenant(),assessment,code,reason,evidence);
+        results.finding(UUID.randomUUID(),tenant.tenant(),assessment,code,reason,evidence);
     }
     public void event(TenantContext tenant,String action,String resource,Object detail){
-        jdbc.update("insert into audit_event(actor,action,resource_id,detail,space) values(?,?,?,?::jsonb,?)",
-            tenant.actor(),action,resource,write(detail),tenant.tenant());
+        events.insert(tenant.tenant(),tenant.actor(),action,resource,write(detail));
     }
 
     /* ---------- batched writes (P1: remove per-row round trips) ---------- */
@@ -867,26 +702,31 @@ public class ParcelRelationRepository {
     }
     public void batchExpected(TenantContext tenant,List<Object[]> rows){
         if(rows.isEmpty())return;
-        jdbc.batchUpdate("""
-            insert into expected_charge(id,space,run_id,shipment_revision_id,tariff_version_id,fee_code,currency,amount,formula)
-            values(?,?,?,?,?,?,'CNY',?,?::jsonb)
-            """,rows);
+        var mapped=new ArrayList<Map<String,Object>>(rows.size());
+        for(var row:rows)mapped.add(row("id",row[0],"space",row[1],"run",row[2],"revision",row[3],"tariff",row[4],
+            "fee",row[5],"amount",row[6],"formula",row[7]));
+        results.batchExpected(mapped);
     }
     public void batchAssessments(TenantContext tenant,List<Object[]> rows){
         if(rows.isEmpty())return;
-        jdbc.batchUpdate("""
-            insert into charge_assessment(id,space,run_id,expected_charge_id,charge_revision_id,calculation_state,quality,
-             conclusion,eligibility,currency,net_billed,difference)
-            values(?,?,?,?,?,?,?,?,?,?,?,?)
-            """,rows);
+        var mapped=new ArrayList<Map<String,Object>>(rows.size());
+        for(var row:rows)mapped.add(row("id",row[0],"space",row[1],"run",row[2],"expected",row[3],"charge",row[4],
+            "state",row[5],"quality",row[6],"conclusion",row[7],"eligibility",row[8],"currency",row[9],"net",row[10],
+            "difference",row[11]));
+        results.batchAssessments(mapped);
     }
     public void batchFindings(TenantContext tenant,List<Object[]> rows){
         if(rows.isEmpty())return;
-        jdbc.batchUpdate("insert into charge_finding(id,space,assessment_id,code,reason,evidence_status) values(?,?,?,?,?,?)",rows);
+        var mapped=new ArrayList<Map<String,Object>>(rows.size());
+        for(var row:rows)mapped.add(row("id",row[0],"space",row[1],"assessment",row[2],"code",row[3],
+            "reason",row[4],"evidence",row[5]));
+        results.batchFindings(mapped);
     }
 
-    private static String marks(int count){return String.join(",",Collections.nCopies(count,"?"));}
-    private static Object[] args(TenantContext tenant,UUID run,List<UUID> ids){
-        var args=new ArrayList<Object>();args.add(tenant.tenant());args.add(run);args.addAll(ids);return args.toArray();
+    /** Positional row helper: keeps the original `Object[]` caller contract while feeding named XML. */
+    private static Map<String,Object> row(Object... keyValues){
+        var row=new LinkedHashMap<String,Object>(keyValues.length/2);
+        for(int i=0;i<keyValues.length;i+=2)row.put((String)keyValues[i],keyValues[i+1]);
+        return row;
     }
 }

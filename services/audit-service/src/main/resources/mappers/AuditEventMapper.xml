@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper">
+
+  <!-- P4-C：审计事件写入；actor/space 由调用方的已验证上下文决定。 -->
+  <insert id="insert" flushCache="true">
+    insert into audit_event(actor,action,resource_id,detail,space) values(#{actor},#{action},#{resource},#{detail}::jsonb,#{space})
+  </insert>
+</mapper>

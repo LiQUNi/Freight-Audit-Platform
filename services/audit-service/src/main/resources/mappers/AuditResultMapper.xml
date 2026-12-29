@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper">
+
+  <!-- P4-C：结果与计价写入；单行 upsert 与多行 VALUES 批量保持原 on conflict 覆盖语义。 -->
+
+  <insert id="saveResult" flushCache="true">
+    insert into shipment_result(run_id,tracking_id,currency,status,recoverable,body)
+    values(#{run},#{tracking},#{currency},#{status},#{recoverable},#{body}::jsonb)
+    on conflict(run_id,tracking_id) do update set body=excluded.body,status=excluded.status,recoverable=excluded.recoverable
+  </insert>
+
+  <insert id="saveResults" flushCache="true">
+    insert into shipment_result(run_id,tracking_id,currency,status,recoverable,body)
+    values
+    <foreach collection="rows" item="r" separator=",">
+      (#{r.run},#{r.tracking},#{r.currency},#{r.status},#{r.recoverable},#{r.body}::jsonb)
+    </foreach>
+    on conflict(run_id,tracking_id) do update set body=excluded.body,status=excluded.status,recoverable=excluded.recoverable
+  </insert>
+
+  <insert id="expected" flushCache="true">
+    insert into expected_charge(id,space,run_id,shipment_revision_id,tariff_version_id,fee_code,currency,amount,formula)
+    values(#{id},#{space},#{run},#{revision},#{tariff},#{fee},'CNY',#{amount},#{formula}::jsonb)
+  </insert>
+
+  <insert id="assessment" flushCache="true">
+    insert into charge_assessment(id,space,run_id,expected_charge_id,charge_revision_id,calculation_state,quality,
+     conclusion,eligibility,currency,net_billed,difference)
+    values(#{id},#{space},#{run},#{expected},#{charge},#{calculation},#{quality},#{conclusion},#{eligibility},
+     #{currency},#{net},#{difference})
+  </insert>
+
+  <insert id="finding" flushCache="true">
+    insert into charge_finding(id,space,assessment_id,code,reason,evidence_status)
+    values(#{id},#{space},#{assessment},#{code},#{reason},#{evidence})
+  </insert>
+
+  <insert id="batchExpected" flushCache="true">
+    insert into expected_charge(id,space,run_id,shipment_revision_id,tariff_version_id,fee_code,currency,amount,formula)
+    values
+    <foreach collection="rows" item="r" separator=",">
+      (#{r.id},#{r.space},#{r.run},#{r.revision},#{r.tariff},#{r.fee},'CNY',#{r.amount},#{r.formula}::jsonb)
+    </foreach>
+  </insert>
+
+  <insert id="batchAssessments" flushCache="true">
+    insert into charge_assessment(id,space,run_id,expected_charge_id,charge_revision_id,calculation_state,quality,
+     conclusion,eligibility,currency,net_billed,difference)
+    values
+    <foreach collection="rows" item="r" separator=",">
+      (#{r.id},#{r.space},#{r.run},#{r.expected},#{r.charge},#{r.state},#{r.quality},#{r.conclusion},
+       #{r.eligibility},#{r.currency},#{r.net},#{r.difference})
+    </foreach>
+  </insert>
+
+  <insert id="batchFindings" flushCache="true">
+    insert into charge_finding(id,space,assessment_id,code,reason,evidence_status)
+    values
+    <foreach collection="rows" item="r" separator=",">
+      (#{r.id},#{r.space},#{r.assessment},#{r.code},#{r.reason},#{r.evidence})
+    </foreach>
+  </insert>
+</mapper>

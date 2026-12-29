@@ -101,7 +101,10 @@ class AuditSourceFactMigrationTest {
         relations=new ParcelRelationRepository(new JdbcTemplate(scoped),tx,
             template.getMapper(RelationQueryMapper.class),
             template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.SourceFactMapper.class),
-            template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class));
+            template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class),
+            template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RatingReadMapper.class),
+            template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper.class),
+            template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper.class));
     }
     @AfterEach void close(){
         IdentityContext.clear();

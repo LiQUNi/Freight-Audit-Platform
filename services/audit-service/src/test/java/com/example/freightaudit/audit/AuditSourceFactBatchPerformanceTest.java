@@ -190,7 +190,10 @@ class AuditSourceFactBatchPerformanceTest {
                 var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),template.getMapper(TenantContextMapper.class));
                 var relations=new ParcelRelationRepository(jdbc,tx,template.getMapper(RelationQueryMapper.class),
                     template.getMapper(SourceFactMapper.class),
-                    template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class));
+                    template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class),
+                    template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RatingReadMapper.class),
+                    template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper.class),
+                    template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper.class));
                 TenantContext tenant=new TenantContext("perf",space,"LOGISTICS");
 
                 Map<String,Supplier<Object>> baseline=new LinkedHashMap<>();

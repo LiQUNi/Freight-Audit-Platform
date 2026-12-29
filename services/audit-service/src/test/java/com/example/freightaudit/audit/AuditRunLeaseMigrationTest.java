@@ -84,7 +84,10 @@ class AuditRunLeaseMigrationTest {
             }
         });
         relations=new ParcelRelationRepository(jdbc,tx,template.getMapper(RelationQueryMapper.class),
-            template.getMapper(SourceFactMapper.class),template.getMapper(RunMapper.class));
+            template.getMapper(SourceFactMapper.class),template.getMapper(RunMapper.class),
+            template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RatingReadMapper.class),
+            template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper.class),
+            template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper.class));
         dispatch=new ReconciliationDispatchRepository(jdbc,tx,access,relations,
             template.getMapper(DispatchMapper.class),template.getMapper(RunMapper.class));
         outbox=new ReconciliationOutboxRepository(jdbc,tx,template.getMapper(OutboxMapper.class));

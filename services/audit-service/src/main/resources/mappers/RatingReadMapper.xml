@@ -1,0 +1,201 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.reconciliation.mapper.RatingReadMapper">
+
+  <!-- P4-C：结果/明细读模型；分页物化 CTE、lateral offset 0 与索引友好过滤器与原 JDBC 逐字一致。 -->
+
+  <select id="totals" resultType="java.util.LinkedHashMap">
+    select
+     (select count(*) from parcel_shipment_revision where space=#{space} and input_revision_id=#{input}) as shipments,
+     (select count(*) from input_charge where space=#{space} and input_revision_id=#{input}) as charges,
+     (select count(*) from charge_assessment where space=#{space} and run_id=#{run}) as assessments,
+     (select count(*) from charge_assessment where space=#{space} and run_id=#{run} and calculation_state='UNRATEABLE') as unrateable,
+     (select count(*) from charge_assessment where space=#{space} and run_id=#{run} and quality='NEEDS_EVIDENCE') as needs_evidence,
+     (select count(*) from charge_assessment where space=#{space} and run_id=#{run} and eligibility='ELIGIBLE') as eligible_count,
+     (select coalesce(sum(amount),0) from expected_charge where space=#{space} and run_id=#{run}) as expected_total,
+     (select coalesce(sum(difference),0) from charge_assessment where space=#{space} and run_id=#{run} and eligibility='ELIGIBLE') as eligible_total,
+     (select coalesce(sum(c.original_amount),0) from charge_assessment a
+       join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
+       join parcel_shipment_revision v on v.space=c.space and v.shipment_id=c.shipment_id and v.input_revision_id=#{input}
+      where a.space=#{space} and a.run_id=#{run} and c.line_kind='ORIGINAL') as billed_total,
+     (select coalesce(sum(a.net_billed),0) from charge_assessment a
+       join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
+       join parcel_shipment_revision v on v.space=c.space and v.shipment_id=c.shipment_id and v.input_revision_id=#{input}
+      where a.space=#{space} and a.run_id=#{run} and c.line_kind='ORIGINAL') as net_billed_total,
+     (select coalesce(sum(difference),0) from charge_assessment where space=#{space} and run_id=#{run} and difference&gt;0) as over_total,
+     (select count(*) from charge_adjustment where space=#{space} and state='CONFIRMED' and shipment_id in
+       (select shipment_id from parcel_shipment_revision where space=#{space} and input_revision_id=#{input})) as confirmed_adjustments
+  </select>
+
+  <select id="storedStatistics" resultType="java.lang.String">
+    select statistics::text from audit_run where space=#{space} and id=#{run}
+  </select>
+
+  <select id="shipmentPage" resultType="java.util.LinkedHashMap">
+    select v.id as revision_id,v.shipment_id,s.tracking_normalized,v.original_tracking,v.ship_date,v.status,
+     v.remote_authorized,v.scale_grams,v.length_cm,v.width_cm,v.height_cm,v.tariff_version_id,
+     t.start_date,t.end_date,t.terms::text as terms
+    from (
+     select id from parcel_shipment_revision
+     where space=#{space} and input_revision_id=#{input}
+     order by tracking_normalized limit #{limit} offset #{offset}
+    ) page
+    join parcel_shipment_revision v on v.space=#{space} and v.id=page.id
+    join parcel_shipment s on s.space=v.space and s.id=v.shipment_id
+    left join tariff_version t on t.space=v.space and t.id=v.tariff_version_id
+    order by s.tracking_normalized
+  </select>
+
+  <select id="ratingPage" resultType="java.util.LinkedHashMap">
+    select v.id as revision_id,v.shipment_id,v.status,v.remote_authorized,
+     v.scale_grams,v.length_cm,v.width_cm,v.height_cm,v.tariff_version_id
+    from parcel_shipment_revision v
+    where v.space=#{space} and v.input_revision_id=#{input}
+    order by v.shipment_id limit #{limit} offset #{offset}
+  </select>
+
+  <select id="ratingTariffs" resultType="java.util.LinkedHashMap">
+    select t.id,t.terms::text as terms
+    from tariff_version t
+    where t.space=#{space} and t.id in (
+      select distinct v.tariff_version_id from parcel_shipment_revision v
+      where v.space=#{space} and v.input_revision_id=#{input} and v.tariff_version_id is not null)
+  </select>
+
+  <select id="expectedFor" resultType="java.util.LinkedHashMap">
+    select id,shipment_revision_id,fee_code,amount,formula::text as formula
+    from expected_charge where space=#{space} and run_id=#{run} and shipment_revision_id in
+    <foreach collection="revisions" item="id" open="(" separator="," close=")">#{id}</foreach>
+    order by shipment_revision_id,fee_code
+  </select>
+
+  <!-- 评分块：500 张运单保持在数据库内做页子查询，自定义计划走 charge_revision_shipment 索引。 -->
+  <select id="obligationCharges" resultType="java.util.LinkedHashMap">
+    with input_lines as (
+     select c.charge_line_id,c.id as charge_revision_id,c.shipment_id,c.fee_code,c.line_kind,
+      c.original_amount,c.currency,c.original_tracking,c.revision,
+      l.external_line_id,st.statement_number,st.carrier,c.created_at as charge_created_at
+     from charge_revision c
+     join charge_line l on l.space=c.space and l.id=c.charge_line_id
+     join carrier_statement st on st.space=l.space and st.id=l.statement_id
+     where c.space=#{space} and c.shipment_id in
+      <foreach collection="shipments" item="id" open="(" separator="," close=")">#{id}</foreach>
+      and exists(select 1 from input_charge ic where ic.space=c.space
+       and ic.charge_revision_id=c.id and ic.input_revision_id=#{input})
+    ), history as (
+     select distinct on (c.charge_line_id)
+      c.charge_line_id,c.id as charge_revision_id,c.shipment_id,c.fee_code,c.line_kind,
+      c.original_amount,c.currency,c.original_tracking,c.revision,
+      l.external_line_id,st.statement_number,st.carrier,c.created_at as charge_created_at
+     from charge_revision c
+     join charge_line l on l.space=c.space and l.id=c.charge_line_id
+     join carrier_statement st on st.space=l.space and st.id=l.statement_id
+     where c.space=#{space} and c.shipment_id in
+      <foreach collection="shipments" item="id" open="(" separator="," close=")">#{id}</foreach>
+      and c.line_kind='ORIGINAL'
+     order by c.charge_line_id,c.revision desc
+    )
+    select * from input_lines
+    union all
+    select h.* from history h
+    where not exists(select 1 from input_lines i where i.charge_line_id=h.charge_line_id)
+    order by statement_number,external_line_id
+  </select>
+
+  <select id="obligationChargesPage" resultType="java.util.LinkedHashMap">
+    with page as materialized (select shipment_id from parcel_shipment_revision
+     where space=#{space} and input_revision_id=#{input} order by shipment_id limit #{limit} offset #{offset}),
+    input_lines as (
+     select c.charge_line_id,c.id as charge_revision_id,c.shipment_id,c.fee_code,c.line_kind,
+      c.original_amount,c.currency,c.original_tracking,c.revision,
+      l.external_line_id,st.statement_number,st.carrier,c.created_at as charge_created_at
+     from charge_revision c
+     join charge_line l on l.space=c.space and l.id=c.charge_line_id
+     join carrier_statement st on st.space=l.space and st.id=l.statement_id
+     where c.space=#{space} and c.shipment_id in (select shipment_id from page)
+      and exists(select 1 from input_charge ic where ic.space=c.space
+       and ic.charge_revision_id=c.id and ic.input_revision_id=#{input})
+    ), history as (
+     select distinct on (c.charge_line_id)
+      c.charge_line_id,c.id as charge_revision_id,c.shipment_id,c.fee_code,c.line_kind,
+      c.original_amount,c.currency,c.original_tracking,c.revision,
+      l.external_line_id,st.statement_number,st.carrier,c.created_at as charge_created_at
+     from charge_revision c
+     join charge_line l on l.space=c.space and l.id=c.charge_line_id
+     join carrier_statement st on st.space=l.space and st.id=l.statement_id
+     where c.space=#{space} and c.shipment_id in (select shipment_id from page) and c.line_kind='ORIGINAL'
+     order by c.charge_line_id,c.revision desc
+    )
+    select * from input_lines
+    union all
+    select h.* from history h
+    where not exists(select 1 from input_lines i where i.charge_line_id=h.charge_line_id)
+    order by statement_number,external_line_id
+  </select>
+
+  <select id="assessmentsByExpected" resultType="java.util.LinkedHashMap">
+    with targets as materialized (
+     select e.id from expected_charge e where e.space=#{space} and e.run_id=#{run} and e.shipment_revision_id in
+      <foreach collection="revisions" item="id" open="(" separator="," close=")">#{id}</foreach>
+    )
+    select a.id,a.charge_revision_id,a.expected_charge_id,a.calculation_state,a.quality,a.conclusion,
+     a.eligibility,a.currency,a.net_billed,a.difference,e.fee_code as expected_fee,
+     c.shipment_id as charge_shipment,c.fee_code as charge_fee
+    from targets t
+    cross join lateral (
+     select x.* from charge_assessment x
+     where x.space=#{space} and x.run_id=#{run} and x.expected_charge_id=t.id offset 0
+    ) a
+    left join expected_charge e on e.space=a.space and e.id=a.expected_charge_id
+    left join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
+    order by a.id
+  </select>
+
+  <select id="assessmentsByCharges" resultType="java.util.LinkedHashMap">
+    with targets as materialized (
+     select c.id from charge_revision c where c.space=#{space} and c.shipment_id in
+      <foreach collection="charges" item="id" open="(" separator="," close=")">#{id}</foreach>
+    )
+    select a.id,a.charge_revision_id,a.expected_charge_id,a.calculation_state,a.quality,a.conclusion,
+     a.eligibility,a.currency,a.net_billed,a.difference,e.fee_code as expected_fee,
+     c.shipment_id as charge_shipment,c.fee_code as charge_fee
+    from targets t
+    cross join lateral (
+     select x.* from charge_assessment x
+     where x.space=#{space} and x.run_id=#{run} and x.charge_revision_id=t.id offset 0
+    ) a
+    left join expected_charge e on e.space=a.space and e.id=a.expected_charge_id
+    left join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
+    order by a.id
+  </select>
+
+  <select id="findingsFor" resultType="java.util.LinkedHashMap">
+    select assessment_id,code,reason,evidence_status from charge_finding
+    where space=#{space} and assessment_id in
+    <foreach collection="assessments" item="id" open="(" separator="," close=")">#{id}</foreach>
+    order by code
+  </select>
+
+  <select id="assessmentsForCharges" resultType="java.util.LinkedHashMap">
+    select a.id,a.charge_revision_id,a.expected_charge_id,a.calculation_state,a.quality,a.conclusion,
+     a.eligibility,a.currency,a.net_billed,a.difference,e.fee_code as expected_fee,
+     c.shipment_id as charge_shipment,c.fee_code as charge_fee
+    from charge_assessment a
+    left join expected_charge e on e.space=a.space and e.id=a.expected_charge_id
+    left join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
+    where a.space=#{space} and a.run_id=#{run} and a.charge_revision_id in
+    <foreach collection="charges" item="id" open="(" separator="," close=")">#{id}</foreach>
+    order by a.id
+  </select>
+
+  <select id="unmatchedCharges" resultType="java.util.LinkedHashMap">
+    select c.id as charge_revision_id,c.fee_code,c.line_kind,c.original_amount,c.currency,
+     l.external_line_id,st.statement_number
+    from charge_revision c
+    join input_charge ic on ic.space=c.space and ic.charge_revision_id=c.id and ic.input_revision_id=#{input}
+    join charge_line l on l.space=c.space and l.id=c.charge_line_id
+    join carrier_statement st on st.space=l.space and st.id=l.statement_id
+    where c.space=#{space} and c.shipment_id is null
+    order by st.statement_number,l.external_line_id
+  </select>
+</mapper>

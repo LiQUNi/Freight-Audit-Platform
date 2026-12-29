@@ -57,4 +57,11 @@ public interface RunMapper {
 
     /** 领取成功后把调度 claim 视野与本次 run 租约对齐（数据库函数，租户内校验）。 */
     Boolean alignDispatchClaim(@Param("run") UUID run,@Param("leaseSeconds") int leaseSeconds);
+
+    /* ---------- 检查点（P4-C，J0600） ---------- */
+
+    /** 检查点原子提交：token/owner/租约/单调 offset 全部满足才前进并续租。 */
+    int commitChunk(@Param("space") String space,@Param("run") UUID run,@Param("token") long token,
+            @Param("owner") String owner,@Param("offset") int offset,@Param("completed") int completed,
+            @Param("leaseSeconds") int leaseSeconds);
 }

@@ -84,7 +84,9 @@ class AuditQueryMigrationTest {
         tx=new TenantTransactions(new DataSourceTransactionManager(scoped),scopeMapper);
         store=new AuditStore(jdbc,ObservationRegistry.create(),template.getMapper(AuditQueryMapper.class),
             template.getMapper(com.example.freightaudit.audit.ingestion.mapper.ImportMapper.class),
-            template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class));
+            template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class),
+            template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper.class),
+            template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper.class));
         var zh=new ChineseLabels();
         queue=new QueueRepository(template.getMapper(QueueQueryMapper.class),tx,zh,CLOCK);
         alerts=new AlertRepository(jdbc,new SimpleMeterRegistry(),template.getMapper(AlertQueryMapper.class));

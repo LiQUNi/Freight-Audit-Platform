@@ -73,7 +73,10 @@ class AuditSourceFactBatchMigrationTest {
         tx=new TenantTransactions(new DataSourceTransactionManager(scoped),template.getMapper(TenantContextMapper.class));
         relations=new ParcelRelationRepository(new JdbcTemplate(scoped),tx,
             template.getMapper(RelationQueryMapper.class),template.getMapper(SourceFactMapper.class),
-            template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class));
+            template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class),
+            template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RatingReadMapper.class),
+            template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper.class),
+            template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper.class));
     }
     @AfterEach void close(){
         com.example.freightaudit.audit.security.IdentityContext.clear();

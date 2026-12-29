@@ -22,10 +22,15 @@ public class AuditStore {
     private final AuditQueryMapper queries;
     private final com.example.freightaudit.audit.ingestion.mapper.ImportMapper imports;
     private final com.example.freightaudit.audit.reconciliation.mapper.RunMapper runs;
+    private final com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper results;
+    private final com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper events;
     public AuditStore(JdbcTemplate jdbc,ObservationRegistry observations,AuditQueryMapper queries,
             com.example.freightaudit.audit.ingestion.mapper.ImportMapper imports,
-            com.example.freightaudit.audit.reconciliation.mapper.RunMapper runs) {
+            com.example.freightaudit.audit.reconciliation.mapper.RunMapper runs,
+            com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper results,
+            com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper events) {
         this.jdbc=jdbc;this.observations=observations;this.queries=queries;this.imports=imports;this.runs=runs;
+        this.results=results;this.events=events;
     }
     public JdbcTemplate jdbc() { return jdbc; }
     /** 只使用已复核身份（信封复核后的线程绑定）或已登记的后台租户；没有回退来源。 */
@@ -96,20 +101,19 @@ public class AuditStore {
     }
     public void saveResult(UUID run,AuditResult result) {
         Observation.createNotStarted("audit.persist_result",observations).highCardinalityKeyValue("run.id",run.toString()).observe(()-> {
-            jdbc.update("insert into shipment_result(run_id,tracking_id,currency,status,recoverable,body) values(?,?,?,?,?,?::jsonb) on conflict(run_id,tracking_id) do update set body=excluded.body,status=excluded.status,recoverable=excluded.recoverable",
-                run,result.trackingId(),result.currency(),result.status(),result.recoverable(),write(result));
+            results.saveResult(run,result.trackingId(),result.currency(),result.status(),result.recoverable(),write(result));
         });
     }
     public void saveResults(UUID run,List<AuditResult> results) {
         Observation.createNotStarted("audit.persist_chunk",observations).highCardinalityKeyValue("run.id",run.toString()).observe(()->{
-            jdbc.batchUpdate("""
-                insert into shipment_result(run_id,tracking_id,currency,status,recoverable,body)
-                values(?,?,?,?,?,?::jsonb) on conflict(run_id,tracking_id)
-                do update set body=excluded.body,status=excluded.status,recoverable=excluded.recoverable
-                """,results,100,(statement,result)->{
-                    statement.setObject(1,run);statement.setString(2,result.trackingId());statement.setString(3,result.currency());
-                    statement.setString(4,result.status());statement.setBigDecimal(5,result.recoverable());statement.setString(6,write(result));
-                });
+            var rows=new ArrayList<Map<String,Object>>(results.size());
+            for(var result:results){
+                var row=new HashMap<String,Object>(6);
+                row.put("run",run);row.put("tracking",result.trackingId());row.put("currency",result.currency());
+                row.put("status",result.status());row.put("recoverable",result.recoverable());row.put("body",write(result));
+                rows.add(row);
+            }
+            this.results.saveResults(rows);
         });
     }
     public List<JsonNode> results(UUID run) {
@@ -128,6 +132,6 @@ public class AuditStore {
             """,action,run,write(detail),run);
     }
     public void event(String actor,String action,String resource,Object detail) {
-        jdbc.update("insert into audit_event(actor,action,resource_id,detail,space) values(?,?,?,?::jsonb,?)",actor,action,resource,write(detail),space());
+        events.insert(space(),actor,action,resource,write(detail));
     }
 }

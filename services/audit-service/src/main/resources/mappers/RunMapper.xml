@@ -92,4 +92,13 @@
   <select id="alignDispatchClaim" resultType="java.lang.Boolean">
     select audit_align_reconciliation_dispatch_claim(#{run},#{leaseSeconds})
   </select>
+
+  <!-- P4-C：chunk 检查点与结果写入同事务；token/owner/租约/单调偏移任一不满足即 0 行回滚。 -->
+  <update id="commitChunk" flushCache="true">
+    update audit_run set chunk_offset=#{offset},completed_count=#{completed},
+     lease_expires_at=clock_timestamp()+(#{leaseSeconds}*interval '1 second')
+    where space=#{space} and id=#{run} and status='RUNNING' and fencing_token=#{token} and lease_owner=#{owner}
+     and lease_expires_at&gt;clock_timestamp() and chunk_offset&lt;=#{offset}
+     and #{offset}&gt;=0 and #{offset}&lt;=total_units
+  </update>
 </mapper>
