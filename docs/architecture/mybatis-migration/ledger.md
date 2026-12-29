@@ -10,7 +10,7 @@
 | P3 | 收费事实/合同 | P2 PASSED | PASSED（P3-A/B/C 全部通过，出口根 verify BUILD SUCCESS，20261229T033500Z） | 见小批次 / P3-C 提交待补录 |
 | P4 | 复算/调度 | P3 PASSED | PASSED（出口根 verify BUILD SUCCESS，20261229T165000Z） | 见小批次 / P4-E `0351282` |
 | P5 | 资金与准入 | P4 PASSED | PASSED（出口根 verify BUILD SUCCESS，20261229T210500Z；未验项见工作卡） | 见小批次 / P5-D `32b81fb` |
-| P6 | 兼容/最终交付 | P5 PASSED | **PASSED（P6-A～P6-E；1 项未验已登记）**；2026-12-29 用户授权「授权 P6 阶段开发」，同日用户选择「收口 P6 并交接」 | 完成 / P6-A `b8bdc7c`、P6-B `63bf616`、P6-C `c558ce5`、P6-D `cdc857d`、P6-E 待提交 |
+| P6 | 兼容/最终交付 | P5 PASSED | **PASSED（P6-A～P6-F 全部完成，无剩余未验项）**；2026-12-29 用户授权「授权 P6 阶段开发」，同日选择「收口 P6 并交接」，随后授权「隔离实例浏览器复验」补齐 P6-04 浏览器项 | 完成 / P6-A `b8bdc7c`、P6-B `63bf616`、P6-C `c558ce5`、P6-D `cdc857d`、P6-E `c36ea19`、P6-F 本地提交（SHA 下次补录） |
 
 ## 小批次实际状态
 
@@ -44,7 +44,8 @@
 | P6-B | PASSED | [工作卡](work-cards/P6-B.md)；7 组 Mapper/XML（新增 200 语句，legacy-host 总 337 唯一）迁移 legacy 读模型/批次/队列/工作台/复算/调度/outbox/告警；移除 `AuditStore.jdbc()`；legacy-host 全量 213 运行 0 失败 8 跳过（新增 `LegacyReadModelMigrationTest` 2/2）；`reports/.../P6-B/20261229T092743Z/` | P6-01、P6-03 / 已提交 `63bf616` |
 | P6-C | PASSED | [工作卡](work-cards/P6-C.md)；4 组 Mapper/XML（新增 65 语句，legacy-host 总 402 唯一）迁移 legacy 案件写路径/兼容回款/legacy 函件回退/配额日 epoch；legacy-host 全量 216 运行 0 失败 8 跳过（新增 `LegacyCaseRecoveryQuotaMigrationTest` 3/3）；`reports/.../P6-C/20261229T100737Z/` | P6-01、P6-02 / 待提交（SHA 下次补录） |
 | P6-D | PASSED | [工作卡](work-cards/P6-D.md)；迁移 audit-service 最后 2 条业务 JDBC（`AuditEventMapper.recovery`、`DispatchMapper.supersede`），移除 3 个类 JDBC 依赖与 2 个未使用 import，README 持久层说明更新；全仓业务类 JDBC 命中 0、仅余批准白名单；audit-service 89 运行 0 失败 2 跳过、legacy-host 216 运行 0 失败 8 跳过；`reports/.../P6-D/20261229T101949Z/` | P6-03 / 已提交 `cdc857d` |
-| P6-E | PASSED（含 1 项如实登记未验） | [工作卡](work-cards/P6-E.md)；根 reactor `clean verify` 7/7 SUCCESS，合计 425 运行 0 失败 12 跳过，legacy-host 207→216（+9 新增定向测试）零回归；零残留复扫仅余批准白名单；`reports/.../P6-E/20261229T103208Z/`；**未验**：P6-04 真实普通账号浏览器复验（需启动隔离实例，未授权本批执行，P6 未改 HTTP 契约/页面） | P6-04（除浏览器复验）、P6-05 / 已提交 `c36ea19` |
+| P6-E | PASSED（含 1 项如实登记未验） | [工作卡](work-cards/P6-E.md)；根 reactor `clean verify` 7/7 SUCCESS，合计 425 运行 0 失败 12 跳过，legacy-host 207→216（+9 新增定向测试）零回归；零残留复扫仅余批准白名单；`reports/.../P6-E/20261229T103208Z/`；**未验**：P6-04 真实普通账号浏览器复验（需启动隔离实例，未授权本批执行，P6 未改 HTTP 契约/页面）；该缺口已由 P6-F 闭合 | P6-04（除浏览器复验）、P6-05 / 已提交 `c36ea19` |
+| P6-F | PASSED（2026-12-29 用户授权「隔离实例浏览器复验」） | [工作卡](work-cards/P6-F.md)；新建隔离 project `freight-audit-v3-p6f`（网关 127.0.0.1:18099，仅本批命名卷）；`Verify-V3Compose.ps1` 9/9 通过；真实 Chromium 普通账号全链 **11/11 通过、0 页面错误、13 张 1366/390 截图、横向溢出 0px**；双企业多租户隔离与费率附件原件保护、只读角色、LEGACY 旧数据集与关系路径全链断言通过；`pg_stat_user_tables` 证明五库真实落库；停容器未删卷；`reports/.../P6-F/20261229T105931Z/`；base HEAD `a0dd0b1` | P6-04 浏览器项 / 已提交（SHA 下次补录） |
 
 ## 当前停止点
 
@@ -71,6 +72,7 @@
 - P5 停止点：用户授权「完整授权04，05阶段开发…05阶段开发完成后停止」已执行完毕，2026-12-29 曾按授权停止，不进入 P6；随后收到新授权。
 - 2026-12-29 用户授权「授权 P6 阶段开发」；base HEAD `0422b0d`，分支 `v3/mybatis-migration`；范围 P6-A～P6-E，不 push/合并/tag/release/部署真实实例。
 - P6-A PASSED：`DocumentInboxMapper` 5 + `ContractWriteMapper` 30 + `CandidateEvidenceMapper` 4 + `DocumentTaskMapper` 29 + `RateAttachmentMapper` 29 + `SourceDocumentMapper` 5 + `ExtractionMapper` 6 + `BillCandidateMapper` 18（共 126 新语句；legacy-host Mapper 总 137）迁移 legacy 合同状态机/候选页块 bytea/文档任务租约与队列函数/费率附件批量行与映射门槛/账单候选/单据/提取/收件箱；10 个业务类零 JDBC 残留；新用例 `LegacyCompatMigrationTest` 4/4 + legacy-host 全量 211 运行 0 失败 8 跳过（含 `CaseReadModelParityTest` 通过，Mapper 短名全局唯一无 Ambiguity）；证据 `reports/.../P6-A/20261229T085252Z/`；下一步 P6-B。
+- P6-F PASSED（2026-12-29 用户授权「隔离实例浏览器复验」）：新建隔离 project `freight-audit-v3-p6f`（`-p` 覆盖顶层 name，仅本批命名卷 `freight-audit-v3-p6f_v3-*`；仅 gateway 发布 127.0.0.1:18099，未占用 8086/8087，既有 `freight-audit-v3` 容器停用状态未被触碰）；`up -d --build` EXIT=0、`Verify-V3Compose.ps1` **9/9 通过**；真实 Chromium 普通账号全链（`scripts/v3/e2e-delivery.mjs`）**ok=true、11/11 检查、页面错误 0、13 张 1366/390 截图、15 组视口横向溢出 0px**；多租户（跨租户 404 / 检索 0 / 队列 404）与费率附件原件保护（owner 200 / 跨租户 404）、只读角色、关系路径与 UPS 旧数据集双路径全链、分权禁止自审与未收齐结案拒绝均实测通过；`pg_stat_user_tables` 显示 identity/document/audit/dispute/platform 五库真实写入；6 个服务日志 ` ERROR `/`Exception` 命中 0；按手册 `stop` 停容器、未删卷未清库；证据 `reports/.../P6-F/20261229T105931Z/`。**P6 从此无剩余未验项**。
 
 
 ## 历史规划检查（保留）
