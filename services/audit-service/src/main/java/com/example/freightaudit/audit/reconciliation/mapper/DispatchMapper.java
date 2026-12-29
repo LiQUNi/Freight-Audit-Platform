@@ -31,4 +31,26 @@ public interface DispatchMapper {
 
     /** 领取者复核：仅在自己仍持有未过期 claim 时返回 run 与输入。 */
     Map<String,Object> claimed(@Param("space") String space,@Param("id") UUID id,@Param("owner") String owner);
+
+    /* ---------- 结束与失败收口（P4-E，J0656–J0665） ---------- */
+
+    List<Map<String,Object>> targets(@Param("space") String space,@Param("id") UUID id,@Param("owner") String owner);
+
+    UUID lockInputRevision(@Param("space") String space,@Param("input") UUID input);
+
+    UUID lockRunRow(@Param("space") String space,@Param("run") UUID run);
+
+    Map<String,Object> lockClaimed(@Param("space") String space,@Param("id") UUID id,@Param("owner") String owner);
+
+    Map<String,Object> runState(@Param("space") String space,@Param("run") UUID run);
+
+    int markDispatch(@Param("space") String space,@Param("id") UUID id,@Param("owner") String owner,
+            @Param("target") String target,@Param("errorCode") String errorCode);
+
+    int retryRun(@Param("space") String space,@Param("run") UUID run);
+
+    int failRun(@Param("space") String space,@Param("run") UUID run,@Param("diagnostic") String diagnostic);
+
+    /** 调度失败告警按业务号幂等累计（未解决唯一约束）。 */
+    int raiseRunAlert(@Param("space") String space,@Param("business") String business,@Param("detail") String detail);
 }

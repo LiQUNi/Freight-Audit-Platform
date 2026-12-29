@@ -74,9 +74,10 @@ class AuditRunAuthorityTest {
             template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RatingReadMapper.class),
             template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper.class),
             template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper.class));
-        alerts=new AlertRepository(jdbc,new SimpleMeterRegistry(),new org.mybatis.spring.SqlSessionTemplate(
-            MyBatisPersistenceConfiguration.sessionFactory(scoped))
-            .getMapper(com.example.freightaudit.audit.security.mapper.AlertQueryMapper.class));
+        alerts=new AlertRepository(new SimpleMeterRegistry(),
+            template.getMapper(com.example.freightaudit.audit.security.mapper.AlertQueryMapper.class),
+            template.getMapper(com.example.freightaudit.audit.security.mapper.AlertWriteMapper.class),
+            template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper.class));
     }
     @AfterEach void close(){
         IdentityContext.clear();if(raw!=null)raw.close();
@@ -238,7 +239,8 @@ class AuditRunAuthorityTest {
             assertEquals("FAILED",text(tenant,"select status from audit_run where id=?",run));
             var dispatch=new com.example.freightaudit.audit.reconciliation.ReconciliationDispatchRepository(jdbc,tx,access,relations,
                 template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.DispatchMapper.class),
-                template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class));
+                template.getMapper(com.example.freightaudit.audit.reconciliation.mapper.RunMapper.class),
+                template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper.class));
             UUID id=dispatch.request(tenant,run,"RESUME");
             assertEquals("QUEUED",text(tenant,"select status from audit_run where id=?",run));
             var claimed=dispatch.claim("worker-1");

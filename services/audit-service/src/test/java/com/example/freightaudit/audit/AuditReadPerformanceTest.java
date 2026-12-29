@@ -130,7 +130,7 @@ class AuditReadPerformanceTest {
                     template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper.class),
                     template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper.class));
                 var queue=new QueueRepository(template.getMapper(QueueQueryMapper.class),tx,zh,clock);
-                var alerts=new AlertRepository(jdbc,new SimpleMeterRegistry(),template.getMapper(AlertQueryMapper.class));
+                var alerts=new AlertRepository(new SimpleMeterRegistry(),template.getMapper(AlertQueryMapper.class),template.getMapper(com.example.freightaudit.audit.security.mapper.AlertWriteMapper.class),template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper.class));
                 var legacyQueue=new AuditQueryMigrationTest.LegacyQueueOracle(jdbc,tx,zh,clock);
                 TenantContext tenant=new TenantContext("perf",space,"LOGISTICS");
                 Map<String,String> filter=Map.of("q","1Z","state","待复核");

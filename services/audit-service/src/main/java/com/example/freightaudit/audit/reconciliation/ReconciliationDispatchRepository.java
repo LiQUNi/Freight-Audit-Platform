@@ -14,10 +14,13 @@ public class ReconciliationDispatchRepository {
     private final ParcelRelationRepository relations;
     private final com.example.freightaudit.audit.reconciliation.mapper.DispatchMapper dispatches;
     private final com.example.freightaudit.audit.reconciliation.mapper.RunMapper runs;
+    private final com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper events;
     public ReconciliationDispatchRepository(JdbcTemplate jdbc,TenantTransactions tx,TenantAccess access,ParcelRelationRepository relations,
             com.example.freightaudit.audit.reconciliation.mapper.DispatchMapper dispatches,
-            com.example.freightaudit.audit.reconciliation.mapper.RunMapper runs){
+            com.example.freightaudit.audit.reconciliation.mapper.RunMapper runs,
+            com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper events){
         this.jdbc=jdbc;this.tx=tx;this.access=access;this.relations=relations;this.dispatches=dispatches;this.runs=runs;
+        this.events=events;
     }
     public UUID request(TenantContext tenant,UUID run,String kind){
         return tx.write(tenant,()->{
@@ -66,43 +69,26 @@ public class ReconciliationDispatchRepository {
     }
     public String finish(String space,UUID id,String owner,boolean transientFailure,String failureCode,String diagnostic){
         return tx.recovery(space,()->{
-            var targets=jdbc.queryForList("""
-                select r.id,r.input_revision_id from reconciliation_dispatch d join audit_run r on r.space=d.space and r.id=d.run_id
-                where d.space=? and d.id=? and d.state='CLAIMED' and d.claim_owner=?
-                """,space,id,owner);
+            var targets=dispatches.targets(space,id,owner);
             if(targets.isEmpty())return null;
             var targetRun=targets.getFirst();
-            if(targetRun.get("input_revision_id")!=null)jdbc.queryForList("select id from parcel_input_revision where space=? and id=? for update",space,targetRun.get("input_revision_id"));
-            jdbc.queryForList("select id from audit_run where space=? and id=? for update",space,targetRun.get("id"));
-            var rows=jdbc.queryForList("select * from reconciliation_dispatch where space=? and id=? and state='CLAIMED' and claim_owner=? for update",space,id,owner);
-            if(rows.isEmpty())return null;
-            var dispatch=rows.getFirst();
+            if(targetRun.get("input_revision_id")!=null)dispatches.lockInputRevision(space,(UUID)targetRun.get("input_revision_id"));
+            dispatches.lockRunRow(space,(UUID)targetRun.get("id"));
+            var dispatch=dispatches.lockClaimed(space,id,owner);
+            if(dispatch==null)return null;
             UUID run=(UUID)dispatch.get("run_id");
-            var state=jdbc.queryForMap("select status,input_revision_id,lease_expires_at>clock_timestamp() as live from audit_run where space=? and id=?",space,run);
+            var state=dispatches.runState(space,run);
             if("RUNNING".equals(state.get("status"))&&Boolean.TRUE.equals(state.get("live")))return null;
             boolean done=Set.of("COMPLETED","CANCELLED").contains(state.get("status"));
             boolean retry=!done&&transientFailure&&((Number)dispatch.get("attempts")).intValue()<3;
             String target=done?"DONE":retry?"READY":"DEAD";
-            jdbc.update("""
-                update reconciliation_dispatch set state=?,claim_owner=null,claim_until=null,
-                 available_at=clock_timestamp()+interval '5 seconds',updated_at=now(),last_error_code=?
-                where space=? and id=? and state='CLAIMED' and claim_owner=?
-                """,target,done?null:retry?"TRANSIENT_FAILURE":failureCode,space,id,owner);
-            if(retry)jdbc.update("update audit_run set status='QUEUED',lease_owner=null,lease_expires_at=null where space=? and id=? and status not in ('COMPLETED','CANCELLED') and (status<>'RUNNING' or lease_expires_at<=clock_timestamp())",space,run);
-            if(!done&&!retry)jdbc.update("""
-                update audit_run set status='FAILED',error=coalesce(error,?),
-                 finished_at=now(),lease_owner=null,lease_expires_at=null
-                where space=? and id=? and status not in ('COMPLETED','CANCELLED')
-                 and (status<>'RUNNING' or lease_expires_at<=clock_timestamp())
-                """,diagnostic,space,run);
-            if(!done&&!retry)jdbc.update("""
-                insert into audit_alert(space,business_type,business_id,code,severity,message,detail)
-                values(?,'RECONCILIATION',?,'RUN_DISPATCH_FAILED','WARNING','复算调度未完成，请检查任务详情后重试',?::jsonb)
-                on conflict(space,business_type,business_id,code) where state<>'RESOLVED'
-                do update set occurrences=audit_alert.occurrences+1,last_seen_at=now(),detail=excluded.detail
-                """,space,Objects.toString(state.get("input_revision_id"),run.toString()),com.example.freightaudit.audit.Json.write(Map.of("run",run.toString(),"dispatch",id.toString())));
-            jdbc.update("insert into audit_event(space,actor,action,resource_id,detail) values(?,'system','RECONCILIATION_DISPATCH_FINISHED',?,?::jsonb)",
-                space,run.toString(),com.example.freightaudit.audit.Json.write(Map.of("dispatch",id.toString(),"state",target)));
+            dispatches.markDispatch(space,id,owner,target,done?null:retry?"TRANSIENT_FAILURE":failureCode);
+            if(retry)dispatches.retryRun(space,run);
+            if(!done&&!retry)dispatches.failRun(space,run,diagnostic);
+            if(!done&&!retry)dispatches.raiseRunAlert(space,Objects.toString(state.get("input_revision_id"),run.toString()),
+                com.example.freightaudit.audit.Json.write(Map.of("run",run.toString(),"dispatch",id.toString())));
+            events.insert(space,"system","RECONCILIATION_DISPATCH_FINISHED",run.toString(),
+                com.example.freightaudit.audit.Json.write(Map.of("dispatch",id.toString(),"state",target)));
             return target;
         });
     }

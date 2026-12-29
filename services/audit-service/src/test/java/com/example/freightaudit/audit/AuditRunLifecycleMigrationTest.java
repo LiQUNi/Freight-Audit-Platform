@@ -89,7 +89,8 @@ class AuditRunLifecycleMigrationTest {
             template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper.class),
             template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper.class));
         dispatch=new ReconciliationDispatchRepository(jdbc,tx,access,relations,
-            template.getMapper(DispatchMapper.class),template.getMapper(RunMapper.class));
+            template.getMapper(DispatchMapper.class),template.getMapper(RunMapper.class),
+            template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper.class));
         store=new AuditStore(jdbc,ObservationRegistry.create(),template.getMapper(AuditQueryMapper.class),
             template.getMapper(ImportMapper.class),template.getMapper(RunMapper.class),
             template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditResultMapper.class),

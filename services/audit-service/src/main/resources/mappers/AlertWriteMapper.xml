@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.security.mapper.AlertWriteMapper">
+
+  <!-- P4-E：告警写入；未解决唯一约束下的 occurrences 累加与状态机条件逐字保留。 -->
+  <insert id="raise" flushCache="true">
+    insert into audit_alert(id,space,business_type,business_id,code,severity,message,detail)
+    values(#{id},#{space},#{type},#{business},#{code},#{severity},#{message},#{detail}::jsonb)
+    on conflict (space,business_type,business_id,code) where state&lt;&gt;'RESOLVED'
+    do update set occurrences=audit_alert.occurrences+1,last_seen_at=now(),severity=excluded.severity,
+     message=excluded.message,detail=excluded.detail
+  </insert>
+
+  <select id="openId" resultType="java.util.UUID">
+    select id from audit_alert where space=#{space} and business_type=#{type} and business_id=#{business}
+     and code=#{code} and state&lt;&gt;'RESOLVED'
+  </select>
+
+  <select id="openIdsByPrefix" resultType="java.util.UUID">
+    select id from audit_alert where space=#{space} and business_id=#{business} and state&lt;&gt;'RESOLVED'
+     and code like #{prefix}
+  </select>
+
+  <update id="resolveOne" flushCache="true">
+    update audit_alert set state='RESOLVED',resolved_by=#{actor},resolved_at=now()
+    where space=#{space} and id=#{id} and state&lt;&gt;'RESOLVED'
+  </update>
+
+  <update id="acknowledge" flushCache="true">
+    update audit_alert set state='ACKNOWLEDGED',acknowledged_by=#{actor},acknowledged_at=now()
+    where space=#{space} and id=#{id} and state='OPEN'
+  </update>
+
+  <update id="resolve" flushCache="true">
+    update audit_alert set state='RESOLVED',resolved_by=#{actor},resolved_at=now(),detail=detail||#{note}::jsonb
+    where space=#{space} and id=#{id} and state&lt;&gt;'RESOLVED'
+  </update>
+
+  <select id="businessId" resultType="java.lang.String">
+    select business_id from audit_alert where space=#{space} and id=#{id}
+  </select>
+</mapper>

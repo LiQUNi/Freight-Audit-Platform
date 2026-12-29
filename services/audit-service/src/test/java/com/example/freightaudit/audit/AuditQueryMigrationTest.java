@@ -89,7 +89,7 @@ class AuditQueryMigrationTest {
             template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper.class));
         var zh=new ChineseLabels();
         queue=new QueueRepository(template.getMapper(QueueQueryMapper.class),tx,zh,CLOCK);
-        alerts=new AlertRepository(jdbc,new SimpleMeterRegistry(),template.getMapper(AlertQueryMapper.class));
+        alerts=new AlertRepository(new SimpleMeterRegistry(),template.getMapper(AlertQueryMapper.class),template.getMapper(com.example.freightaudit.audit.security.mapper.AlertWriteMapper.class),template.getMapper(com.example.freightaudit.audit.ingestion.mapper.AuditEventMapper.class));
         legacyQueue=new LegacyQueueOracle(jdbc,tx,zh,CLOCK);
     }
     @AfterEach void close(){
