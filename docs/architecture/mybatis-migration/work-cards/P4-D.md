@@ -1,0 +1,37 @@
+# 工作卡 P4-D 终态、取消/失败、启动恢复与旧数据集入口
+
+- 阶段/批次ID、状态：P4 / P4-D；**PASSED**（2026-12-29）。
+- 用户授权原文/范围：2026-12-29「完整授权04，05阶段开发，04开发完成后自动进入05阶段开发，05阶段开发完成后停止」。含门禁后逐文件本地提交；push/merge/tag/release、真实实例部署、真实外发、付费模型、用户 8086/8087 与在用库操作**未**授权。
+- 分支/base HEAD：`v3/mybatis-migration` / `dc1444a`（P4-C 本地提交）。用户保护未提交内容不覆盖/不暂存/不清理。
+- 阶段前置：P4-A～C PASSED。
+- 业务问题/真实入口→调用者→事务/SQL/下游：
+  - `ParcelRelationImportService` 终态：`completeRun`（冻结统计 + `chunk_offset=total_units` + 运单总数校验，随后同事务 `publishInput` 把输入置 PUBLISHED）、`cancelConfirmed`、`failRun`、`failRevokedRun`、`rejectQueuedAuthorization`；`cancelRun` 先 `for update` 读状态再置 `cancel_requested` 或终态取消；`resultDigest` 以 md5 聚合已发布行；`recoverRuns` 通过 `audit_open_runs()` 目录按租户进入 recovery 事务，`for update skip locked` 只锁过期租约，按 `cancel_requested` 收敛 CANCELLED 否则 INTERRUPTED，并写 `RUN_RECOVERED` 事件。
+  - 数据库 `audit_run_terminal_guard`、`reconciliation_manifest_immutable`、`audit_run_tenant` 触发器继续作为终态/租户兜底，未改动。
+  - `AuditBatch`（旧数据集 Spring Batch 兼容路径）12 条 `store.jdbc()` 语句：tasklet 进度/统计完成、创建 STARTING run、写 job_execution_id、失败标记、`audit_open_runs()`、legacy run 计数、孤儿失败、陈旧 STARTING/RUNNING 失败、`audit_due_datasets()`、状态查询；`InternalAuditRunController` 的 `restart` 用 `update ... returning dataset_id` 后异步派发。
+- 本批输入/输出、状态/错误/超时/幂等语义：所有 0 行条件保持（旧 token/非 owner/非 QUEUED/非 FAILED 均 0 行）；`cancelRun` 对已 COMPLETED/CANCELLED 仍抛 `IllegalArgumentException("该批次已结束，不能取消")`；`restart` 0 行仍转 `EmptyResultDataAccessException`（404）；恢复不得改动 `fencing_token`；事件仍写 `audit_event`（`RUN_RECOVERED`/`PARCEL_RELATION_AUTHORIZATION_REVOKED`/`ORPHAN_*`）。
+- 数据 owner/受影响契约版本与消费者：audit 拥有 `audit_run`、`parcel_input_revision`、`audit_event`、`dataset`；不改跨服务契约/API 路径/错误码。
+- 允许文件（显式清单）：
+  - `docs/architecture/mybatis-migration/ledger.md`、`work-cards/P4-D.md`
+  - `reconciliation/mapper/RunMapper.java`、`resources/mappers/RunMapper.xml`（J0601–J0614）
+  - 新增 `batch/mapper/AuditBatchMapper.java`、`resources/mappers/AuditBatchMapper.xml`
+  - `security/MyBatisPersistenceConfiguration.java`（`@MapperScan` 增加 `batch.mapper`）
+  - `reconciliation/ParcelRelationRepository.java`（终态/取消/恢复/eventOutside）
+  - `batch/AuditBatch.java`（旧数据集 run + `restart`）
+  - `web/InternalAuditRunController.java`（仅 `restartDatasetRun` 转调 `batch.restart`）
+  - 新增测试 `AuditRunRecoveryMigrationTest`
+- 排除项：不改 `finish`/outbox/告警（P4-E）；不改表/索引/触发器/RLS；不改 Job 定义、调度 cron、批次参数；不改 API 路径与响应字段。
+- 白名单外必要修复：无。
+- 全局不变量、spec 验收 ID 及映射：P4-04（R06/R07）：完成-发布同事务、失败/撤权/取消的 0 行与终态语义、启动恢复不改 token、目录租户隔离；P4-05（T02/T03）：旧数据集 run 与 restart 入口、孤儿恢复事件。
+- AUTH/FIN 决策状态：撤权仍由 identity 动作复核驱动，系统路径只关自身执行并记事件；无待决项。
+- 隔离环境：Testcontainers 临时 `postgres:16-alpine`（沙箱外）；非 owner 运行账号；无模型/外发/用户实例操作。
+- 基线/失败反例：原 JDBC 语句为 oracle；反例含 completed 与 total 不一致、终态重复完成 0 行、旧 token 失败 0 行、QUEUED/RUNNING 撤权各写一次事件、取消请求+过期租约 → CANCELLED、无取消过期 → INTERRUPTED 且 token 不变、非 FAILED 不可 restart。
+- 实施步骤：Mapper 语句 + 扫描配置 → 仓库/批次/控制器改调 → P4-D 定向测试 → audit 全量回归 → 证据/台账 → 逐文件提交。
+- 回退：仅替换执行通道；无 schema/数据变更。
+- 退出条件：P4-04/P4-05 证据齐全；定向 + 全量回归通过。
+- 实际执行记录（PASSED）：
+  - `RunMapper` 新增 13 条（cancelConfirmed/failRun/rejectQueuedAuthorization/completeRun/publishInput/lockRunState/requestCancel/markCancelled/resultDigest/openRuns/lockExpiredRun/cancelRequestedRun/interruptRun）；新增 `AuditBatchMapper` 12 条；`@MapperScan` 增加 `batch.mapper`。
+  - 测试分母与结果：`AuditRunRecoveryMigrationTest` 4/4（8.19s）——完成/发布仅当 completed=total=运单数且写入统计、终态不可重复完成、md5 digest 稳定 32 位；取消请求 → `CANCEL_REQUESTED` → `cancelConfirmed` CANCELLED 且二次 0 行、已结束不可取消；取消请求+过期租约 → CANCELLED + `RUN_RECOVERED`；无取消过期 → INTERRUPTED + `RUN_RECOVERED` 且 fencing_token 保持；旧 token `failRun` 0 行、正确 token FAILED 带 error、QUEUED 撤权与 RUNNING 撤权各 1 条事件；旧数据集 run 创建/计数/job_execution_id/进度/陈旧失败/孤儿失败/FAILED→STARTING restart 返回 dataset/完成/离开 open runs。
+  - audit 全量回归 80 运行 0 失败 2 跳过（性能守卫），BUILD SUCCESS。证据 `reports/v3-microservices/mybatis-migration/P4-D/20261229T144500Z/{env.txt,p4d-audit-suite.log}`。
+  - 未验项：真实 Spring Batch 执行与孤儿恢复的运行期验证（P4-F 集成）、告警/outbox（P4-E）、浏览器与隔离升级。
+- Git：逐文件暂存后本地提交（未 `git add .`/`-A`）。
+- 下一动作：P4-E（Outbox/MQ/告警写入与 dispatch finish）。

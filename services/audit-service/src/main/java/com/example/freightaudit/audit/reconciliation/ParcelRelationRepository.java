@@ -390,19 +390,10 @@ public class ParcelRelationRepository {
     }
     /** The current lease holder confirms a requested cancel after the open chunk is closed. */
     public int cancelConfirmed(TenantContext tenant,UUID run,long token,String owner,String message){
-        return jdbc.update("""
-            update audit_run set status='CANCELLED',cancel_requested=true,cancelled_at=now(),finished_at=now(),
-             lease_owner=null,lease_expires_at=null,error=?
-            where space=? and id=? and status='RUNNING' and fencing_token=? and lease_owner=?
-             and lease_expires_at>clock_timestamp() and cancel_requested
-            """,message,tenant.tenant(),run,token,owner);
+        return runs.cancelConfirmed(tenant.tenant(),run,token,owner,message);
     }
     public int failRun(TenantContext tenant,UUID run,long token,String owner,String reason){
-        return jdbc.update("""
-            update audit_run set status='FAILED',error=?,finished_at=now(),lease_owner=null,lease_expires_at=null
-            where space=? and id=? and status='RUNNING' and fencing_token=? and lease_owner=?
-             and lease_expires_at>clock_timestamp()
-            """,reason,tenant.tenant(),run,token,owner);
+        return runs.failRun(tenant.tenant(),run,token,owner,reason);
     }
     /** Revoked users cannot open a user transaction. This system path only
      * closes their still-owned execution and appends its diagnostic audit event. */
@@ -416,12 +407,7 @@ public class ParcelRelationRepository {
     }
     public int rejectQueuedAuthorization(TenantContext tenant,UUID input,UUID run){
         return transactions.recovery(tenant.tenant(),()->{
-            int changed=jdbc.update("""
-                update audit_run set status='FAILED',finished_at=now(),
-                 error='AUTHORIZATION_REVOKED：复算请求者权限已撤销，请授权用户重新提交'
-                where space=? and id=? and input_revision_id=? and status='QUEUED'
-                 and request_actor=? and lease_owner is null
-                """,tenant.tenant(),run,input,tenant.actor());
+            int changed=runs.rejectQueuedAuthorization(tenant.tenant(),run,input,tenant.actor());
             if(changed==1)eventOutside(tenant.tenant(),"system","PARCEL_RELATION_AUTHORIZATION_REVOKED",
                 run.toString(),Map.of("reason","AUTHORIZATION_REVOKED"));
             return changed;
@@ -429,81 +415,45 @@ public class ParcelRelationRepository {
     }
     /** Completes the run and publishes its input in the same transaction as the last chunk. */
     public int completeRun(TenantContext tenant,UUID run,long token,String owner,UUID input,int completed,Object statistics){
-        int changed=jdbc.update("""
-            update audit_run set status='COMPLETED',completed_count=?,statistics=?::jsonb,finished_at=now(),
-             lease_owner=null,lease_expires_at=null,chunk_offset=total_units,error=null
-            where space=? and id=? and status='RUNNING' and fencing_token=? and lease_owner=?
-             and lease_expires_at>clock_timestamp() and not cancel_requested
-             and input_revision_id=? and chunk_offset=total_units and total_units=?
-             and total_units=(select count(*) from parcel_shipment_revision v where v.space=audit_run.space
-                and v.input_revision_id=audit_run.input_revision_id)
-            """,completed,write(statistics),tenant.tenant(),run,token,owner,input,completed);
-        if(changed==1)jdbc.update("""
-            update parcel_input_revision set status='PUBLISHED',published_at=coalesce(published_at,now()),published_run_id=?
-            where space=? and id=?
-            """,run,tenant.tenant(),input);
+        int changed=runs.completeRun(tenant.tenant(),run,token,owner,input,completed,write(statistics));
+        if(changed==1)runs.publishInput(tenant.tenant(),input,run);
         return changed;
     }
     public Map<String,Object> cancelRun(TenantContext tenant,UUID run){
-        var row=jdbc.queryForMap("select status,cancel_requested from audit_run where space=? and id=? for update",
-            tenant.tenant(),run);
+        var row=runs.lockRunState(tenant.tenant(),run);
+        if(row==null)throw new org.springframework.dao.EmptyResultDataAccessException(1);
         String state=String.valueOf(row.get("status"));
         if("COMPLETED".equals(state)||"CANCELLED".equals(state))
             throw new IllegalArgumentException("该批次已结束，不能取消");
         if("RUNNING".equals(state)){
-            jdbc.update("update audit_run set cancel_requested=true where space=? and id=?",tenant.tenant(),run);
+            runs.requestCancel(tenant.tenant(),run);
             return Map.of("id",run,"state","CANCEL_REQUESTED");
         }
-        jdbc.update("""
-            update audit_run set status='CANCELLED',cancel_requested=true,cancelled_at=now(),finished_at=now(),
-             error='用户取消，未发布任何结果'
-            where space=? and id=?
-            """,tenant.tenant(),run);
+        runs.markCancelled(tenant.tenant(),run);
         return Map.of("id",run,"state","CANCELLED");
     }
     /** Digest of the published result rows; resume must reproduce exactly the same value. */
     public String resultDigest(TenantContext tenant,UUID run){
-        return jdbc.queryForObject("""
-            select md5(
-              coalesce((select string_agg('E|'||shipment_revision_id||'|'||fee_code||'|'||amount,',' order by shipment_revision_id,fee_code)
-                from expected_charge where space=? and run_id=?),'')||'#'||
-              coalesce((select string_agg('A|'||coalesce(charge_revision_id::text,'-')||'|'||calculation_state||'|'||quality||'|'
-                ||conclusion||'|'||eligibility||'|'||coalesce(net_billed::text,'-')||'|'||coalesce(difference::text,'-'),
-                ',' order by coalesce(charge_revision_id::text,'-'),calculation_state,conclusion,quality) from charge_assessment where space=? and run_id=?),''))
-            """,String.class,tenant.tenant(),run,tenant.tenant(),run);
+        return runs.resultDigest(tenant.tenant(),run);
     }
     /**
      * Startup recovery outside any request identity: the scheduler directory names the
      * tenant, then only lease/status fields of relation runs are updated.
      */
     public int recoverRuns(){
-        var rows=jdbc.queryForList("select id,space from audit_open_runs()");
+        var rows=runs.openRuns();
         int changed=0;
         for(var row:rows){
             UUID id=(UUID)row.get("id");
             String space=String.valueOf(row.get("space"));
             changed+=transactions.recovery(space,()->{
-                var locked=jdbc.queryForList("""
-                    select id from audit_run where space=? and id=? and input_revision_id is not null
-                     and status='RUNNING' and (lease_expires_at is null or lease_expires_at<clock_timestamp())
-                    for update skip locked
-                    """,space,id);
-                if(locked.isEmpty())return 0;
-                int cancelled=jdbc.update("""
-                    update audit_run set status='CANCELLED',cancelled_at=now(),finished_at=now(),
-                     lease_owner=null,lease_expires_at=null,error='运行中收到取消请求，已停止且未发布半批结果'
-                    where space=? and id=? and input_revision_id is not null and status='RUNNING' and cancel_requested
-                    """,space,id);
+                if(runs.lockExpiredRun(space,id)==null)return 0;
+                int cancelled=runs.cancelRequestedRun(space,id);
                 if(cancelled>0){
                     eventOutside(space,"system","RUN_RECOVERED",id.toString(),Map.of("status","CANCELLED"));
                     return cancelled;
                 }
-                int interrupted=jdbc.update("""
-                    update audit_run set status='INTERRUPTED',error='进程中断，检查点已保留，可从上次提交继续复算',
-                     lease_owner=null,lease_expires_at=null
-                    where space=? and id=? and input_revision_id is not null and status='RUNNING'
-                     and (lease_expires_at is null or lease_expires_at<clock_timestamp())
-                    """,space,id);
+                int interrupted=runs.interruptRun(space,id);
                 if(interrupted>0)eventOutside(space,"system","RUN_RECOVERED",id.toString(),Map.of("status","INTERRUPTED"));
                 return interrupted;
             });
@@ -511,8 +461,7 @@ public class ParcelRelationRepository {
         return changed;
     }
     private void eventOutside(String space,String actor,String action,String resource,Object detail){
-        jdbc.update("insert into audit_event(actor,action,resource_id,detail,space) values(?,?,?,?::jsonb,?)",
-            actor,action,resource,write(detail),space);
+        events.insert(space,actor,action,resource,write(detail));
     }
     public UUID findShipment(TenantContext tenant,String carrier,String normalized){
         String id=facts.findShipment(tenant.tenant(),carrier,normalized);

@@ -101,4 +101,86 @@
      and lease_expires_at&gt;clock_timestamp() and chunk_offset&lt;=#{offset}
      and #{offset}&gt;=0 and #{offset}&lt;=total_units
   </update>
+
+  <!-- P4-D：终态/取消/恢复；条件与 0 行语义与原 JDBC 一致，终态不可回退由触发器兜底。 -->
+  <update id="cancelConfirmed" flushCache="true">
+    update audit_run set status='CANCELLED',cancel_requested=true,cancelled_at=now(),finished_at=now(),
+     lease_owner=null,lease_expires_at=null,error=#{message}
+    where space=#{space} and id=#{run} and status='RUNNING' and fencing_token=#{token} and lease_owner=#{owner}
+     and lease_expires_at&gt;clock_timestamp() and cancel_requested
+  </update>
+
+  <update id="failRun" flushCache="true">
+    update audit_run set status='FAILED',error=#{reason},finished_at=now(),lease_owner=null,lease_expires_at=null
+    where space=#{space} and id=#{run} and status='RUNNING' and fencing_token=#{token} and lease_owner=#{owner}
+     and lease_expires_at&gt;clock_timestamp()
+  </update>
+
+  <update id="rejectQueuedAuthorization" flushCache="true">
+    update audit_run set status='FAILED',finished_at=now(),
+     error='AUTHORIZATION_REVOKED：复算请求者权限已撤销，请授权用户重新提交'
+    where space=#{space} and id=#{run} and input_revision_id=#{input} and status='QUEUED'
+     and request_actor=#{actor} and lease_owner is null
+  </update>
+
+  <update id="completeRun" flushCache="true">
+    update audit_run set status='COMPLETED',completed_count=#{completed},statistics=#{statistics}::jsonb,finished_at=now(),
+     lease_owner=null,lease_expires_at=null,chunk_offset=total_units,error=null
+    where space=#{space} and id=#{run} and status='RUNNING' and fencing_token=#{token} and lease_owner=#{owner}
+     and lease_expires_at&gt;clock_timestamp() and not cancel_requested
+     and input_revision_id=#{input} and chunk_offset=total_units and total_units=#{completed}
+     and total_units=(select count(*) from parcel_shipment_revision v where v.space=audit_run.space
+        and v.input_revision_id=audit_run.input_revision_id)
+  </update>
+
+  <update id="publishInput" flushCache="true">
+    update parcel_input_revision set status='PUBLISHED',published_at=coalesce(published_at,now()),published_run_id=#{run}
+    where space=#{space} and id=#{input}
+  </update>
+
+  <select id="lockRunState" resultType="java.util.LinkedHashMap">
+    select status,cancel_requested from audit_run where space=#{space} and id=#{run} for update
+  </select>
+
+  <update id="requestCancel" flushCache="true">
+    update audit_run set cancel_requested=true where space=#{space} and id=#{run}
+  </update>
+
+  <update id="markCancelled" flushCache="true">
+    update audit_run set status='CANCELLED',cancel_requested=true,cancelled_at=now(),finished_at=now(),
+     error='用户取消，未发布任何结果'
+    where space=#{space} and id=#{run}
+  </update>
+
+  <select id="resultDigest" resultType="java.lang.String">
+    select md5(
+      coalesce((select string_agg('E|'||shipment_revision_id||'|'||fee_code||'|'||amount,',' order by shipment_revision_id,fee_code)
+        from expected_charge where space=#{space} and run_id=#{run}),'')||'#'||
+      coalesce((select string_agg('A|'||coalesce(charge_revision_id::text,'-')||'|'||calculation_state||'|'||quality||'|'
+        ||conclusion||'|'||eligibility||'|'||coalesce(net_billed::text,'-')||'|'||coalesce(difference::text,'-'),
+        ',' order by coalesce(charge_revision_id::text,'-'),calculation_state,conclusion,quality) from charge_assessment where space=#{space} and run_id=#{run}),''))
+  </select>
+
+  <select id="openRuns" resultType="java.util.LinkedHashMap">
+    select id,space from audit_open_runs()
+  </select>
+
+  <select id="lockExpiredRun" resultType="java.util.UUID">
+    select id from audit_run where space=#{space} and id=#{run} and input_revision_id is not null
+     and status='RUNNING' and (lease_expires_at is null or lease_expires_at&lt;clock_timestamp())
+    for update skip locked
+  </select>
+
+  <update id="cancelRequestedRun" flushCache="true">
+    update audit_run set status='CANCELLED',cancelled_at=now(),finished_at=now(),
+     lease_owner=null,lease_expires_at=null,error='运行中收到取消请求，已停止且未发布半批结果'
+    where space=#{space} and id=#{run} and input_revision_id is not null and status='RUNNING' and cancel_requested
+  </update>
+
+  <update id="interruptRun" flushCache="true">
+    update audit_run set status='INTERRUPTED',error='进程中断，检查点已保留，可从上次提交继续复算',
+     lease_owner=null,lease_expires_at=null
+    where space=#{space} and id=#{run} and input_revision_id is not null and status='RUNNING'
+     and (lease_expires_at is null or lease_expires_at&lt;clock_timestamp())
+  </update>
 </mapper>

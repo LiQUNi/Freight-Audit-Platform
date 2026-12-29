@@ -64,4 +64,39 @@ public interface RunMapper {
     int commitChunk(@Param("space") String space,@Param("run") UUID run,@Param("token") long token,
             @Param("owner") String owner,@Param("offset") int offset,@Param("completed") int completed,
             @Param("leaseSeconds") int leaseSeconds);
+
+    /* ---------- 终态、发布取消与恢复（P4-D，J0601–J0614） ---------- */
+
+    int cancelConfirmed(@Param("space") String space,@Param("run") UUID run,@Param("token") long token,
+            @Param("owner") String owner,@Param("message") String message);
+
+    int failRun(@Param("space") String space,@Param("run") UUID run,@Param("token") long token,
+            @Param("owner") String owner,@Param("reason") String reason);
+
+    int rejectQueuedAuthorization(@Param("space") String space,@Param("run") UUID run,@Param("input") UUID input,
+            @Param("actor") String actor);
+
+    /** 完成条件包含冻结清单、单调检查点与运单总数校验；同时发布输入由 `publishInput` 同事务完成。 */
+    int completeRun(@Param("space") String space,@Param("run") UUID run,@Param("token") long token,
+            @Param("owner") String owner,@Param("input") UUID input,@Param("completed") int completed,
+            @Param("statistics") String statistics);
+
+    int publishInput(@Param("space") String space,@Param("input") UUID input,@Param("run") UUID run);
+
+    Map<String,Object> lockRunState(@Param("space") String space,@Param("run") UUID run);
+
+    int requestCancel(@Param("space") String space,@Param("run") UUID run);
+
+    int markCancelled(@Param("space") String space,@Param("run") UUID run);
+
+    String resultDigest(@Param("space") String space,@Param("run") UUID run);
+
+    List<Map<String,Object>> openRuns();
+
+    /** 过期租约的行锁读取（skip locked）；零行表示其他恢复者已接管。 */
+    UUID lockExpiredRun(@Param("space") String space,@Param("run") UUID run);
+
+    int cancelRequestedRun(@Param("space") String space,@Param("run") UUID run);
+
+    int interruptRun(@Param("space") String space,@Param("run") UUID run);
 }
