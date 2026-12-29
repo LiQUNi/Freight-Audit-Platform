@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.domain.mapper.SourceMutationMapper">
+
+  <!-- P5-A：源事实变更共用“收费行行锁 + 生效许可检查”，锁序与条件逐字保留。 -->
+  <select id="lockLine" resultType="java.lang.Long">
+    select source_version from charge_line where space=#{space} and id=#{line} for update
+  </select>
+
+  <select id="ownedRevision" resultType="java.lang.Integer">
+    select count(*) from charge_revision where space=#{space} and id=#{revision} and charge_line_id=#{line}
+  </select>
+
+  <update id="expireActiveGuards" flushCache="true">
+    update source_claim_guard set state='EXPIRED',updated_at=now()
+    where space=#{space} and charge_line_id=#{line} and state='ACTIVE' and expires_at&lt;=now()
+  </update>
+
+  <select id="activeGuardCount" resultType="java.lang.Integer">
+    select count(*) from source_claim_guard
+    where space=#{space} and charge_line_id=#{line} and state in ('ACTIVE','BOUND')
+  </select>
+
+  <insert id="insertAdjustment" flushCache="true">
+    insert into charge_adjustment(id,space,source_revision_id,target_revision_id,state,amount,reference_line,created_by)
+    values(#{id},#{space},#{sourceRevision},#{targetRevision},'PENDING',#{amount},#{reference,jdbcType=VARCHAR},#{actor})
+  </insert>
+
+  <select id="bumpVersion" resultType="java.lang.Long" flushCache="true">
+    update charge_line set source_version=source_version+1 where space=#{space} and id=#{line} returning source_version
+  </select>
+
+  <select id="adjustmentLine" resultType="java.util.LinkedHashMap">
+    select a.id,a.state,r.charge_line_id from charge_adjustment a
+    join charge_revision r on r.space=a.space and r.id=a.source_revision_id
+    where a.space=#{space} and a.id=#{id}
+  </select>
+
+  <select id="lockAdjustmentState" resultType="java.lang.String">
+    select state from charge_adjustment where space=#{space} and id=#{id} for update
+  </select>
+
+  <update id="resolve" flushCache="true">
+    update charge_adjustment set state=#{state},updated_at=now() where space=#{space} and id=#{id} and state='PENDING'
+  </update>
+</mapper>

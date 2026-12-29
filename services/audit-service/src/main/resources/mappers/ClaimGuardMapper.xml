@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.audit.domain.mapper.ClaimGuardMapper">
+
+  <!-- P5-A：线性化点仍是“同收费行行锁 + source_claim_guard 唯一约束”，SQL 文本与条件逐字保留。 -->
+  <update id="expireForObligation" flushCache="true">
+    update source_claim_guard set state='EXPIRED',updated_at=now()
+    where space=#{space} and charge_line_id=#{line} and obligation_key=#{obligation} and state='ACTIVE' and expires_at&lt;=now()
+  </update>
+
+  <select id="guardForLine" resultType="java.util.LinkedHashMap">
+    select * from source_claim_guard where space=#{space} and charge_line_id=#{line} and obligation_key=#{obligation}
+  </select>
+
+  <select id="lockGuardForLine" resultType="java.util.LinkedHashMap">
+    select * from source_claim_guard where space=#{space} and charge_line_id=#{line} and obligation_key=#{obligation} for update
+  </select>
+
+  <insert id="insertGuard" flushCache="true">
+    insert into source_claim_guard(space,charge_line_id,obligation_key,claim_key,guard_token,
+     source_version,state,expires_at) values(#{space},#{line},#{obligation},#{claimKey},#{token},#{version},'ACTIVE',#{expires})
+  </insert>
+
+  <update id="reactivateGuard" flushCache="true">
+    update source_claim_guard set claim_key=#{claimKey},guard_token=#{token},source_version=#{version},state='ACTIVE',
+     expires_at=#{expires},bound_case_id=null,bound_allocation_id=null,release_reason=null,updated_at=now()
+    where space=#{space} and charge_line_id=#{line} and obligation_key=#{obligation}
+  </update>
+
+  <select id="guardByClaim" resultType="java.util.LinkedHashMap">
+    select * from source_claim_guard where space=#{space} and claim_key=#{claimKey}
+  </select>
+
+  <select id="lockGuardByClaim" resultType="java.util.LinkedHashMap">
+    select * from source_claim_guard where space=#{space} and claim_key=#{claimKey} for update
+  </select>
+
+  <update id="bind" flushCache="true">
+    update source_claim_guard set state='BOUND',bound_case_id=#{caseId},bound_allocation_id=#{allocationId},updated_at=now()
+    where space=#{space} and claim_key=#{claimKey} and state='ACTIVE'
+  </update>
+
+  <update id="release" flushCache="true">
+    update source_claim_guard set state='RELEASED',release_reason=#{reason,jdbcType=VARCHAR},bound_case_id=null,
+     bound_allocation_id=null,updated_at=now() where space=#{space} and claim_key=#{claimKey} and state in ('ACTIVE','BOUND')
+  </update>
+
+  <update id="expireClaim" flushCache="true">
+    update source_claim_guard set state='EXPIRED',updated_at=now() where space=#{space} and claim_key=#{claimKey} and state='ACTIVE'
+  </update>
+
+  <select id="sourceFor" resultType="java.util.LinkedHashMap">
+    select a.id,a.run_id,a.charge_revision_id,a.difference,a.currency,a.calculation_state,a.quality,
+     a.eligibility,r.status as run_status,cr.charge_line_id,cl.identity_status
+    from charge_assessment a
+    join audit_run r on r.space=a.space and r.id=a.run_id
+    join charge_revision cr on cr.space=a.space and cr.id=a.charge_revision_id
+    join charge_line cl on cl.space=cr.space and cl.id=cr.charge_line_id
+    where a.space=#{space} and a.id=#{assessment}
+  </select>
+
+  <select id="assessmentSnapshot" resultType="java.util.LinkedHashMap">
+    select a.id as assessment_id,a.run_id,a.difference,a.currency,a.calculation_state,a.quality,
+     a.eligibility,a.expected_charge_id,cr.id as charge_revision_id,cr.revision,cr.fee_code,
+     cr.original_amount,cr.original_tracking,cr.shipment_id,cl.id as charge_line_id,
+     cl.identity_status,cl.source_version,cl.external_line_id,
+     coalesce(st.statement_number,cl.statement_number) as statement_number,
+     ps.tracking_normalized,r.status as run_status
+    from charge_assessment a
+    join audit_run r on r.space=a.space and r.id=a.run_id
+    join charge_revision cr on cr.space=a.space and cr.id=a.charge_revision_id
+    join charge_line cl on cl.space=cr.space and cl.id=cr.charge_line_id
+    left join carrier_statement st on st.space=cl.space and st.id=cl.statement_id
+    left join parcel_shipment ps on ps.space=cr.space and ps.id=cr.shipment_id
+    where a.space=#{space} and a.id=#{assessment}
+  </select>
+
+  <select id="resultSnapshot" resultType="java.util.LinkedHashMap">
+    select r.status as run_status,s.recoverable,s.currency,s.status as result_status,
+     s.claim_fingerprint,coalesce(s.body-&gt;'qualityIssues','[]'::jsonb)::text as quality_issues
+    from audit_run r join shipment_result s on s.run_id=r.id
+    where r.space=#{space} and r.id=#{run} and s.tracking_id=#{tracking}
+  </select>
+
+  <select id="latestCompletedRun" resultType="java.util.UUID">
+    select id from audit_run where space=#{space} and input_revision_id=#{input} and status='COMPLETED'
+    order by created_at desc limit 1
+  </select>
+
+  <select id="eligibilityRows" resultType="java.util.LinkedHashMap">
+    select a.id as assessment_id,a.run_id,cr.charge_line_id,a.difference,a.currency,a.expected_charge_id,
+     cr.id as charge_revision_id,cr.fee_code,cr.original_amount,cr.original_tracking,cr.shipment_id,
+     ps.tracking_normalized,cl.external_line_id,
+     coalesce(st.statement_number,cl.statement_number) as statement_number
+    from charge_assessment a
+    join charge_revision cr on cr.space=a.space and cr.id=a.charge_revision_id
+    join charge_line cl on cl.space=cr.space and cl.id=cr.charge_line_id
+    left join carrier_statement st on st.space=cl.space and st.id=cl.statement_id
+    left join parcel_shipment ps on ps.space=cr.space and ps.id=cr.shipment_id
+    where a.space=#{space} and a.run_id=#{run} and a.eligibility='ELIGIBLE' and a.charge_revision_id is not null
+     and cr.shipment_id in (
+       select v.shipment_id from parcel_shipment_revision v
+       where v.space=a.space and v.input_revision_id=#{input}
+       order by v.tracking_normalized limit #{limit} offset #{offset})
+    order by cr.original_tracking,cr.fee_code
+  </select>
+
+  <select id="pendingAdjustments" resultType="java.lang.Integer">
+    select count(*) from charge_adjustment a
+    join charge_revision r on r.space=a.space and r.id=a.source_revision_id
+    where a.space=#{space} and a.state='PENDING' and r.charge_line_id=#{line}
+  </select>
+
+  <select id="lockLine" resultType="java.util.UUID">
+    select id from charge_line where space=#{space} and id=#{line} for update
+  </select>
+
+  <select id="sourceVersion" resultType="java.lang.Long">
+    select source_version from charge_line where space=#{space} and id=#{line}
+  </select>
+</mapper>
