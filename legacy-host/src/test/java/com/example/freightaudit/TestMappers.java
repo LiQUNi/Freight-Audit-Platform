@@ -1,7 +1,15 @@
 package com.example.freightaudit;
 
+import com.example.freightaudit.authority.mapper.DocumentInboxMapper;
+import com.example.freightaudit.contract.mapper.CandidateEvidenceMapper;
 import com.example.freightaudit.contract.mapper.ContractVersionQueryMapper;
+import com.example.freightaudit.contract.mapper.ContractWriteMapper;
+import com.example.freightaudit.contract.mapper.DocumentTaskMapper;
+import com.example.freightaudit.contract.mapper.RateAttachmentMapper;
 import com.example.freightaudit.dispute.mapper.CaseQueryMapper;
+import com.example.freightaudit.ingestion.mapper.ExtractionMapper;
+import com.example.freightaudit.ingestion.mapper.SourceDocumentMapper;
+import com.example.freightaudit.reconciliation.mapper.BillCandidateMapper;
 import com.example.freightaudit.security.MyBatisPersistenceConfiguration;
 import com.example.freightaudit.security.mapper.TenantContextMapper;
 import javax.sql.DataSource;
@@ -26,5 +34,20 @@ public final class TestMappers {
     public static TenantContextMapper tenants(DataSource scoped) throws Exception {
         return new SqlSessionTemplate(MyBatisPersistenceConfiguration.sessionFactory(scoped))
                 .getMapper(TenantContextMapper.class);
+    }
+
+    /** P6-A：legacy 兼容迁移的 Mapper 集合，与 Spring 运行时同一工厂配置。 */
+    public record LegacyMappers(DocumentInboxMapper inbox,ContractWriteMapper contractWrites,
+            CandidateEvidenceMapper candidateEvidence,DocumentTaskMapper documentTasks,
+            RateAttachmentMapper rateAttachments,SourceDocumentMapper sourceDocuments,
+            ExtractionMapper extractions,BillCandidateMapper billCandidates) {
+    }
+
+    public static LegacyMappers legacy(DataSource scoped) throws Exception {
+        var template=new SqlSessionTemplate(MyBatisPersistenceConfiguration.sessionFactory(scoped));
+        return new LegacyMappers(template.getMapper(DocumentInboxMapper.class),template.getMapper(ContractWriteMapper.class),
+            template.getMapper(CandidateEvidenceMapper.class),template.getMapper(DocumentTaskMapper.class),
+            template.getMapper(RateAttachmentMapper.class),template.getMapper(SourceDocumentMapper.class),
+            template.getMapper(ExtractionMapper.class),template.getMapper(BillCandidateMapper.class));
     }
 }

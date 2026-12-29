@@ -56,7 +56,8 @@ class DocumentTaskTest {
         com.example.freightaudit.reconciliation.BillCandidateRepository bills,
         com.example.freightaudit.ingestion.ParcelRelationImportService importer,
         com.example.freightaudit.ingestion.BillCandidateImportService billUploads,
-        DocumentIntake intake,ExtractionEvidence evidence,CandidateConfirmation confirmation) {}
+        DocumentIntake intake,ExtractionEvidence evidence,CandidateConfirmation confirmation,
+        TestMappers.LegacyMappers mappers) {}
     static Scope scope(String prefix,String... users) throws Exception {
         HikariDataSource owner=pool(pg.getUsername(),pg.getPassword());var admin=new JdbcTemplate(owner);
         String role=prefix+"_runtime",password=UUID.randomUUID().toString();
@@ -69,10 +70,11 @@ class DocumentTaskTest {
         var runtime=pool(role,password);var scoped=new TenantDataSource(runtime);
         var jdbc=new JdbcTemplate(scoped);var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
         var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),TestMappers.tenants(scoped),access);
-        var contracts=new ContractRepository(jdbc,tx,TestMappers.contracts(scoped),new com.example.freightaudit.contract.CandidateEvidence(jdbc,tx,null,null,false));var tasks=new DocumentTaskRepository(jdbc,tx);
+        var m=TestMappers.legacy(scoped);
+        var contracts=new ContractRepository(m.contractWrites(),m.rateAttachments(),tx,TestMappers.contracts(scoped),new com.example.freightaudit.contract.CandidateEvidence(m.candidateEvidence(),tx,null,null,false),null);var tasks=new DocumentTaskRepository(m.documentTasks(),tx);
         var parser=new DocumentParser();var uploads=new DocumentTaskService(tasks,access);
         var relations=new com.example.freightaudit.reconciliation.ParcelRelationRepository(jdbc,tx);
-        var bills=new com.example.freightaudit.reconciliation.BillCandidateRepository(jdbc,tx);
+        var bills=new com.example.freightaudit.reconciliation.BillCandidateRepository(m.billCandidates(),tx);
         var importer=new com.example.freightaudit.ingestion.ParcelRelationImportService(relations,access,
             new com.example.freightaudit.security.AlertRepository(jdbc,new io.micrometer.core.instrument.simple.SimpleMeterRegistry()));
         var intake=new LocalDocumentIntake(uploads);
@@ -80,12 +82,12 @@ class DocumentTaskTest {
         var billUploads=new com.example.freightaudit.ingestion.BillCandidateImportService(relations,bills,tasks,intake,importer,access);
         var confirmation=new LocalCandidateConfirmation(billUploads,contracts);
         var handoff=new LocalCandidateHandoff(contracts,bills);
-        var documents=new SourceDocuments(jdbc,tx);
+        var documents=new SourceDocuments(m.sourceDocuments(),tx);
         var evidence=new LocalExtractionEvidence(contracts,documents,tasks);
-        var worker=new DocumentTaskWorker(tasks,handoff,parser,identity,jdbc,
+        var worker=new DocumentTaskWorker(tasks,handoff,parser,identity,
             new com.example.freightaudit.security.AlertRepository(jdbc,new io.micrometer.core.instrument.simple.SimpleMeterRegistry()),true);
         return new Scope(role,owner,access,jdbc,tx,contracts,tasks,uploads,parser,worker,documents,relations,bills,importer,billUploads,
-            intake,evidence,confirmation);
+            intake,evidence,confirmation,m);
     }
     static TenantContext login(TenantAccess access,String user){
         SecurityContextHolder.getContext().setAuthentication(UsernamePasswordAuthenticationToken.authenticated(user,null,List.of()));

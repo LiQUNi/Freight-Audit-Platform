@@ -10,7 +10,7 @@
 | P3 | 收费事实/合同 | P2 PASSED | PASSED（P3-A/B/C 全部通过，出口根 verify BUILD SUCCESS，20261229T033500Z） | 见小批次 / P3-C 提交待补录 |
 | P4 | 复算/调度 | P3 PASSED | PASSED（出口根 verify BUILD SUCCESS，20261229T165000Z） | 见小批次 / P4-E `0351282` |
 | P5 | 资金与准入 | P4 PASSED | PASSED（出口根 verify BUILD SUCCESS，20261229T210500Z；未验项见工作卡） | 见小批次 / P5-D `32b81fb` |
-| P6 | 兼容/最终交付 | P5 PASSED | NOT_STARTED（用户授权止于 05 阶段） | NOT_RUN / 无 |
+| P6 | 兼容/最终交付 | P5 PASSED | IN_PROGRESS（2026-12-29 用户授权「授权 P6 阶段开发」） | 进行中 / 无 |
 
 ## 小批次实际状态
 
@@ -39,12 +39,8 @@
 | P5-B | PASSED | [工作卡](work-cards/P5-B.md)；CaseWrite 6 + ClaimBinding 11 + EventWrite 1 语句迁移建案/绑定/补偿/重试；新用例 5 + dispute 全量 39 运行 0 失败 1 跳过；`reports/.../P5-B/20261229T183500Z/` | P5-01、P5-04 / 已提交 `a7da62c` |
 | P5-C | PASSED | [工作卡](work-cards/P5-C.md)；CaseWrite 增 16 + LegacyCase 7 语句迁移状态机/LEGACY 草稿与登记；新用例 5 + dispute 全量 44 运行 0 失败 1 跳过；`reports/.../P5-C/20261229T193000Z/` | P5-02 / 已提交 `6dd6f56` |
 | P5-D | PASSED | [工作卡](work-cards/P5-D.md)；CaseWrite 再增 19 + RecoveryMapper 11 语句迁移回执/到账/冲正/结案/差额额度/批量导入；新用例 4 + dispute 全量 48 运行 0 失败 1 跳过；`reports/.../P5-D/20261229T201500Z/` | P5-03 / 已提交 `32b81fb` |
-| P5-E | PASSED（含未验项） | [工作卡](work-cards/P5-E.md)；根 reactor `clean verify -Daudit.testcontainers=true` BUILD SUCCESS，416 运行 0 失败 12 跳过；`reports/.../P5-E/20261229T210500Z/` | P5-01～04 / 待提交 |
-| P5-B | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
-| P5-C | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
-| P5-D | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
-| P5-E | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
-| P6-A | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
+| P5-E | PASSED（含未验项） | [工作卡](work-cards/P5-E.md)；根 reactor `clean verify -Daudit.testcontainers=true` BUILD SUCCESS，416 运行 0 失败 12 跳过；`reports/.../P5-E/20261229T210500Z/` | P5-01～04 / 已提交 `0422b0d` |
+| P6-A | PASSED | [工作卡](work-cards/P6-A.md)；8 组 Mapper/XML（137 语句，全局唯一短名）迁移 legacy 合同/文档任务/费率附件/账单候选/单据/提取/收件箱；legacy-host 全量 211 运行 0 失败 8 跳过（含新增 `LegacyCompatMigrationTest` 4/4）；`reports/.../P6-A/20261229T085252Z/` | P6-01、P6-03 / 待提交（SHA 下次补录） |
 | P6-B | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
 | P6-C | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
 | P6-D | NOT_STARTED | 未建立实际工作卡 | NOT_RUN / 无 |
@@ -72,7 +68,9 @@
 - P5-D PASSED：`CaseWriteMapper` 再增 19 + `RecoveryMapper` 11 语句迁移回执/到账/冲正/结案/差额确认与额度/LEGACY 余额与批量导入（净额一致、唯一约束、整批原子性保持；`CaseRepository` 已无 JDBC 语句）；新用例 `CaseSettlementMigrationTest` 4/4 + dispute 全量 48 运行 0 失败 1 跳过；证据 `reports/.../P5-D/20261229T201500Z/`，本地提交 `32b81fb`。
 - P5-E PASSED（含未验项）：根 reactor `clean verify -Daudit.testcontainers=true` BUILD SUCCESS，12:40 min，合计 **416 运行 0 失败 0 错误 12 跳过**（legacy-host 207/8、document 43/1、identity 23/0、audit 89/2、dispute 48/1、gateway 6/0）；证据 `reports/.../P5-E/20261229T210500Z/`。
 - P5 全部完成（PASSED）：P5-A `3f0da28`、P5-B `a7da62c`、P5-C `6dd6f56`、P5-D `32b81fb`、P5-E 出口根 verify。未验项：真实 audit→dispute 双服务同栈端到端、真实 RabbitMQ 投递/确认与 Spring Batch 孤儿恢复、普通账号浏览器链路、隔离升级/回退演练、真实 500 票吞吐与并发压测（性能守卫默认跳过）。
-- 停止点：用户授权「完整授权04，05阶段开发…05阶段开发完成后停止」已执行完毕，**当前按授权停止**，不进入 P6（兼容/最终交付），不做 push/合并/tag/release/部署。等待新的阶段授权或整改上述未验项。
+- P5 停止点：用户授权「完整授权04，05阶段开发…05阶段开发完成后停止」已执行完毕，2026-12-29 曾按授权停止，不进入 P6；随后收到新授权。
+- 2026-12-29 用户授权「授权 P6 阶段开发」；base HEAD `0422b0d`，分支 `v3/mybatis-migration`；范围 P6-A～P6-E，不 push/合并/tag/release/部署真实实例。
+- P6-A PASSED：`DocumentInboxMapper` 5 + `ContractWriteMapper` 30 + `CandidateEvidenceMapper` 4 + `DocumentTaskMapper` 29 + `RateAttachmentMapper` 29 + `SourceDocumentMapper` 5 + `ExtractionMapper` 6 + `BillCandidateMapper` 18（共 126 新语句；legacy-host Mapper 总 137）迁移 legacy 合同状态机/候选页块 bytea/文档任务租约与队列函数/费率附件批量行与映射门槛/账单候选/单据/提取/收件箱；10 个业务类零 JDBC 残留；新用例 `LegacyCompatMigrationTest` 4/4 + legacy-host 全量 211 运行 0 失败 8 跳过（含 `CaseReadModelParityTest` 通过，Mapper 短名全局唯一无 Ambiguity）；证据 `reports/.../P6-A/20261229T085252Z/`；下一步 P6-B。
 
 
 ## 历史规划检查（保留）

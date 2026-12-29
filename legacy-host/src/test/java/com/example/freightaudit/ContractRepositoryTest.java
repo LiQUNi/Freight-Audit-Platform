@@ -33,7 +33,8 @@ class ContractRepositoryTest {
                     var jdbc=new JdbcTemplate(scoped);
                     var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
                     var transactions=new TenantTransactions(new DataSourceTransactionManager(scoped),TestMappers.tenants(scoped),access);
-                    var repository=new ContractRepository(jdbc,transactions,TestMappers.contracts(scoped),new com.example.freightaudit.contract.CandidateEvidence(jdbc,transactions,null,null,false));
+                    var m=TestMappers.legacy(scoped);
+                    var repository=new ContractRepository(m.contractWrites(),m.rateAttachments(),transactions,TestMappers.contracts(scoped),new com.example.freightaudit.contract.CandidateEvidence(m.candidateEvidence(),transactions,null,null,false),null);
                     assertThrows(org.springframework.security.access.AccessDeniedException.class,()->repository.list(null));
                     login("alice");var alice=access.current();
                     byte[] source="%PDF-synthetic-storage".getBytes(java.nio.charset.StandardCharsets.UTF_8);

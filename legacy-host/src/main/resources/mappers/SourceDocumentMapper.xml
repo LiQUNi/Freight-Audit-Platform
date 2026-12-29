@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.ingestion.mapper.SourceDocumentMapper">
+
+  <sql id="documentColumns">id,kind,sha256,media_type,filename,byte_size</sql>
+
+  <select id="documentList" resultType="java.util.LinkedHashMap">
+    select <include refid="documentColumns"/> from source_document where space=#{space} order by created_at desc,id limit #{limit} offset #{offset}
+  </select>
+
+  <select id="documentGet" resultType="java.util.LinkedHashMap">
+    select <include refid="documentColumns"/> from source_document where space=#{space} and id=#{id}
+  </select>
+
+  <select id="documentForExtraction" resultType="java.util.LinkedHashMap">
+    select <include refid="documentColumns"/> from source_document where space=#{space} and extraction_id=#{id}
+  </select>
+
+  <select id="documentForCandidate" resultType="java.util.LinkedHashMap">
+    select <include refid="documentColumns"/> from source_document where space=#{space} and candidate_id=#{id}
+  </select>
+
+  <select id="documentContent" resultType="java.util.LinkedHashMap">
+    select coalesce(d.content,e.raw_bytes,c.source_bytes) as content from source_document d
+    left join extraction e on e.space=d.space and e.id=d.extraction_id
+    left join tariff_candidate c on c.space=d.space and c.id=d.candidate_id
+    where d.space=#{space} and d.id=#{id}
+  </select>
+</mapper>

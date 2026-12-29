@@ -46,7 +46,7 @@ class BillStatementImportTest {
         var runtimePool=new HikariDataSource(runtime);var scoped=new TenantDataSource(runtimePool);
         var jdbc=new JdbcTemplate(scoped);var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
         var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),TestMappers.tenants(scoped),access);
-        var relations=new ParcelRelationRepository(jdbc,tx);var bills=new BillCandidateRepository(jdbc,tx);
+        var relations=new ParcelRelationRepository(jdbc,tx);var bills=new BillCandidateRepository(TestMappers.legacy(scoped).billCandidates(),tx);
         var statements=new BillStatementImportService(relations,bills,access,new DocumentParser());
         return new Scope(owner,access,jdbc,bills,statements);
     }

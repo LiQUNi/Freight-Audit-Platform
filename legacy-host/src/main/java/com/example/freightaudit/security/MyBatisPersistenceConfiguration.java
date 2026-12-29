@@ -18,7 +18,8 @@ import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
  */
 @org.springframework.context.annotation.Configuration(proxyBeanMethods = false)
 @MapperScan(basePackages = {"com.example.freightaudit.dispute.mapper", "com.example.freightaudit.contract.mapper",
-        "com.example.freightaudit.security.mapper"},
+        "com.example.freightaudit.security.mapper", "com.example.freightaudit.authority.mapper",
+        "com.example.freightaudit.ingestion.mapper", "com.example.freightaudit.reconciliation.mapper"},
         sqlSessionTemplateRef = "sqlSessionTemplate")
 public class MyBatisPersistenceConfiguration {
     /** Explicit mapper locations; no component scan of repositories or second business DataSource. */

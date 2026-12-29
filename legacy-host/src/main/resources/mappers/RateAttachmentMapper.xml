@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.freightaudit.contract.mapper.RateAttachmentMapper">
+
+  <select id="rateVersionStatus" resultType="java.lang.String">
+    select status from tariff_version where space=#{space} and id=#{version}
+  </select>
+
+  <select id="rateCompleted" resultType="java.util.LinkedHashMap">
+    select a.id,a.filename,a.byte_size,a.sheets::text as sheets,a.row_count,a.diagnostic,a.uploaded_by,a.created_at,
+     l.version_id,l.content_sha256
+    from tariff_rate_attachment a join tariff_version_attachment l on l.space=a.space and l.attachment_id=a.id
+    where l.space=#{space} and l.version_id=#{version} and l.content_sha256=#{sha256} and a.diagnostic=''
+  </select>
+
+  <select id="rateSourceId" resultType="java.util.UUID">
+    select id from source_document where space=#{space} and kind='RATE_ATTACHMENT' and sha256=#{sha256} and content is not null
+  </select>
+
+  <insert id="rateInsertSource">
+    insert into source_document(id,space,kind,sha256,media_type,filename,byte_size,uploaded_by,content)
+    values(#{id},#{space},'RATE_ATTACHMENT',#{sha256},#{mediaType},#{filename},#{size},#{actor},#{content})
+  </insert>
+
+  <insert id="rateInsertAttachment">
+    insert into tariff_rate_attachment(id,space,source_document_id,sha256,filename,byte_size,uploaded_by)
+    values(#{id},#{space},#{source},#{sha256},#{filename},#{size},#{actor})
+  </insert>
+
+  <insert id="rateAttach">
+    insert into tariff_version_attachment(space,version_id,attachment_id,content_sha256) values(#{space},#{version},#{attachment},#{sha256})
+    on conflict(space,version_id,attachment_id) do nothing
+  </insert>
+
+  <insert id="rateInsertRows">
+    insert into tariff_rate_row(space,attachment_id,sheet_index,row_no,cells) values
+    <foreach collection="rows" item="r" separator=",">
+      (#{r.space},#{r.attachment},#{r.sheet},#{r.row},#{r.cells}::jsonb)
+    </foreach>
+  </insert>
+
+  <update id="rateFinish">
+    update tariff_rate_attachment set sheets=#{sheets}::jsonb,row_count=#{rows},diagnostic=''
+    where space=#{space} and id=#{attachment} and diagnostic='INCOMPLETE'
+  </update>
+
+  <update id="rateFail">
+    update tariff_rate_attachment set diagnostic=#{reason} where space=#{space} and id=#{attachment} and diagnostic='INCOMPLETE'
+  </update>
+
+  <select id="rateSummary" resultType="java.util.LinkedHashMap">
+    select a.id,l.version_id,a.filename,a.byte_size,a.sheets::text as sheets,a.row_count,a.diagnostic,a.uploaded_by,a.created_at,
+     a.sha256,a.source_document_id
+    from tariff_rate_attachment a left join tariff_version_attachment l on l.space=a.space and l.attachment_id=a.id
+    where a.space=#{space} and a.id=#{attachment}
+  </select>
+
+  <select id="rateList" resultType="java.util.LinkedHashMap">
+    select a.id,l.version_id,a.filename,a.byte_size,a.sheets::text as sheets,a.row_count,a.diagnostic,a.uploaded_by,a.created_at,
+     a.sha256,a.source_document_id
+    from tariff_rate_attachment a join tariff_version_attachment l on l.space=a.space and l.attachment_id=a.id
+    where l.space=#{space} and l.version_id=#{version} order by a.created_at,a.id
+  </select>
+
+  <select id="rateMappings" resultType="java.util.LinkedHashMap">
+    select field,sheet_index,row_no,col_no,raw_text,value_text,confirmed_by,created_at
+    from tariff_rate_mapping where space=#{space} and attachment_id=#{attachment} order by field
+  </select>
+
+  <select id="rateAttachments" resultType="java.util.LinkedHashMap">
+    select attachment_id,content_sha256,created_at from tariff_version_attachment
+    where space=#{space} and version_id=#{version} order by created_at,attachment_id
+  </select>
+
+  <select id="rateVersionOf" resultType="java.util.LinkedHashMap">
+    select l.version_id,v.status,v.terms::text as terms from tariff_version_attachment l
+    join tariff_version v on v.space=l.space and v.id=l.version_id
+    where l.space=#{space} and l.attachment_id=#{attachment}
+  </select>
+
+  <select id="rateAttachmentIdForContent" resultType="java.util.UUID">
+    select attachment_id from tariff_version_attachment where space=#{space} and version_id=#{version} and content_sha256=#{sha256}
+  </select>
+
+  <insert id="rateUpsertMapping">
+    insert into tariff_rate_mapping(space,attachment_id,field,sheet_index,row_no,col_no,raw_text,value_text,confirmed_by)
+    values(#{space},#{attachment},#{field},#{sheet},#{rowNo},#{column},#{raw},#{value},#{actor})
+    on conflict(space,attachment_id,field) do update set sheet_index=excluded.sheet_index,row_no=excluded.row_no,
+     col_no=excluded.col_no,raw_text=excluded.raw_text,value_text=excluded.value_text,
+     confirmed_by=excluded.confirmed_by,created_at=now()
+  </insert>
+
+  <select id="rateAttachmentStatus" resultType="java.util.LinkedHashMap">
+    select v.status from tariff_version_attachment l
+    join tariff_version v on v.space=l.space and v.id=l.version_id
+    where l.space=#{space} and l.attachment_id=#{attachment}
+  </select>
+
+  <delete id="rateDeleteMapping">
+    delete from tariff_rate_mapping where space=#{space} and attachment_id=#{attachment} and field=#{field}
+  </delete>
+
+  <select id="rateSourceDocument" resultType="java.util.UUID">
+    select source_document_id from tariff_rate_attachment where space=#{space} and id=#{attachment}
+  </select>
+
+  <select id="rateConsistentAttachmentCount" resultType="int">
+    select count(*) from tariff_version_attachment l join tariff_rate_attachment a
+     on a.space=l.space and a.id=l.attachment_id
+    where l.space=#{space} and l.version_id=#{version} and a.diagnostic=''
+  </select>
+
+  <select id="rateConsistentMappings" resultType="java.util.LinkedHashMap">
+    select m.field,m.value_text,m.raw_text from tariff_rate_mapping m
+    join tariff_version_attachment l on l.space=m.space and l.attachment_id=m.attachment_id
+    join tariff_rate_attachment a on a.space=l.space and a.id=l.attachment_id
+    where m.space=#{space} and l.version_id=#{version} and a.diagnostic='' order by m.field,m.attachment_id
+  </select>
+
+  <select id="rateAttachmentIds" resultType="java.util.LinkedHashMap">
+    select attachment_id from tariff_version_attachment where space=#{space} and version_id=#{version}
+  </select>
+
+  <select id="rateVersionMappings" resultType="java.util.LinkedHashMap">
+    select m.field,m.value_text,m.raw_text from tariff_rate_mapping m
+    join tariff_version_attachment l on l.space=m.space and l.attachment_id=m.attachment_id
+    where m.space=#{space} and l.version_id=#{version} order by m.field,m.attachment_id
+  </select>
+
+  <select id="rateRowsHeader" resultType="java.util.LinkedHashMap">
+    select sheets::text as sheets,row_count,diagnostic from tariff_rate_attachment where space=#{space} and id=#{attachment}
+  </select>
+
+  <select id="rateRowCount" resultType="int">
+    select count(*) from tariff_rate_row where space=#{space} and attachment_id=#{attachment} and sheet_index=#{sheet}
+  </select>
+
+  <select id="rateRows" resultType="java.util.LinkedHashMap">
+    select row_no,cells::text as cells from tariff_rate_row
+    where space=#{space} and attachment_id=#{attachment} and sheet_index=#{sheet} order by row_no limit #{limit} offset #{offset}
+  </select>
+
+  <select id="rateMappingVersion" resultType="java.util.LinkedHashMap">
+    select l.version_id,a.diagnostic,v.status,v.terms::text as terms
+    from tariff_version_attachment l
+    join tariff_rate_attachment a on a.space=l.space and a.id=l.attachment_id
+    join tariff_version v on v.space=l.space and v.id=l.version_id
+    where l.space=#{space} and l.attachment_id=#{attachment}
+  </select>
+
+  <select id="rateCells" resultType="java.util.LinkedHashMap">
+    select cells::text as cells from tariff_rate_row where space=#{space} and attachment_id=#{attachment} and sheet_index=#{sheet} and row_no=#{rowNo}
+  </select>
+
+  <insert id="rateEvent">
+    insert into audit_event(actor,action,resource_id,detail,space) values(#{actor},#{action},#{resourceId},#{detail}::jsonb,#{space})
+  </insert>
+</mapper>

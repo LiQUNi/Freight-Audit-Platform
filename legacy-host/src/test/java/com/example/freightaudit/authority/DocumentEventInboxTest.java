@@ -28,7 +28,12 @@ class DocumentEventInboxTest {
         PG.start();
         Flyway.configure().dataSource(PG.getJdbcUrl(),PG.getUsername(),PG.getPassword()).load().migrate();
         jdbc=new JdbcTemplate(new DriverManagerDataSource(PG.getJdbcUrl(),PG.getUsername(),PG.getPassword()));
-        inbox=new DocumentEventInbox(jdbc,SECRET);
+        try{
+            var dataSource=new DriverManagerDataSource(PG.getJdbcUrl(),PG.getUsername(),PG.getPassword());
+            var template=new org.mybatis.spring.SqlSessionTemplate(
+                com.example.freightaudit.security.MyBatisPersistenceConfiguration.sessionFactory(dataSource));
+            inbox=new DocumentEventInbox(template.getMapper(com.example.freightaudit.authority.mapper.DocumentInboxMapper.class),SECRET);
+        }catch(Exception failure){throw new IllegalStateException(failure);}
     }
 
     @Test void signedEventIsConsumedOnceAndMapped() {

@@ -69,7 +69,8 @@ class ContractEvidenceTest {
                 try(var runtime=pool(pg,"evidence_runtime",password);var scoped=new TenantDataSource(runtime)){
                     var jdbc=new JdbcTemplate(scoped);var access=new TenantAccess(com.example.freightaudit.support.EmbeddedIdentityDirectory.of(jdbc));
                     var tx=new TenantTransactions(new DataSourceTransactionManager(scoped),TestMappers.tenants(scoped),access);
-                    var repo=new ContractRepository(jdbc,tx,TestMappers.contracts(scoped),new com.example.freightaudit.contract.CandidateEvidence(jdbc,tx,null,null,false));login("alice");var alice=access.current();
+                    var m=TestMappers.legacy(scoped);
+                    var repo=new ContractRepository(m.contractWrites(),m.rateAttachments(),tx,TestMappers.contracts(scoped),new com.example.freightaudit.contract.CandidateEvidence(m.candidateEvidence(),tx,null,null,false),null);login("alice");var alice=access.current();
                     byte[] pdf=evidencePdf();UUID candidate;
                     try(var parsed=new DocumentParser().parse(pdf)){
                         assertEquals("READY",parsed.status);
