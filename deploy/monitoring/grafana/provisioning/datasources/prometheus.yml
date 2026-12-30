@@ -1,0 +1,15 @@
+# V4-Monitoring Stage 03：Grafana 数据源（provisioning）。
+# UID 固定，Dashboard JSON 直接按该 UID 引用，避免重建后数据源漂移。
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: freight-audit-prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 15s
+      httpMethod: POST

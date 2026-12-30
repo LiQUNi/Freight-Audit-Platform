@@ -1,0 +1,634 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "1. Task Overview",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Completed tasks / rate (5m)",
+      "description": "PromQL: sum(rate(audit_reconciliation_task_duration_seconds_count{outcome=\"completed\"}[5m]))。口径：任务端到端终止为 completed 的次数速率；Counter 使用 rate()，不是累计值。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 4, "w": 5, "x": 0, "y": 1 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(audit_reconciliation_task_duration_seconds_count{outcome=\"completed\"}[5m]))",
+          "legendFormat": "completed/s",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "reqps", "decimals": 3 }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "textMode": "auto" }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Failed tasks / rate (5m)",
+      "description": "PromQL: sum(rate(audit_reconciliation_task_duration_seconds_count{outcome=\"failed\"}[5m]))。口径：任务终态为 failed 的次数速率（cancelled 不计入 failed）。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 4, "w": 5, "x": 5, "y": 1 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(audit_reconciliation_task_duration_seconds_count{outcome=\"failed\"}[5m]))",
+          "legendFormat": "failed/s",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "reqps", "decimals": 3 }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "textMode": "auto" }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Running tasks (process-local)",
+      "description": "PromQL: sum(audit_reconciliation_active)。口径：本进程正在执行的调度数；多实例时必须 sum。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 4, "w": 4, "x": 10, "y": 1 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(audit_reconciliation_active)",
+          "legendFormat": "active",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "textMode": "auto" }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Pending dispatch (READY)",
+      "description": "PromQL: sum(audit_reconciliation_dispatch_ready)。口径：数据库 reconciliation_dispatch.state='READY' 的调度数（等待执行）；Gauge 为单实例数据库快照，多实例取 max/sum 需按部署方式明确。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 4, "w": 4, "x": 14, "y": 1 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(audit_reconciliation_dispatch_ready)",
+          "legendFormat": "ready",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "textMode": "auto" }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Success ratio (dashboard range)",
+      "description": "窗口=$__range（Dashboard 时间范围）；分母=completed+failed+cancelled 的 increase 之和。无任务时分子分母同为 0，结果为 NaN/No data，不伪造 0 或 100%。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 1 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(audit_reconciliation_task_duration_seconds_count{outcome=\"completed\"}[$__range])) / (sum(increase(audit_reconciliation_task_duration_seconds_count{outcome=\"completed\"}[$__range])) + sum(increase(audit_reconciliation_task_duration_seconds_count{outcome=\"failed\"}[$__range])) + sum(increase(audit_reconciliation_task_duration_seconds_count{outcome=\"cancelled\"}[$__range])))",
+          "legendFormat": "completed / all terminal",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "percentunit", "decimals": 3, "min": 0, "max": 1 }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "textMode": "auto" }
+    },
+    {
+      "id": 7,
+      "type": "row",
+      "title": "2. Task Performance",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 5 },
+      "panels": []
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "End-to-end duration P50 / P95 / P99",
+      "description": "数据来源 audit_reconciliation_task_duration_seconds_bucket（应用侧 percentiles-histogram + sla 边界）。窗口 5m，按 le 聚合后 histogram_quantile。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 6 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(audit_reconciliation_task_duration_seconds_bucket[5m])))",
+          "legendFormat": "p50",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(audit_reconciliation_task_duration_seconds_bucket[5m])))",
+          "legendFormat": "p95",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(audit_reconciliation_task_duration_seconds_bucket[5m])))",
+          "legendFormat": "p99",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s", "decimals": 3, "custom": { "drawStyle": "line", "lineInterpolation": "linear", "fillOpacity": 10, "showPoints": "never" } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Execution-attempt duration P50 / P95 / P99",
+      "description": "数据来源 audit_reconciliation_run_duration_seconds_bucket：单次执行尝试（dispatch 领取→finish）；重试每次单独记录。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 6 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(audit_reconciliation_run_duration_seconds_bucket[5m])))",
+          "legendFormat": "p50",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(audit_reconciliation_run_duration_seconds_bucket[5m])))",
+          "legendFormat": "p95",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(audit_reconciliation_run_duration_seconds_bucket[5m])))",
+          "legendFormat": "p99",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s", "decimals": 3, "custom": { "drawStyle": "line", "lineInterpolation": "linear", "fillOpacity": 10, "showPoints": "never" } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Batch (chunk) duration P50 / P95 / P99",
+      "description": "数据来源 audit_reconciliation_chunk_duration_seconds_bucket：单个 500 票块事务（含 checkpoint 提交）。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 14 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(audit_reconciliation_chunk_duration_seconds_bucket[5m])))",
+          "legendFormat": "p50",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(audit_reconciliation_chunk_duration_seconds_bucket[5m])))",
+          "legendFormat": "p95",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(audit_reconciliation_chunk_duration_seconds_bucket[5m])))",
+          "legendFormat": "p99",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s", "decimals": 3, "custom": { "drawStyle": "line", "lineInterpolation": "linear", "fillOpacity": 10, "showPoints": "never" } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Processed items throughput (shipments/s)",
+      "description": "PromQL: sum(rate(audit_reconciliation_chunk_items_sum[5m]))。口径：已提交块累计票数（DistributionSummary 的 _sum）的每秒速率。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 14 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(audit_reconciliation_chunk_items_sum[5m]))",
+          "legendFormat": "shipments/s",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (outcome) (rate(audit_reconciliation_chunk_outcome_total[5m]))",
+          "legendFormat": "chunk {{outcome}}/s",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 3, "custom": { "drawStyle": "line", "lineInterpolation": "linear", "fillOpacity": 10, "showPoints": "never" } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } }
+    },
+    {
+      "id": 12,
+      "type": "row",
+      "title": "3. RabbitMQ",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 22 },
+      "panels": []
+    },
+    {
+      "id": 13,
+      "type": "stat",
+      "title": "Ready messages (broker)",
+      "description": "PromQL: sum(rabbitmq_queue_messages_ready)。数据来源 Broker prometheus 插件（job=rabbitmq）；Broker 默认 return_per_object_metrics=false，只有聚合值，无 queue 标签。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 23 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rabbitmq_queue_messages_ready)",
+          "legendFormat": "ready",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "textMode": "auto" }
+    },
+    {
+      "id": 14,
+      "type": "stat",
+      "title": "Unacked messages (broker)",
+      "description": "PromQL: sum(rabbitmq_queue_messages_unacked)。已投递未确认；持续增长通常意味着消费者卡住或预取过大。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 4, "w": 4, "x": 4, "y": 23 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rabbitmq_queue_messages_unacked)",
+          "legendFormat": "unacked",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "textMode": "auto" }
+    },
+    {
+      "id": 15,
+      "type": "stat",
+      "title": "Consumers (broker)",
+      "description": "PromQL: sum(rabbitmq_queue_consumers)。为 0 且 Ready 增长表示消费者未启动或掉线。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 23 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rabbitmq_queue_consumers)",
+          "legendFormat": "consumers",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "thresholds": { "mode": "absolute", "steps": [{ "color": "red", "value": null }, { "color": "green", "value": 1 }] } }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "textMode": "auto" }
+    },
+    {
+      "id": 16,
+      "type": "stat",
+      "title": "App-side queue depth",
+      "description": "PromQL: sum(audit_reconciliation_queue_depth)。应用每 30s 通过 RabbitAdmin.getQueueInfo 采集；-1 表示当前模式未观测（db 模式），不代表 0 条。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 23 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(audit_reconciliation_queue_depth)",
+          "legendFormat": "queue depth",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "textMode": "auto" }
+    },
+    {
+      "id": 17,
+      "type": "stat",
+      "title": "App-side queue age",
+      "description": "PromQL: sum(audit_reconciliation_queue_age_seconds)。Broker 队列观测年龄（不是 outbox 年龄；outbox 年龄见 Row 4）。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 23 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(audit_reconciliation_queue_age_seconds)",
+          "legendFormat": "queue age",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s", "decimals": 1 }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "textMode": "auto" }
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Publish / consume rate",
+      "description": "A=应用发布确认率 sum(rate(audit_reconciliation_publish_total{outcome=\"confirmed\"}[5m]))；B=应用消费成功率 sum(rate(audit_reconciliation_consume_total{outcome=\"success\"}[5m]))；C=Broker 全局 ack 速率。三者口径不同，不可相互替代。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 27 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(audit_reconciliation_publish_total{outcome=\"confirmed\"}[5m]))",
+          "legendFormat": "publish confirmed/s",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(audit_reconciliation_consume_total{outcome=\"success\"}[5m]))",
+          "legendFormat": "consume success/s",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rate(rabbitmq_global_messages_acknowledged_total[5m]))",
+          "legendFormat": "broker acked/s",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "reqps", "decimals": 3, "custom": { "drawStyle": "line", "lineInterpolation": "linear", "fillOpacity": 10, "showPoints": "never" } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } }
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "Publish → consume-start delay P50 / P95",
+      "description": "数据来源 audit_reconciliation_message_delay_seconds_bucket：发布端 MessageProperties.timestamp → 消费者开始处理。无时间戳的消息不记录。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 27 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(audit_reconciliation_message_delay_seconds_bucket[5m])))",
+          "legendFormat": "p50",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(audit_reconciliation_message_delay_seconds_bucket[5m])))",
+          "legendFormat": "p95",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s", "decimals": 3, "custom": { "drawStyle": "line", "lineInterpolation": "linear", "fillOpacity": 10, "showPoints": "never" } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } }
+    },
+    {
+      "id": 20,
+      "type": "row",
+      "title": "4. Outbox",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 35 },
+      "panels": []
+    },
+    {
+      "id": 21,
+      "type": "stat",
+      "title": "Outbox pending",
+      "description": "PromQL: sum(audit_reconciliation_outbox_pending)。口径：status in ('PENDING','SENDING') 的消息数，每 5s 由 Poller 刷新。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 36 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(audit_reconciliation_outbox_pending)",
+          "legendFormat": "pending",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "textMode": "auto" }
+    },
+    {
+      "id": 22,
+      "type": "stat",
+      "title": "Outbox oldest pending age",
+      "description": "PromQL: sum(audit_reconciliation_outbox_oldest_age_seconds)。now - min(created_at)（待发送最老记录）；不是 Broker 排队时间。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 4, "w": 5, "x": 4, "y": 36 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(audit_reconciliation_outbox_oldest_age_seconds)",
+          "legendFormat": "oldest age",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s", "decimals": 1 }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "textMode": "auto" }
+    },
+    {
+      "id": 23,
+      "type": "stat",
+      "title": "Outbox dead",
+      "description": "PromQL: sum(audit_reconciliation_outbox_dead)。status='DEAD' 的消息数；与 dispatch DEAD 同源但统计对象不同。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 4, "w": 4, "x": 9, "y": 36 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(audit_reconciliation_outbox_dead)",
+          "legendFormat": "outbox dead",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "textMode": "auto" }
+    },
+    {
+      "id": 24,
+      "type": "stat",
+      "title": "Dispatch dead",
+      "description": "PromQL: sum(audit_reconciliation_dispatch_dead)。数据库 reconciliation_dispatch.state='DEAD' 的调度数。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 4, "w": 5, "x": 13, "y": 36 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(audit_reconciliation_dispatch_dead)",
+          "legendFormat": "dispatch dead",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "textMode": "auto" }
+    },
+    {
+      "id": 25,
+      "type": "stat",
+      "title": "Outbox retry rate (5m)",
+      "description": "PromQL: sum by (reason_class) (rate(audit_reconciliation_outbox_retry_total[5m]))。reason_class 仅 broker_unavailable / confirm_failed。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 36 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (reason_class) (rate(audit_reconciliation_outbox_retry_total[5m]))",
+          "legendFormat": "{{reason_class}}/s",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "reqps", "decimals": 3 }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "textMode": "auto" }
+    },
+    {
+      "id": 26,
+      "type": "timeseries",
+      "title": "Publish result rate (confirmed / unconfirmed / failed)",
+      "description": "PromQL: sum by (outcome) (rate(audit_reconciliation_publish_total[5m]))。仅在 Publisher Confirm/Return 结果后计数，不在 send() 后立即记成功。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 40 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (outcome) (rate(audit_reconciliation_publish_total[5m]))",
+          "legendFormat": "{{outcome}}/s",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "reqps", "decimals": 3, "custom": { "drawStyle": "line", "lineInterpolation": "linear", "fillOpacity": 10, "showPoints": "never" } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } }
+    },
+    {
+      "id": 27,
+      "type": "timeseries",
+      "title": "Broker confirm result rate (ack / nack / timeout)",
+      "description": "PromQL: sum by (outcome) (rate(audit_reconciliation_confirm_total[5m]))；另附 mandatory return 速率（routing 失败）。",
+      "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 40 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (outcome) (rate(audit_reconciliation_confirm_total[5m]))",
+          "legendFormat": "confirm {{outcome}}/s",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(audit_reconciliation_return_total[5m]))",
+          "legendFormat": "mandatory return/s",
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "datasource": { "type": "prometheus", "uid": "freight-audit-prometheus" }
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "reqps", "decimals": 3, "custom": { "drawStyle": "line", "lineInterpolation": "linear", "fillOpacity": 10, "showPoints": "never" } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } }
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": ["freight-audit", "async-task", "v4-monitoring"],
+  "templating": { "list": [] },
+  "time": { "from": "now-6h", "to": "now" },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "Freight Audit Platform — Async Task Monitoring",
+  "uid": "freight-audit-async-tasks",
+  "version": 1,
+  "weekStart": ""
+}

@@ -31,6 +31,39 @@ services:
       timeout: 5s
       retries: 20
 
+  # 数据源与 Dashboard 由 provisioning 自动装载，容器重建后无需手工配置。
+  # 管理口令默认 admin（仅本地 127.0.0.1 访问）；本地以外使用必须用 GRAFANA_ADMIN_PASSWORD 覆盖。
+  grafana:
+    image: grafana/grafana:12.2.0
+    labels: *monitoring-labels
+    networks: *monitoring-net
+    restart: unless-stopped
+    depends_on:
+      prometheus: {condition: service_healthy}
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      # 只读匿名访问仅用于本地看板截图/演示；编辑仍需管理员。
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/freight-audit-async-tasks.json
+    ports: ["127.0.0.1:${MONITORING_GRAFANA_PORT:-13000}:3000"]
+    volumes:
+      - ./deploy/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - monitoring-grafana-data:/var/lib/grafana
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:3000/api/health >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
 networks:
   v3:
     external: true
@@ -38,3 +71,4 @@ networks:
 
 volumes:
   monitoring-prometheus-data:
+  monitoring-grafana-data:
