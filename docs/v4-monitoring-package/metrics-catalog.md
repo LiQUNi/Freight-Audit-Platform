@@ -46,6 +46,18 @@
 | `audit_reconciliation_queue_age_seconds` | Gauge | 秒 | `queueObserved` | 无 | Broker 队列观测年龄；不再被 outbox 年龄覆盖（Stage 01 拆分） |
 | `audit_reconciliation_lease_lost_total` | Counter | 次 | `ParcelRelationImportService` | `stage=execution` | 租约/fencing 失效 |
 
+## RabbitMQ Broker（Stage 02 接入）
+
+| 指标名称 | 类型 | 单位 | 来源 | 标签 | 口径 |
+|---|---|---|---|---|---|
+| `rabbitmq_queue_messages_ready` | Gauge | 条 | `rabbitmq:15692/metrics`（`rabbitmq_prometheus` 插件） | 仅聚合（默认 `return_per_object_metrics=false`，无 `queue` 标签） | 队列中可立即投递的消息 |
+| `rabbitmq_queue_messages_unacked` | Gauge | 条 | 同上 | 同上 | 已投递未确认消息 |
+| `rabbitmq_queue_messages` | Gauge | 条 | 同上 | 同上 | ready + unacked |
+| `rabbitmq_queue_consumers` | Gauge | 个 | 同上 | 同上 | 队列消费者数 |
+| `rabbitmq_queues_declared_total` / `rabbitmq_connections_opened_total` | Counter | 次 | 同上 | 同上 | 队列/连接生命周期计数 |
+
+抓取拓扑与限制见 [Stage 02 报告](evidence/02-report.md)：`gateway` 无 prometheus 端点、`legacy-host` 需 ADMIN 鉴权，二者未纳入；`queue_depth`/`queue_age_seconds` 为应用侧 Gauge（仅 `rabbit` 模式有样本，验证见报告 §3）。
+
 ## 既有指标（Stage 01 未改动，仅登记）
 
 | 指标 | 类型 | 位置 | 说明 |
