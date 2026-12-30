@@ -74,6 +74,12 @@
     select status,input_revision_id,lease_expires_at&gt;clock_timestamp() as live from audit_run where space=#{space} and id=#{run}
   </select>
 
+  <!-- Stage 01：任务端到端耗时只读快照；不返回租户行，不参与业务写入。 -->
+  <select id="runOutcome" resultType="java.util.LinkedHashMap">
+    select status,(extract(epoch from (finished_at-created_at))*1000)::bigint as duration_ms
+    from audit_run where space=#{space} and id=#{run} and finished_at is not null
+  </select>
+
   <update id="markDispatch" flushCache="true">
     update reconciliation_dispatch set state=#{target},claim_owner=null,claim_until=null,
      available_at=clock_timestamp()+interval '5 seconds',updated_at=now(),last_error_code=#{errorCode,jdbcType=VARCHAR}

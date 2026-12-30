@@ -59,6 +59,13 @@ public class ReconciliationDispatchRepository {
     public Map<String,Object> claim(String owner){
         return dispatches.claim(owner);
     }
+    /**
+     * 任务终态的真实数据库时间（只读，事务外调用）：仅当 finished_at 非空返回 duration_ms。
+     * 用于把任务端到端耗时与单次执行尝试耗时区分开，不参与任何业务写入。
+     */
+    public Map<String,Object> runOutcome(String space,UUID run){
+        return tx.recovery(space,()->dispatches.runOutcome(space,run));
+    }
     public Map<String,Object> claimed(String space,UUID id,String owner){
         return tx.recovery(space,()->dispatches.claimed(space,id,owner));
     }

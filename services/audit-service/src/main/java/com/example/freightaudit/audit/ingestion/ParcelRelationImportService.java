@@ -263,6 +263,7 @@ public class ParcelRelationImportService {
         int offset=((Number)claim.get("offset")).intValue(),total=((Number)claim.get("total")).intValue();
         var previousTerms=runTerms.get();
         runTerms.set(new HashMap<>());
+        boolean chunkOpen=false;
         try{
             int chunks=0;
             while(true){
@@ -270,6 +271,7 @@ public class ParcelRelationImportService {
                 // Hold outside the chunk transaction so a second worker can contend for an expired lease.
                 if(chunks==0)failpoint.hold("HOLD_IN_CHUNK");
                 long chunkStarted=System.nanoTime();
+                chunkOpen=true;
                 var step=relations.inExecution(tenant,leaseSeconds,()->{
                     relations.lockInput(tenant,input);
                     var locked=relations.lockRun(tenant,run);
@@ -290,7 +292,12 @@ public class ParcelRelationImportService {
                     if(relations.commitChunk(tenant,run,token,owner,next,next,leaseSeconds)!=1)throw new FencingLost();
                     return new Step(false,next,done);
                 });
-                if(metrics!=null)metrics.chunkDuration(TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-chunkStarted));
+                chunkOpen=false;
+                if(metrics!=null){
+                    metrics.chunkDuration(TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-chunkStarted));
+                    if(step.cancelled())metrics.chunkCancelled();
+                    else metrics.chunkCommitted(step.offset()-from);
+                }
                 chunks++;
                 failpoint.halt("HALT_AFTER_CHUNK_"+chunks);
                 if(step.cancelled())return;
@@ -327,12 +334,14 @@ public class ParcelRelationImportService {
                 return null;
             });
         }catch(FencingLost lost){
-            if(metrics!=null)metrics.leaseLost(run);
+            if(metrics!=null){if(chunkOpen)metrics.chunkFailed();metrics.leaseLost(run);}
             throw new ExecutionLostException();
         }catch(com.example.freightaudit.audit.security.AccessDeniedException denied){
+            if(metrics!=null&&chunkOpen)metrics.chunkFailed();
             relations.failRevokedRun(tenant,run,token,owner);
             throw denied;
         }catch(RuntimeException failure){
+            if(metrics!=null&&chunkOpen)metrics.chunkFailed();
             String reason=classify(failure);
             int[] marked=new int[1];
             final int checkpoint=offset;

@@ -42,7 +42,7 @@ public class ReconciliationOutboxRepository {
         String raw=outboxes.metrics();
         var json=com.example.freightaudit.audit.Json.parse(raw);
         metrics.databaseSnapshot(json.path("outboxPending").asLong(0),json.path("outboxDead").asLong(0),
-            json.path("dispatchReady").asLong(0),json.path("dispatchDead").asLong(0),
-            json.path("oldestPendingAgeSeconds").asDouble(0));
+            json.path("dispatchReady").asLong(0),json.path("dispatchClaimed").asLong(0),
+            json.path("dispatchDead").asLong(0),json.path("oldestPendingAgeSeconds").asDouble(0));
     }
 }
