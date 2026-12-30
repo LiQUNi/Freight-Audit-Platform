@@ -73,4 +73,4 @@
 - `outcome`/`reason_class`/`stage` 均为有限枚举；未知原因归入既有枚举，不新增标签值。
 - Gauge 为**单实例视角**：数据库快照由各实例自己的 Poller 刷新，Prometheus 侧需 `sum`/`max` 明确聚合；`active` 系列是进程本地值，必须按 instance 聚合。
 - Counter 语义遵循 Prometheus 重启 reset（不手工补偿、不写负值）。
-- histogram/summary 未自定义 bucket；Stage 02 如需分位数将由 Prometheus `histogram_quantile`/summary 直接计算。
+- histogram/summary：Stage 03 起 audit 的 `task.duration`/`run.duration`/`chunk.duration`/`message.delay` 已开启 `percentiles-histogram`（产生 `_bucket`，Prometheus 名称如 `audit_reconciliation_task_duration_seconds_bucket`）；task/run 桶上界到 1800 s，其余按默认上界（30 s）。分位数由 `histogram_quantile` 计算，不使用客户端分位数。
