@@ -7,8 +7,9 @@
 - 2026-12-30 用户原文：“阅读v4-monitoring-package，现完整授权阶段00与阶段01，完成阶段00后自动进去阶段01，完成阶段01后停止”。
 - 2026-12-30 用户原文：“继续执行stage02,03”。范围＝Stage 02（Prometheus 抓取/存储）与 Stage 03（Grafana datasource + Dashboard）完整执行；含门禁后的**本地提交**（根 AGENTS §6）。
 - 2026-12-30 用户原文：“继续进行04阶段”。范围＝Stage 04（故障注入与验收）完整执行：5 个必测场景（RabbitMQ 不可用/恢复、消费者能力不足、批次中途崩溃、提交后未 ACK、取消与发布竞争）＋证据/报告；含门禁后**本地提交**（本阶段无源码改动，仅文档）。
-- 不含：push/PR/merge/tag/release、部署用户实例、真实外发、付费模型调用、Stage 05。
-- 分支/基线：`trae/v4-monitoring`；Stage 00/01 基线 `dba3335`，Stage 02/03 基线 `4945ef0`，Stage 04 基线 `f5ccd2d`；各阶段开工工作区均干净。
+- 2026-12-30 用户原文：“好的，执行吧”（承接“一共只有四个阶段吧，有第五阶段吗”的答复：Stage 05 无 `stages/05-*.md`，要求见 [README_MONITORING_UPDATE.md](README_MONITORING_UPDATE.md)，且 Stage 00–04 全部通过后才执行）。范围＝Stage 05（根 README 监控章节）完整执行＋门禁后**本地提交**（仅 Markdown）。
+- 不含：push/PR/merge/tag/release、部署用户实例、真实外发、付费模型调用。
+- 分支/基线：`trae/v4-monitoring`；Stage 00/01 基线 `dba3335`，Stage 02/03 基线 `4945ef0`，Stage 04 基线 `f5ccd2d`，Stage 05 基线 `ed2d12d`；各阶段开工工作区均干净。
 
 ## 2. 阶段状态
 
@@ -19,9 +20,9 @@
 | 02 Prometheus | **PASSED** | [验收报告](evidence/02-report.md)、[工作卡](evidence/02-work-card.md) | 5 目标全 UP + 重启后数据保留 |
 | 03 Grafana | **PASSED** | [验收报告](evidence/03-report.md)、[工作卡](evidence/03-work-card.md) | provisioning 自动装载 + 35 个面板查询有真实数据 |
 | 04 故障注入 | **PASSED** | [验收报告](evidence/04-report.md)、[工作卡](evidence/04-work-card.md) | 5 场景（含 C 两个崩溃点）真实注入；全局重复写入 0 |
-| 05 README | NOT_STARTED | — | 未授权 |
+| 05 README | **PASSED** | [工作卡](evidence/05-work-card.md)、根 [README](../../README.md) `## Monitoring（监控与可观测性）` | 唯一章节；6 项内容齐备；8/8 链接、指标名与端点实测输出一致 |
 
-当前实施批次：**无**（停点＝Stage 04 完成，Stage 05 未授权）。
+当前实施批次：**无**（任务包 Stage 00–05 全部完成，停点＝Stage 05 完成）。
 
 ## 3. Stage 00 记录
 
@@ -74,7 +75,20 @@
 - 监控边界（供 Stage 05 文档）：指标为服务级累计，容器重建后计数器归零；15 s 采样无法证明毫秒级“未 ACK”窗口，必须以 DB 状态＋Counter 组合证明。
 - 环境：隔离栈与监控栈用后 `down`（**不加 `-v`**），卷保留；恢复默认拓扑后 audit 为 `db` 模式、publisher/consumer=false、无 `AUDIT_FAILPOINT`，`/login` 200。
 
-## 8. 本地提交
+## 8. Stage 05 记录
+
+- 交付：根 `README.md` 新增唯一 `## Monitoring（监控与可观测性）`（位于“快速运行 V3”之后、“V3 演进与验收”之前），6 个子章节＝监控架构、本地启动、Dashboard、指标说明、故障验证、安全与数据保留；未改动 README 其他章节。文档证据＝[工作卡](evidence/05-work-card.md)。
+- 内容口径（全部取自实际文件与已验收证据）：
+  - 架构：四个业务服务 `/actuator/prometheus` + RabbitMQ `15692/metrics`（`rabbitmq_prometheus` 默认启用）→ Prometheus `127.0.0.1:19090`（15 s、5 job、7 d/2 GB 命名卷）→ Grafana `127.0.0.1:13000`（provisioning 自动装载）。
+  - 启动：`scripts/v3/New-V3Env.ps1` → `compose.v3.yml --env-file work/v3/compose.env up -d` → `compose.monitoring.yml up -d`；rabbit 模式验证用 `-f deploy/monitoring/rabbit-mode.override.yml ... --no-deps audit`；停止只用 `down`（不加 `-v`）。
+  - Dashboard：`Freight Audit Platform — Async Task Monitoring`（uid `freight-audit-async-tasks`、folder `Freight Audit`、数据源 UID `freight-audit-prometheus`、27 面板/35 target），4 个 Row 的用途与数据来源逐行列出。
+  - 指标：按任务/调度/分块/Outbox/Rabbit 应用侧/Broker 六组列名与类型/单位，写明口径（端到端、尝试、outbox 年龄≠Broker 排队）、直方图与 `histogram_quantile`、标签白名单、累计值/重建归零、15 s 采样、未纳入 gateway/legacy-host 与 Broker 聚合限制。
+  - 故障验证：Stage 04 六个场景（含 C1/C2）与结果表；未验证项（多实例 fencing、Broker 节点级故障、数据库不可用、三域业务面板）显式标注。
+  - 安全与保留：actuator 端点靠内网边界、UI 仅 `127.0.0.1`、匿名 Viewer 仅本地、`GRAFANA_ADMIN_PASSWORD` 注入、retention 与两个命名卷、禁用 `down -v`。
+- 静态核对（本阶段验证手段，纯文档无应用测试）：`^## Monitoring` 计数 1；新章节相对链接 8/8 存在；指标名与 Stage 01 端点实测输出逐项命中；端口/镜像 tag/env 变量与 Compose 原文一致；Dashboard 标题/uid/folder/面板数与 JSON 及 Stage 03 报告一致。未启动容器或服务。
+- 结果：与 [README 更新要求](README_MONITORING_UPDATE.md) 的 6 项内容及 5 条验收全部满足；未出现演示数据、虚构性能或未验证结论。
+
+## 9. 本地提交
 
 | 提交 | 内容 | SHA |
 |---|---|---|
@@ -83,15 +97,17 @@
 | Stage 02 实现 | `compose.monitoring.yml`、`deploy/monitoring/prometheus.yml`、`deploy/monitoring/rabbit-mode.override.yml` | `7b9ad351d0bd21dfc99296fea7b7ffc193711cdc` |
 | Stage 02 文档 | 本台账、02 报告/工作卡、指标目录 | `0db0e80` |
 | Stage 03 实现 | Grafana 服务与 provisioning、Dashboard JSON、audit 直方图配置 | `ddb281c03e89324d397f41e2b9f416a6d4ef5f88` |
-| Stage 03 文档 | 本台账、03 报告/工作卡、指标目录、交接 | 由后续提交补录 |
-| Stage 04 文档 | 本台账、04 报告/工作卡、交接 | 由后续提交补录 |
+| Stage 03 文档 | 本台账、03 报告/工作卡、指标目录、交接 | `f5ccd2d` |
+| Stage 04 文档 | 本台账、04 报告/工作卡、交接 | `ed2d12d` |
+| Stage 05 文档 | 根 README Monitoring 章节、本台账、05 工作卡、交接 | 由后续提交补录 |
 
-## 9. 未覆盖与后续
+## 10. 未覆盖与后续
 
 - Rabbit 模式已用 override 验证队列与 Rabbit 应用侧指标；默认拓扑仍为 `db` 模式（无队列声明）。
 - `document_task.handoff_status` 交接 outbox 未纳入指标（需 SECURITY DEFINER 函数与迁移），待决策。
 - `gateway`/`legacy-host` 未纳入抓取；Broker 指标未按队列拆分（见 [02 报告](evidence/02-report.md) §7）。
 - Dashboard 只覆盖 audit + rabbitmq 域；dispute/document/identity 仅有基础 JVM/HTTP 指标，未建面板。
 - Grafana 匿名 Viewer 仅限本地 `127.0.0.1`；对外暴露前必须关闭。
-- 故障注入已完成（Stage 04）；根 README 监控章节尚未执行（Stage 05，未授权）。
+- 故障注入已完成（Stage 04）；根 README Monitoring 章节已完成（Stage 05），上述未纳入项均在 README §4 如实标注，未写成已支持。
 - 故障注入只覆盖单实例隔离栈；多实例 fencing 竞争与 Broker 节点级故障未覆盖（见 [04 报告](evidence/04-report.md) §9）。
+- 任务包 Stage 00–05 全部结束；后续如需补缺口（gateway/legacy-host 指标暴露方式、Broker 按队列指标、告警规则）需新的用户授权与决策。
