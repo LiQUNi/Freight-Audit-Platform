@@ -6,8 +6,9 @@
 
 - 2026-12-30 用户原文：“阅读v4-monitoring-package，现完整授权阶段00与阶段01，完成阶段00后自动进去阶段01，完成阶段01后停止”。
 - 2026-12-30 用户原文：“继续执行stage02,03”。范围＝Stage 02（Prometheus 抓取/存储）与 Stage 03（Grafana datasource + Dashboard）完整执行；含门禁后的**本地提交**（根 AGENTS §6）。
-- 不含：push/PR/merge/tag/release、部署用户实例、真实外发、付费模型调用、Stage 04–05。
-- 分支/基线：`trae/v4-monitoring`；Stage 00/01 基线 `dba3335`，Stage 02/03 基线 `4945ef0`；各阶段开工工作区均干净。
+- 2026-12-30 用户原文：“继续进行04阶段”。范围＝Stage 04（故障注入与验收）完整执行：5 个必测场景（RabbitMQ 不可用/恢复、消费者能力不足、批次中途崩溃、提交后未 ACK、取消与发布竞争）＋证据/报告；含门禁后**本地提交**（本阶段无源码改动，仅文档）。
+- 不含：push/PR/merge/tag/release、部署用户实例、真实外发、付费模型调用、Stage 05。
+- 分支/基线：`trae/v4-monitoring`；Stage 00/01 基线 `dba3335`，Stage 02/03 基线 `4945ef0`，Stage 04 基线 `f5ccd2d`；各阶段开工工作区均干净。
 
 ## 2. 阶段状态
 
@@ -17,10 +18,10 @@
 | 01 应用侧指标 | **PASSED** | [验收报告](evidence/01-report.md)、[工作卡](evidence/01-work-card.md)、[指标目录](metrics-catalog.md) | 端点真实 HTTP 证据 + 模块全量回归 |
 | 02 Prometheus | **PASSED** | [验收报告](evidence/02-report.md)、[工作卡](evidence/02-work-card.md) | 5 目标全 UP + 重启后数据保留 |
 | 03 Grafana | **PASSED** | [验收报告](evidence/03-report.md)、[工作卡](evidence/03-work-card.md) | provisioning 自动装载 + 35 个面板查询有真实数据 |
-| 04 故障注入 | NOT_STARTED | — | 未授权 |
+| 04 故障注入 | **PASSED** | [验收报告](evidence/04-report.md)、[工作卡](evidence/04-work-card.md) | 5 场景（含 C 两个崩溃点）真实注入；全局重复写入 0 |
 | 05 README | NOT_STARTED | — | 未授权 |
 
-当前实施批次：**无**（停点＝授权终点）。
+当前实施批次：**无**（停点＝Stage 04 完成，Stage 05 未授权）。
 
 ## 3. Stage 00 记录
 
@@ -58,7 +59,22 @@
 - 失败记录：`e2e-delivery.mjs` 在合同 `#rateUpload` 超时（改用 HTTP 链路脚本）；Docker Hub IPv6 不可达（改用镜像站 + 旧构建器重建 audit 镜像）；面板校验脚本两次自身缺陷（已修正）。
 - 证据：`reports/v4-monitoring/03/`（panel-queries.json、traffic.json、3 张分段截图、失败 E2E 的 evidence.json；Git ignored）。
 
-## 7. 本地提交
+## 7. Stage 04 记录
+
+- 交付：仅证据与文档（无源码/Compose/迁移改动）。故障通过**临时 override 与 failpoint 环境变量**在隔离栈启用，文件在 `work/v4-monitoring/04/`（不提交）；默认拓扑与生产 profile 不含任何故障开关。
+- 场景（隔离栈实际执行，证据 `reports/v4-monitoring/04/`）：
+  - **A RabbitMQ 停止/恢复**：outbox pending 1、oldest age 43 s、publish failed 6、retry(broker_unavailable) 6、`up{job="rabbitmq"}=0`，批次停留 QUEUED 42 s；恢复后 pending 0、confirmed/consume 3、任务 COMPLETED、outbox SENT。
+  - **B 消费者能力不足**：Ready 3 / Unacked 0 / Consumers 0 / 应用 queue depth 3 / dispatch ready 3；恢复后全部 COMPLETED、队列清空，发布→消费延迟均值 **27.87 s**（正常路径 1.03 s）。
+  - **C1 HALT_MID_CHUNK**（1200 票，exit 137）：崩溃时 offset 0、assessments 0（块与 checkpoint 同时回滚）；新执行者接管后 COMPLETED、1200 票、重复 0、dispatch 第 2 次尝试 DONE。
+  - **C2 HALT_AFTER_CHUNK_1**：崩溃时 offset 500、assessments 500；恢复只写 2 块 700 票，最终 1200 票、重复 0（已提交块未丢失、未重算）。
+  - **D HALT_AFTER_COMPLETE_BEFORE_ACK**：业务事务已提交（COMPLETED/3 条）后进程终止；重投递 `consume{outcome="duplicate"}=1`，assessments 3→3、无重复写入。
+  - **E1 取消与最终发布竞争**：取消 200 → CANCELLED，可建案差额 before/after 均 3（new 0、lost 0），`task{cancelled}`=1；**E2 已取消任务的消息**被消费者拒绝执行（assessments 0、consume duplicate 1）。
+- 全局一致性（隔离库直查）：重复 assessment 组 **0**；`audit_run` 15 COMPLETED / 2 CANCELLED；dispatch 17 DONE（无 CLAIMED/DEAD）；outbox 17 SENT（无 PENDING/SENDING/DEAD）。
+- 失败与修正（详见 [04 报告](evidence/04-report.md) §8）：临时脚本 outbox 列名 `state→status`；B 首轮中断留下未消费消息（重跑前清空）；D 首轮因遗留投递导致 failpoint 启动即 halt（增加“队列必须为空”前置）；E 首轮 `$input` 与 PowerShell 自动变量冲突（400，改名）；`compose up -d audit` 连带重跑 migrate 依赖（后续统一 `--no-deps`）。
+- 监控边界（供 Stage 05 文档）：指标为服务级累计，容器重建后计数器归零；15 s 采样无法证明毫秒级“未 ACK”窗口，必须以 DB 状态＋Counter 组合证明。
+- 环境：隔离栈与监控栈用后 `down`（**不加 `-v`**），卷保留；恢复默认拓扑后 audit 为 `db` 模式、publisher/consumer=false、无 `AUDIT_FAILPOINT`，`/login` 200。
+
+## 8. 本地提交
 
 | 提交 | 内容 | SHA |
 |---|---|---|
@@ -68,12 +84,14 @@
 | Stage 02 文档 | 本台账、02 报告/工作卡、指标目录 | `0db0e80` |
 | Stage 03 实现 | Grafana 服务与 provisioning、Dashboard JSON、audit 直方图配置 | `ddb281c03e89324d397f41e2b9f416a6d4ef5f88` |
 | Stage 03 文档 | 本台账、03 报告/工作卡、指标目录、交接 | 由后续提交补录 |
+| Stage 04 文档 | 本台账、04 报告/工作卡、交接 | 由后续提交补录 |
 
-## 7. 未覆盖与后续
+## 9. 未覆盖与后续
 
 - Rabbit 模式已用 override 验证队列与 Rabbit 应用侧指标；默认拓扑仍为 `db` 模式（无队列声明）。
 - `document_task.handoff_status` 交接 outbox 未纳入指标（需 SECURITY DEFINER 函数与迁移），待决策。
 - `gateway`/`legacy-host` 未纳入抓取；Broker 指标未按队列拆分（见 [02 报告](evidence/02-report.md) §7）。
 - Dashboard 只覆盖 audit + rabbitmq 域；dispute/document/identity 仅有基础 JVM/HTTP 指标，未建面板。
 - Grafana 匿名 Viewer 仅限本地 `127.0.0.1`；对外暴露前必须关闭。
-- 故障注入与根 README 尚未执行（Stage 04–05，未授权）。
+- 故障注入已完成（Stage 04）；根 README 监控章节尚未执行（Stage 05，未授权）。
+- 故障注入只覆盖单实例隔离栈；多实例 fencing 竞争与 Broker 节点级故障未覆盖（见 [04 报告](evidence/04-report.md) §9）。
