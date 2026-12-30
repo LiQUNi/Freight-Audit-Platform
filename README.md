@@ -74,6 +74,8 @@ flowchart TB
 | 多实例模型配额超用 | 可选 Redis Lua 原子计数及 PostgreSQL 配额日控制记录；共享模式故障时拒绝受保护模型调用，而非降级为每实例额度 |
 | 复杂写入与读模型维护 | 业务读写统一由各服务自有 MyBatis Mapper 承担（语句短名全局唯一，含批量、行锁、`returning`、checkpoint 与事务敏感写入）；Spring JDBC 仅保留在启动角色探针、运行期授权、租户连接代理与 MyBatis 类型处理器等基础设施；保留数据库约束和 BigDecimal 金额口径 |
 
+持久层统一迁移已完成（P0–P6，2026-12-29）：923 条原 JDBC 位置全部归属批次完成迁移或进入批准白名单，业务类 JDBC 残留为 0；迁移后根 reactor 离线回归 425 个测试运行、0 失败、12 跳过。性能全量口径等未验项按用户决定标注 ACCEPTED（不等于已验证），详见 [持久层迁移文档](docs/architecture/mybatis-migration/README.md) 与 [迁移台账](docs/architecture/mybatis-migration/ledger.md)。
+
 ### 技术栈
 
 | 层次 | 技术 |
@@ -142,6 +144,116 @@ IDEA 打开根 `pom.xml`，选择 JDK 21，使用已提供的 `.run/V3-*.run.xml
 
 历史完整回归仍依赖开发机的完整 `fixtures/`；V3 合成演示已脱离该依赖。浏览器验收、迁移恢复、故障注入、并发权限反证和性能实验的前置及命令见 [交付手册](docs/v3/delivery/README.md)，仅对确认归属的隔离资源执行。
 
+## Monitoring（监控与可观测性）
+
+V4 监控任务包（[执行台账](docs/v4-monitoring-package/ledger.md)）已在本地隔离环境落地观测栈。以下端口、命令、指标名与面板均取自仓库实际文件与已验收证据（[02 报告](docs/v4-monitoring-package/evidence/02-report.md)、[03 报告](docs/v4-monitoring-package/evidence/03-report.md)、[04 报告](docs/v4-monitoring-package/evidence/04-report.md)），不包含规划中的能力。
+
+### 1. 监控架构
+
+```mermaid
+flowchart LR
+    A[audit / dispute / document / identity<br/>Micrometer + Actuator /actuator/prometheus] --> P[Prometheus<br/>127.0.0.1:19090]
+    R[RabbitMQ 4.4.2<br/>rabbitmq_prometheus 插件 :15692] --> P
+    P --> G[Grafana<br/>127.0.0.1:13000]
+```
+
+- **采集**：四个业务服务通过 Micrometer + Spring Boot Actuator 暴露 `/actuator/prometheus`（Prometheus 文本格式）。
+- **抓取与存储**：`prom/prometheus:v3.8.1`，`scrape_interval: 15s`，共 5 个 job（audit/dispute/document/identity + RabbitMQ），配置见 [prometheus.yml](deploy/monitoring/prometheus.yml)。
+- **Broker 指标**：`rabbitmq:4.4.2-alpine` 自带 `rabbitmq_prometheus` 插件（默认启用），容器内 `15692/metrics`，不映射到宿主端口。
+- **可视化**：`grafana/grafana:12.2.0`，数据源与 Dashboard 由 provisioning 自动装载，容器重建无需手工导入。
+- **本地运行**：独立 Compose 项目 [compose.monitoring.yml](compose.monitoring.yml)（`freight-audit-monitoring`，标签 `audit.scope: v4-monitoring-isolated`），通过 external network 加入 V3 内部网络。
+
+### 2. 本地启动
+
+前置：V3 隔离栈已按上文“快速运行 V3”启动（监控栈需要 V3 网络与业务服务）。
+
+```powershell
+# 若尚未生成隔离凭据（已有配置默认保留）
+.\scripts\v3\New-V3Env.ps1
+
+# 业务栈
+docker compose -f compose.v3.yml --env-file work/v3/compose.env up -d
+
+# 观测栈：Prometheus + Grafana
+docker compose -f compose.monitoring.yml up -d
+```
+
+| 组件 | 地址 / 入口 | 说明 |
+| --- | --- | --- |
+| Prometheus | http://127.0.0.1:19090 | Target 状态与 PromQL 查询 UI，仅绑定本机 |
+| Grafana | http://127.0.0.1:13000 | 默认 `admin`/`admin`（本地演示），匿名 Viewer 只读 |
+| RabbitMQ 指标 | `rabbitmq:15692/metrics` | 仅容器内网可达 |
+
+- 端口可用 `MONITORING_PROMETHEUS_PORT` / `MONITORING_GRAFANA_PORT` 覆盖；V3 网络名可用 `V3_MONITORING_NETWORK` 覆盖（默认 `freight-audit-v3_v3`）。
+- 停止观测栈并保留数据：`docker compose -f compose.monitoring.yml down`（不加 `-v`）。监控栈与业务栈是两个 Compose 项目，停止业务栈不会移除监控栈，反之亦然。
+- RabbitMQ 队列与 Rabbit 应用侧指标只在 `rabbit` 模式产生样本；默认拓扑为 `db` 模式、不声明队列。仅验证时可临时切换（不改变默认拓扑）：
+
+```powershell
+# 切到 rabbit 模式（验证队列指标；--no-deps 避免连带重跑 migrate 依赖）
+docker compose -f compose.v3.yml -f deploy/monitoring/rabbit-mode.override.yml --env-file work/v3/compose.env up -d --no-deps audit
+
+# 恢复默认 db 模式
+docker compose -f compose.v3.yml --env-file work/v3/compose.env up -d --no-deps audit
+```
+
+### 3. Dashboard
+
+- **名称**：`Freight Audit Platform — Async Task Monitoring`；uid `freight-audit-async-tasks`，folder `Freight Audit`；文件 [freight-audit-async-tasks.json](deploy/monitoring/grafana/dashboards/freight-audit-async-tasks.json)。
+- **数据源**：Prometheus，provisioning UID `freight-audit-prometheus`（`http://prometheus:9090`，`isDefault: true`，`allowUiUpdates: false`）。
+- **规模**：27 个面板（4 个 Row + 23 个数据面板），共 35 个查询 target，Stage 03 逐一执行且全部返回真实序列。
+
+| Row | 主要面板 | 数据来源 |
+| --- | --- | --- |
+| 1. Task Overview | 完成/失败速率（5m）、进程内运行中任务、READY 待执行调度、窗口成功率 | `audit_reconciliation_task_duration_seconds_count`、`audit_reconciliation_active`、`dispatch_ready` |
+| 2. Task Performance | 端到端 / 单次尝试 / 分块耗时的 P50/P95/P99、票数吞吐与块结果 | `*_duration_seconds_bucket`（直方图）、`chunk_items_sum`、`chunk_outcome_total` |
+| 3. RabbitMQ | Broker Ready/Unacked/Consumers、应用侧队列深度与年龄、发布/消费速率、发布→开始消费延迟 | `rabbitmq_queue_*`、`queue_depth`、`queue_age_seconds`、`publish_total`、`consume_total`、`message_delay_seconds` |
+| 4. Outbox | 待发送条数与最老年龄、outbox/dispatch DEAD、重试速率（按原因）、发布与 Broker 确认结果速率 | `outbox_pending`、`outbox_oldest_age_seconds`、`outbox_dead`、`dispatch_dead`、`outbox_retry_total`、`publish_total`、`confirm_total` |
+
+表中数据来源省略了 `audit_reconciliation_` / `rabbitmq_` 前缀（如 `dispatch_ready` 实为 `audit_reconciliation_dispatch_ready`）。无样本的面板显示 `No data`，不以静态 0 冒充数据；应用侧队列深度/年龄在“未观测”时为 `-1` 哨兵（`db` 模式不声明队列，或队列为空无年龄），不是真实深度或年龄。
+
+### 4. 指标说明
+
+指标名与 `/actuator/prometheus` 实际输出一致；逐项的类型、单位、标签与采集位置见[指标目录](docs/v4-monitoring-package/metrics-catalog.md)。下表中 `...` 表示 `audit_reconciliation_` 前缀。
+
+| 分组 | 主要指标 | 类型 / 单位 |
+| --- | --- | --- |
+| 任务 | `audit_reconciliation_task_duration_seconds`（`outcome=completed/failed/cancelled`）、`audit_reconciliation_run_duration_seconds` | Timer / 秒 |
+| 调度 | `audit_reconciliation_dispatch_total`（`claimed/done/retry/dead`）、`audit_reconciliation_active`、`audit_reconciliation_dispatch_ready/claimed/dead` | Counter / Gauge（个） |
+| 分块 | `audit_reconciliation_chunk_duration_seconds`、`audit_reconciliation_chunk_items`（`outcome=committed`）、`audit_reconciliation_chunk_outcome_total` | Timer / DistributionSummary（票）/ Counter |
+| Outbox | `audit_reconciliation_outbox_pending`、`..._outbox_oldest_age_seconds`、`..._outbox_dead`、`..._publish_total`（`confirmed/unconfirmed/failed`）、`..._confirm_total`（`ack/nack/timeout`）、`..._return_total`、`..._outbox_retry_total`（`reason_class`）、`..._dead_total` | Gauge（条/秒）/ Counter |
+| Rabbit 应用侧 | `audit_reconciliation_consume_total`（`success/duplicate/rejected/unavailable/failure`）、`..._message_delay_seconds`、`..._queue_depth`、`..._queue_age_seconds`、`..._lease_lost_total` | Counter / Timer / Gauge |
+| Broker | `rabbitmq_queue_messages_ready`、`rabbitmq_queue_messages_unacked`、`rabbitmq_queue_messages`、`rabbitmq_queue_consumers` | Gauge（条 / 个） |
+
+- **统计口径**：任务耗时为 `audit_run.created_at → finished_at` 的端到端时间；单次尝试为调度领取到结束（重试各记一次）；`outbox_oldest_age_seconds` 是数据库待发送记录的最老年龄，**不是** Broker 排队时间；`message_delay_seconds` 为发布端时间戳到消费开始。
+- **分位数**：audit 的 task/run/chunk/message-delay 四个 Timer 在 `application.properties` 开启 `percentiles-histogram`（task/run 桶上界到 1800 s），P50/P95/P99 由 `histogram_quantile` 计算，不使用客户端分位数。
+- **标签约束**：仅使用 `outcome`/`reason_class`/`stage` 等有限枚举，不含 tenant、任务号、单号、异常文本。
+- **读取方式**：指标是服务级累计值，容器重建后计数器归零，跨重建须用 `rate`/`increase` 而非直接读累计值；Gauge 为单实例视角，多实例时需 `sum`/`max` 明确聚合；15 s 采样，毫秒级瞬时状态（如“未 ACK”窗口）必须与数据库状态组合判断。
+- **未纳入**：`gateway` 无 `/actuator/prometheus` 端点，`legacy-host` 的 `/actuator/**` 需 ADMIN 身份，二者均未抓取；Broker 指标为聚合值（`return_per_object_metrics=false`），没有队列维度。
+
+### 5. 故障验证
+
+Stage 04 在隔离栈内真实注入以下故障（证据：[04 验收报告](docs/v4-monitoring-package/evidence/04-report.md)）：
+
+| 场景 | 注入方式 | 实测结果 |
+| --- | --- | --- |
+| RabbitMQ 停止/恢复 | `docker compose ... stop rabbitmq` / `start rabbitmq` | outbox pending 1、oldest age 43 s、`publish_total{outcome="failed"}` 6、`outbox_retry_total{reason_class="broker_unavailable"}` 6、`up{job="rabbitmq"}=0`，批次 42 s 保持 `QUEUED`；恢复后回落、任务 COMPLETED、outbox SENT |
+| 消费者处理能力不足 | `AUDIT_CONSUMER_ENABLED=false` | Broker Ready 3 / Consumers 0、应用侧队列深度 3、`dispatch_ready` 3；恢复后全部 COMPLETED，发布→消费延迟均值 27.87 s（正常路径约 1 s） |
+| 分批中途崩溃（块事务提交前） | `AUDIT_FAILPOINT=HALT_MID_CHUNK`（容器 exit 137） | 崩溃时 offset 0、assessments 0（块与 checkpoint 一起回滚）；租约到期后新执行者接管，1200 票 COMPLETED、重复 0 |
+| 首块提交后崩溃 | `AUDIT_FAILPOINT=HALT_AFTER_CHUNK_1` | 崩溃时 offset 500、assessments 500；恢复只写剩余 700 票，最终 1200 票、重复 0 |
+| 提交后未 ACK 重投递 | `AUDIT_FAILPOINT=HALT_AFTER_COMPLETE_BEFORE_ACK` | `consume{outcome="duplicate"}=1`，assessments 3→3，无重复写入 |
+| 取消与最终发布竞争 | `AUDIT_FAILPOINT=HOLD_BEFORE_FINAL_PUBLISH` | 终态 CANCELLED，可建案差额前后均为 3（新增 0、丢失 0）；已取消任务的消息被消费者拒绝执行 |
+
+全局一致性检查：重复 assessment 组 0；`audit_run` 15 COMPLETED / 2 CANCELLED；dispatch 17 DONE；outbox 17 SENT，无残留异常状态。故障开关仅通过 `work/` 下的临时 override 与容器环境变量启用，**默认拓扑与交付配置中不存在任何故障开关**。
+
+**未验证**（不得视为已通过）：多实例同时执行下的租约/fencing 竞争、Broker 节点级故障、数据库不可用时的监控行为（数据库故障由 V3 故障矩阵单独覆盖）、dispute/document/identity 的业务面板（未建立）。
+
+### 6. 安全与数据保留
+
+- **端点访问**：业务服务的 `/actuator/prometheus` 未额外鉴权，依靠网络边界隔离——Compose 只发布网关与基础设施端口，业务服务仅在内部网络可达；`legacy-host` 的 `/actuator/**` 由 Spring Security 限制为 ADMIN 角色，因此未纳入抓取，也没有把任何长效凭据写入 `prometheus.yml`。
+- **UI 暴露**：Prometheus 与 Grafana 只绑定 `127.0.0.1`；Grafana 匿名 Viewer 仅用于本地只读查看，对外暴露前必须关闭匿名访问并改用强口令。
+- **凭据注入**：Grafana 管理员口令由 `GRAFANA_ADMIN_PASSWORD` 环境变量注入，Compose 内仅为本地默认值；仓库文件中不含真实口令或模型密钥。
+- **保留与卷**：Prometheus retention `7d` / `2GB`（可用 `MONITORING_RETENTION_TIME` / `MONITORING_RETENTION_SIZE` 覆盖），数据存放于命名卷 `monitoring-prometheus-data`；Grafana 自身状态在 `monitoring-grafana-data`。清理只用 `down`，不执行 `down -v`。
+
 ## V3 演进与验收
 
 | 阶段 | 交付内容 | 状态 |
@@ -205,10 +317,12 @@ Dockerfile.v3            V3 镜像构建
 deploy/v3/               迁移与运行账号配置
 scripts/v3/              合成数据、交付验证及性能工具
 docs/v3/                 V3 约束、契约、证据和交接
+docs/architecture/       持久层迁移（MyBatis）等架构文档
 docs/v2_plan/            历史 V2 技术演进记录
 ```
 
 - [V3 总入口](docs/v3/README.md) · [执行台账](docs/v3/ledger.md) · [最终报告](docs/v3/evidence/V3-06-D-report.md) · [交接](docs/v3/handoff/V3-06.md)
+- [持久层迁移入口](docs/architecture/mybatis-migration/README.md) · [迁移台账](docs/architecture/mybatis-migration/ledger.md) · [决策清单](docs/architecture/mybatis-migration/decisions.md)
 - [架构设计](docs/v3/architecture.md)（规划与目标） · [服务契约](docs/v3/service-contracts.md) · [业务不变量](docs/v3/invariants.md) · [迁移与回退](docs/v3/migration.md)
 - [运行与演示手册](docs/v3/delivery/README.md) · [验证规范](docs/v3/validation.md) · [性能资源报告](docs/v3/evidence/V3-06-C-report.md)
 - [V2 历史入口](docs/v2_plan/START-HERE.md)：MyBatis、RabbitMQ、Redis 的引入依据、旧部署与历史证据。

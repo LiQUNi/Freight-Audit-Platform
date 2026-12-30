@@ -1,0 +1,14 @@
+# V4-Monitoring Stage 03：Dashboard 自动导入（provisioning）。
+apiVersion: 1
+
+providers:
+  - name: freight-audit
+    orgId: 1
+    folder: Freight Audit
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

@@ -47,6 +47,9 @@ public interface DispatchMapper {
 
     Map<String,Object> runState(@Param("space") String space,@Param("run") UUID run);
 
+    /** 监控只读：终态任务的数据库端到端耗时（毫秒）；未完成返回零行。 */
+    Map<String,Object> runOutcome(@Param("space") String space,@Param("run") UUID run);
+
     int markDispatch(@Param("space") String space,@Param("id") UUID id,@Param("owner") String owner,
             @Param("target") String target,@Param("errorCode") String errorCode);
 

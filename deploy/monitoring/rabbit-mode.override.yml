@@ -1,0 +1,18 @@
+# V4-Monitoring Stage 02：验证用 override（不改变默认 db 拓扑）。
+# 目的：在隔离栈内把 audit 切到 rabbit 模式，用于验证
+#   - RabbitMQ Broker 队列指标（rabbitmq_queue_*）
+#   - Stage 01 的 Rabbit 应用侧指标（queue_depth / queue_age / publish / confirm / consume / message_delay）
+# 用法（仅限隔离栈，验证期间）：
+#   docker compose -f compose.v3.yml -f deploy/monitoring/rabbit-mode.override.yml --env-file work/v3/compose.env up -d audit
+# 恢复默认：
+#   docker compose -f compose.v3.yml --env-file work/v3/compose.env up -d audit
+services:
+  audit:
+    environment:
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${V3_BROKER_USER}
+      RABBITMQ_PASSWORD: ${V3_BROKER_PASSWORD}
+      AUDIT_RECONCILIATION_MODE: rabbit
+      AUDIT_PUBLISHER_ENABLED: "true"
+      AUDIT_CONSUMER_ENABLED: "true"

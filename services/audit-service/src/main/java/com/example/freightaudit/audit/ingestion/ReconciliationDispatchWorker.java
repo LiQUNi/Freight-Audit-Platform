@@ -70,6 +70,7 @@ public class ReconciliationDispatchWorker {
         String code="EXECUTION_REJECTED",diagnostic="复算执行未完成，请查看任务诊断后重试";
         var row=dispatch.claimed(space,id,claimOwner);
         if(row==null)return;
+        UUID runId=(UUID)row.get("run_id");
         long started=System.nanoTime();
         if(metrics!=null)metrics.dispatchClaimed(space,id);
         String outcome=null;
@@ -93,9 +94,26 @@ public class ReconciliationDispatchWorker {
             try{outcome=lostFencing?"LOST":dispatch.finish(space,id,claimOwner,temporary,code,diagnostic);}
             finally{
                 if(metrics!=null){metrics.dispatchFinished(space,id,outcome==null?"LOST":outcome);
-                    metrics.runDuration(TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started));}
+                    metrics.runDuration(TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started));
+                    if(!"LOST".equals(outcome))recordTaskDuration(space,runId);}
                 com.example.freightaudit.audit.security.IdentityContext.clear();
             }
+        }
+    }
+    /**
+     * 任务端到端耗时只取数据库真实时间（created_at → finished_at），每个终态任务记录一次；
+     * 读取失败只影响监控，不改变已提交的调度/任务结果，也不进入业务事务。
+     */
+    private void recordTaskDuration(String space,UUID runId){
+        if(runId==null||metrics==null)return;
+        try{
+            var terminal=dispatch.runOutcome(space,runId);
+            if(terminal==null)return;
+            Object status=terminal.get("status"),duration=terminal.get("duration_ms");
+            if(status==null||!(duration instanceof Number millis))return;
+            metrics.taskOutcome(status.toString(),millis.longValue());
+        }catch(RuntimeException unavailable){
+            log.debug("复算任务耗时读取失败 run={} cause={}",runId,unavailable.getClass().getSimpleName());
         }
     }
     private static boolean retryable(Throwable failure){

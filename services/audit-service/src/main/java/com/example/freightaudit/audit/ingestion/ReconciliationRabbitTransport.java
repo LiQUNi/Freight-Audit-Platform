@@ -47,16 +47,19 @@ public class ReconciliationRabbitTransport {
                 var p=outbox.claim(owner);if(p==null)return;
                 boolean confirmed=false;String code="BROKER_UNAVAILABLE";
                 try{
-                    confirmed=send(EXCHANGE,KEY,p.message().bytes(),p.message().eventId().toString());
+                    confirmed=send(EXCHANGE,KEY,p.message().bytes(),p.message().eventId().toString(),true);
                     code="CONFIRM_OR_ROUTING_FAILED";
                 }catch(Exception unavailable){
-                    metrics.publishFailed();state.degrade("BROKER_UNAVAILABLE");
+                    metrics.publishFailed();metrics.outboxRetry("broker_unavailable");state.degrade("BROKER_UNAVAILABLE");
                     log.warn("复算消息发布待重试 event={} cause={}",p.message().eventId(),unavailable.getClass().getSimpleName());
                 }
                 if(confirmed){
                     metrics.publishConfirmed();state.ready();
                     failpoint.halt("HALT_AFTER_CONFIRM_BEFORE_SENT");
-                }else metrics.publishUnconfirmed();
+                }else{
+                    metrics.publishUnconfirmed();
+                    if(!"BROKER_UNAVAILABLE".equals(code))metrics.outboxRetry("confirm_failed");
+                }
                 outbox.published(p,owner,confirmed,code);
                 if(!confirmed)return;
             }
@@ -90,45 +93,52 @@ public class ReconciliationRabbitTransport {
             log.warn("复算消息对账等待数据库恢复");
         }
     }
-    private boolean send(String exchange,String key,byte[] bytes,String id) throws Exception {
+    private boolean send(String exchange,String key,byte[] bytes,String id,boolean businessPublish) throws Exception {
         var properties=new MessageProperties();properties.setContentType(MessageProperties.CONTENT_TYPE_JSON);
         properties.setDeliveryMode(MessageDeliveryMode.PERSISTENT);properties.setMessageId(id);
+        // 发布端时间戳用于“发布→消费开始”延迟；DLQ 隔离消息不计入业务指标。
+        properties.setTimestamp(new java.util.Date());
         var correlation=new CorrelationData(UUID.randomUUID().toString());
         try{
             rabbit.send(exchange,key,new Message(bytes,properties),correlation);
             var confirm=correlation.getFuture().get(5,TimeUnit.SECONDS);
-            if(correlation.getReturned()!=null){metrics.mandatoryReturn();return false;}
-            if(confirm.isAck()){metrics.confirmAck();return true;}
-            metrics.confirmNack();return false;
+            if(correlation.getReturned()!=null){if(businessPublish)metrics.mandatoryReturn();return false;}
+            if(confirm.isAck()){if(businessPublish)metrics.confirmAck();return true;}
+            if(businessPublish)metrics.confirmNack();return false;
         }catch(java.util.concurrent.TimeoutException timeout){
-            metrics.confirmTimeout();throw timeout;
+            if(businessPublish)metrics.confirmTimeout();throw timeout;
         }catch(java.util.concurrent.ExecutionException failed){
-            metrics.confirmNack();throw failed;
+            if(businessPublish)metrics.confirmNack();throw failed;
         }
     }
     public void receive(Message message,Channel channel) throws Exception {
         long tag=message.getMessageProperties().getDeliveryTag();
+        var publishedAt=message.getMessageProperties().getTimestamp();
+        if(publishedAt!=null)metrics.messageDelay(System.currentTimeMillis()-publishedAt.getTime());
         ReconciliationMessage envelope;
         try{envelope=ReconciliationMessage.parse(message.getBody());}
-        catch(IllegalArgumentException rejected){quarantine(channel,tag,"INVALID_ENVELOPE");return;}
+        catch(IllegalArgumentException rejected){metrics.consume("rejected");quarantine(channel,tag,"INVALID_ENVELOPE");return;}
         try{
             String space=outbox.space(envelope);
-            if(space==null){quarantine(channel,tag,"UNKNOWN_OR_MISMATCHED_EVENT");return;}
+            if(space==null){metrics.consume("rejected");quarantine(channel,tag,"UNKNOWN_OR_MISMATCHED_EVENT");return;}
             var claim=outbox.claimDispatch(envelope.dispatchId(),owner);
             if(claim!=null){
                 if(!space.equals(claim.get("space")))throw new IllegalStateException("调度身份映射不一致");
                 worker.executeClaim(space,envelope.dispatchId(),owner);
-            }
+            }else metrics.consume("duplicate");
             outbox.deferIfReady(space,envelope);
             failpoint.halt("HALT_AFTER_COMPLETE_BEFORE_ACK");
             channel.basicAck(tag,false);
+            metrics.consume("success");
         }catch(org.springframework.dao.DataAccessException unavailable){
+            metrics.consume("unavailable");
             // Valid envelopes contain only opaque IDs. No immediate requeue loop while DB is down.
             // The bounded SENT reconciliation restores this wakeup after DB recovery.
             state.degrade("DATABASE_UNAVAILABLE");
             log.warn("复算消费等待数据库恢复 event={}",envelope.eventId());
             quarantine(channel,tag,"DATABASE_UNAVAILABLE");
         }catch(RuntimeException rejected){
+            metrics.consume("failure");
             log.warn("复算消费未完成 event={} cause={}",envelope.eventId(),rejected.getClass().getSimpleName());
             quarantine(channel,tag,"CONSUMER_FAILURE");
         }
@@ -137,7 +147,7 @@ public class ReconciliationRabbitTransport {
         // Never retain an attacker-supplied body or headers in DLQ/logs.
         byte[] safe=("{\"reason\":\""+code+"\"}").getBytes(StandardCharsets.UTF_8);
         try{
-            if(!send(DLX,"rejected",safe,UUID.randomUUID().toString()))throw new IllegalStateException("隔离消息尚未确认");
+            if(!send(DLX,"rejected",safe,UUID.randomUUID().toString(),false))throw new IllegalStateException("隔离消息尚未确认");
         }catch(Exception unavailable){
             // Close the channel, leaving the original unacked for container recovery backoff.
             // In particular, never let a generic reject handler DLQ the unsafe raw body.
