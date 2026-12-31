@@ -109,26 +109,32 @@
   </select>
 
   <select id="relationTotals" resultType="java.util.LinkedHashMap">
+    <!-- Aggregate counts together, but keep the billing join on indexed base tables. -->
+    with assessment_totals as (
+     select count(*) as assessments,
+      count(*) filter (where calculation_state='UNRATEABLE') as unrateable,
+      count(*) filter (where quality='NEEDS_EVIDENCE') as needs_evidence,
+      count(*) filter (where eligibility='ELIGIBLE') as eligible_count,
+      coalesce(sum(difference) filter (where eligibility='ELIGIBLE'),0) as eligible_total,
+      coalesce(sum(difference) filter (where difference&gt;0),0) as over_total
+     from charge_assessment where space=#{space} and run_id=#{run}
+    ), billing_totals as (
+     select coalesce(sum(c.original_amount),0) as billed_total,
+      coalesce(sum(a.net_billed),0) as net_billed_total
+     from charge_assessment a
+     join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
+     join parcel_shipment_revision v on v.space=c.space and v.shipment_id=c.shipment_id and v.input_revision_id=#{input}
+     where a.space=#{space} and a.run_id=#{run} and c.line_kind='ORIGINAL'
+    )
     select
      (select count(*) from parcel_shipment_revision where space=#{space} and input_revision_id=#{input}) as shipments,
      (select count(*) from input_charge where space=#{space} and input_revision_id=#{input}) as charges,
-     (select count(*) from charge_assessment where space=#{space} and run_id=#{run}) as assessments,
-     (select count(*) from charge_assessment where space=#{space} and run_id=#{run} and calculation_state='UNRATEABLE') as unrateable,
-     (select count(*) from charge_assessment where space=#{space} and run_id=#{run} and quality='NEEDS_EVIDENCE') as needs_evidence,
-     (select count(*) from charge_assessment where space=#{space} and run_id=#{run} and eligibility='ELIGIBLE') as eligible_count,
+     a.assessments,a.unrateable,a.needs_evidence,a.eligible_count,
      (select coalesce(sum(amount),0) from expected_charge where space=#{space} and run_id=#{run}) as expected_total,
-     (select coalesce(sum(difference),0) from charge_assessment where space=#{space} and run_id=#{run} and eligibility='ELIGIBLE') as eligible_total,
-     (select coalesce(sum(c.original_amount),0) from charge_assessment a
-       join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
-       join parcel_shipment_revision v on v.space=c.space and v.shipment_id=c.shipment_id and v.input_revision_id=#{input}
-      where a.space=#{space} and a.run_id=#{run} and c.line_kind='ORIGINAL') as billed_total,
-     (select coalesce(sum(a.net_billed),0) from charge_assessment a
-       join charge_revision c on c.space=a.space and c.id=a.charge_revision_id
-       join parcel_shipment_revision v on v.space=c.space and v.shipment_id=c.shipment_id and v.input_revision_id=#{input}
-      where a.space=#{space} and a.run_id=#{run} and c.line_kind='ORIGINAL') as net_billed_total,
-     (select coalesce(sum(difference),0) from charge_assessment where space=#{space} and run_id=#{run} and difference>0) as over_total,
+     a.eligible_total,b.billed_total,b.net_billed_total,a.over_total,
      (select count(*) from charge_adjustment where space=#{space} and state='CONFIRMED' and shipment_id in
        (select shipment_id from parcel_shipment_revision where space=#{space} and input_revision_id=#{input})) as confirmed_adjustments
+    from assessment_totals a cross join billing_totals b
   </select>
 
   <select id="relationStoredTotals" resultType="java.util.LinkedHashMap">

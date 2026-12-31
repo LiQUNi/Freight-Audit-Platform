@@ -279,5 +279,39 @@ class AuditResultWriteMigrationTest {
             """,Integer.class,space));
     }
 
+    @Test void totalsKeepEmptyNullNegativeAndTenantIsolationSemantics(){
+        String space=space("totals");
+        var base=input(space);
+        UUID run=startRun(space,base,0);
+        TenantContext tenant=new TenantContext("alice",space,"LOGISTICS");
+        var empty=tx.read(tenant,()->relations.totals(tenant,base.input(),run));
+        assertEquals(0,((Number)empty.get("assessments")).intValue());
+        assertEquals(0,BigDecimal.ZERO.compareTo((BigDecimal)empty.get("eligible_total")));
+        assertEquals(0,BigDecimal.ZERO.compareTo((BigDecimal)empty.get("net_billed_total")));
+        tx.write(tenant,()->{
+            relations.batchAssessments(tenant,List.<Object[]>of(
+                new Object[]{UUID.randomUUID(),space,run,null,null,"RATED","VALID","OVERBILLED","ELIGIBLE","CNY",
+                    new BigDecimal("22.34"),new BigDecimal("12.34")},
+                new Object[]{UUID.randomUUID(),space,run,null,null,"RATED","NEEDS_EVIDENCE","UNDERBILLED","NEEDS_REVIEW","CNY",
+                    new BigDecimal("7.66"),new BigDecimal("-2.34")},
+                new Object[]{UUID.randomUUID(),space,run,null,null,"UNRATEABLE","NEEDS_EVIDENCE","UNMATCHED","NEEDS_REVIEW","CNY",null,null}));
+            return null;
+        });
+        var totals=tx.read(tenant,()->relations.totals(tenant,base.input(),run));
+        assertEquals(3,((Number)totals.get("assessments")).intValue());
+        assertEquals(1,((Number)totals.get("unrateable")).intValue());
+        assertEquals(2,((Number)totals.get("needs_evidence")).intValue());
+        assertEquals(1,((Number)totals.get("eligible_count")).intValue());
+        assertEquals(0,new BigDecimal("12.34").compareTo((BigDecimal)totals.get("eligible_total")));
+        assertEquals(0,new BigDecimal("12.34").compareTo((BigDecimal)totals.get("over_total")),
+            "negative and unknown differences must not reduce the positive overcharge total");
+        assertEquals(0,BigDecimal.ZERO.compareTo((BigDecimal)totals.get("billed_total")),
+            "unmatched assessments do not invent original charge amounts");
+        TenantContext other=new TenantContext("eve",space("totals-other"),"LOGISTICS");
+        var hidden=tx.read(other,()->relations.totals(other,base.input(),run));
+        assertEquals(0,((Number)hidden.get("assessments")).intValue());
+        assertEquals(0,BigDecimal.ZERO.compareTo((BigDecimal)hidden.get("eligible_total")));
+    }
+
     private static String space(String prefix){return "org:"+prefix+"-"+UUID.randomUUID().toString().substring(0,8);}
 }

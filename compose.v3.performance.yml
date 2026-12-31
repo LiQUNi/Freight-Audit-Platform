@@ -1,0 +1,6 @@
+# 可选的 DB 复算低延迟设置；与 compose.v3.yml 合并使用。
+# 源码默认已为100ms，无需本文件启用；仅供显式覆盖间隔，不增加容器或资源。
+services:
+  audit:
+    environment:
+      AUDIT_DISPATCH_POLL_MS: "${V3_AUDIT_DISPATCH_POLL_MS:-100}"

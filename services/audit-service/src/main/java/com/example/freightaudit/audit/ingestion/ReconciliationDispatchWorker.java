@@ -42,7 +42,7 @@ public class ReconciliationDispatchWorker {
         this.mode=mode;this.metrics=metrics;this.state=state;
     }
     public boolean isExecutionEnabled(){return enabled&&"db".equals(mode);}
-    @Scheduled(fixedDelayString="${audit.reconciliation.poll-ms:1000}")
+    @Scheduled(fixedDelayString="${audit.reconciliation.poll-ms:100}")
     public void poll(){
         if(!enabled||!"db".equals(mode))return;
         try{
